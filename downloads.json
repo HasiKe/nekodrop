@@ -1,15 +1,23 @@
 {
-  "updated_at": "2026-12-19T10:10:53Z",
-  "total_downloads": 28827,
-  "active_downloads": 27638,
+  "updated_at": "2026-12-19T14:07:55Z",
+  "total_downloads": 29328,
+  "active_downloads": 28139,
   "archived_downloads": 1189,
   "releases": [
+    {
+      "tag": "v3.5.5",
+      "name": "v3.5.5 (Preview)",
+      "prerelease": true,
+      "published_at": "2026-12-19T14:07:54Z",
+      "downloads": 0,
+      "archived": false
+    },
     {
       "tag": "v3.5.4",
       "name": "nekodrop 3.5.4 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-19T09:46:15Z",
-      "downloads": 9,
+      "downloads": 482,
       "archived": false
     },
     {
@@ -44,7 +52,7 @@
       "name": "nekodrop 3.5.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-18T13:05:33Z",
-      "downloads": 1084,
+      "downloads": 1103,
       "archived": false
     },
     {
@@ -52,7 +60,7 @@
       "name": "nekodrop 3.4.4 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-18T11:20:27Z",
-      "downloads": 310,
+      "downloads": 313,
       "archived": false
     },
     {
@@ -60,7 +68,7 @@
       "name": "nekodrop 3.4.3 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-18T08:56:51Z",
-      "downloads": 352,
+      "downloads": 353,
       "archived": false
     },
     {
@@ -68,7 +76,7 @@
       "name": "nekodrop 3.4.2 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-18T07:54:42Z",
-      "downloads": 149,
+      "downloads": 152,
       "archived": false
     },
     {
@@ -85,7 +93,7 @@
       "name": "nekodrop 3.4.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-17T13:36:52Z",
-      "downloads": 1079,
+      "downloads": 1080,
       "archived": false
     },
     {
@@ -157,7 +165,7 @@
       "name": "nekodrop 2.8.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-07T06:34:39Z",
-      "downloads": 6040,
+      "downloads": 6041,
       "archived": false
     }
   ]
