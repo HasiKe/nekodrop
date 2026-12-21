@@ -152,7 +152,12 @@ async fn run_sandbox(id: String, address: String, prefix: String) -> i32 {
     }
 
     let engine = Arc::new(PluginBridgeEngine::new(manifest.clone(), &plugin_dir));
-    let denied = load_denied_permissions(&id);
+    let mut denied = load_denied_permissions(&id);
+    if manifest.has_permission(permissions::ANCS)
+        && !manifest.ancs_authorized(load_module_settings(&id).get(permissions::ANCS_GRANT).map(String::as_str))
+    {
+        denied.push(permissions::ANCS.to_owned());
+    }
     for perm in &denied {
         engine.set_permission_denied(perm, true);
     }
@@ -222,6 +227,7 @@ async fn run_sandbox(id: String, address: String, prefix: String) -> i32 {
     };
 
     let ble_proxy = Arc::new(PluginBleProxy::new(
+        engine.allows(permissions::BLUETOOTH) && engine.allows(permissions::ANCS),
         {
             let c = child.clone();
             move |val| {
@@ -250,6 +256,7 @@ async fn run_sandbox(id: String, address: String, prefix: String) -> i32 {
     let config_cmd = json!({
         "do": "config",
         "values": load_plugin_config_values(&manifest),
+        "ancsGranted": engine.allows(permissions::BLUETOOTH) && engine.allows(permissions::ANCS),
     });
     if let Err(e) = child.write_line(&config_cmd.to_string()) {
         eprintln!("plugin {id}: failed to send config: {e}");

@@ -29,6 +29,9 @@ pub mod permissions {
     pub const INTERNET: &str = "internet";
     /// Bluetooth through nekodrop.
     pub const BLUETOOTH: &str = "bluetooth";
+    /// Separate opt-in for iOS notification access, never implied by Bluetooth.
+    pub const ANCS: &str = "ancs";
+    pub const ANCS_GRANT: &str = "$ancs-version";
     /// Windows' Wi-Fi API.
     pub const WIFI: &str = "wifi";
     /// Programs on this PC over loopback.
@@ -49,7 +52,7 @@ pub mod permissions {
     pub const UI_MENU: &str = "ui-menu";
 
     /// Permissions only an api 3 (or newer) manifest may declare.
-    pub const V3_ONLY: &[&str] = &[SERVICE_STATE, SEND_URLS, NETWORK_EVENTS, UI_BAR, UI_MENU];
+    pub const V3_ONLY: &[&str] = &[SERVICE_STATE, SEND_URLS, NETWORK_EVENTS, UI_BAR, UI_MENU, ANCS];
     /// Every permission this client understands.
     pub const ALL: &[&str] = &[
         LAN,
@@ -60,6 +63,7 @@ pub mod permissions {
         CLIPBOARD,
         INTERNET,
         BLUETOOTH,
+        ANCS,
         WIFI,
         LOCAL_APPS,
         CLIPBOARD_READ,
@@ -74,6 +78,7 @@ pub mod permissions {
     pub const OPTIONAL: &[&str] = &[
         INTERNET,
         BLUETOOTH,
+        ANCS,
         WIFI,
         NOTIFY,
         OPEN_URL,
@@ -668,6 +673,12 @@ fn default_category() -> String {
 }
 
 impl PluginManifest {
+    pub fn ancs_authorized(&self, grant: Option<&str>) -> bool {
+        self.api >= 3 && self.has_permission(permissions::ANCS)
+            && self.has_permission(permissions::BLUETOOTH)
+            && !self.version.is_empty() && grant == Some(self.version.as_str())
+    }
+
     /// The manifest file name inside a module folder.
     pub const FILE_NAME: &str = "plugin.json";
     /// The newest manifest API this client speaks.
@@ -765,6 +776,11 @@ impl PluginManifest {
         let firewall = parse_firewall(obj)?;
 
         let permissions = dedup(string_list(obj, "permissions")?);
+        if permissions.iter().any(|p| p == permissions::ANCS)
+            && (api < 3 || !permissions.iter().any(|p| p == permissions::BLUETOOTH))
+        {
+            return Err(bad("ancs requires api 3 and bluetooth"));
+        }
         if api >= 2 {
             if let Some(unknown) = permissions
                 .iter()
@@ -947,9 +963,9 @@ mod tests {
 
     #[test]
     fn permission_and_capability_tables_are_complete() {
-        assert_eq!(permissions::ALL.len(), 17);
-        assert_eq!(permissions::V3_ONLY.len(), 5);
-        assert_eq!(permissions::OPTIONAL.len(), 12);
+        assert_eq!(permissions::ALL.len(), 18);
+        assert_eq!(permissions::V3_ONLY.len(), 6);
+        assert_eq!(permissions::OPTIONAL.len(), 13);
         assert_eq!(capabilities::ALL.len(), 5);
         for permission in permissions::ALL {
             assert!(!permission.is_empty());
@@ -1086,6 +1102,19 @@ mod tests {
         assert!(manifest.has_capability(capabilities::SEND_URLS));
         assert!(manifest.has_capability(capabilities::DYNAMIC_NETWORK));
         assert!(!manifest.has_capability(capabilities::QR_PAIRING));
+    }
+
+    #[test]
+    fn ancs_requires_bluetooth_and_explicit_version_grant() {
+        let mut v: serde_json::Value = serde_json::from_str(V3).unwrap();
+        v["capabilities"] = serde_json::json!([]);
+        v["permissions"] = serde_json::json!(["ancs"]);
+        assert!(PluginManifest::parse(&v.to_string(), false).is_err());
+        v["permissions"] = serde_json::json!(["ancs","bluetooth"]);
+        let m = parse_ok(&v.to_string(), false);
+        assert!(!m.ancs_authorized(None));
+        assert!(!m.ancs_authorized(Some("older")));
+        assert!(m.ancs_authorized(Some(&m.version)));
     }
 
     #[test]

@@ -395,18 +395,25 @@ impl Ui {
                 let allow = strings(&v["grantedPermissions"]).contains(&perm);
                 let key = id.clone();
                 let top = y + controls + j as f32 * 34.;
+                let ancs = perm == permissions::ANCS;
+                let version = text(v, "version").to_owned();
+                let label = if ancs { L::t("perm.ancs") } else { perm.clone() };
                 d = d
-                    .child(txt(31., top + 10., 360., perm.clone(), 12., INK))
+                    .child(txt(31., top + 10., 440., label, 12., INK))
                     .child(click(
                         pages::toggle(483., top, allow,self.still),
                         base + 2 + j,
                         cx,
-                        move |s, _, cx| {
-                            s.perform(
-                                "set_plugin_permission",
-                                json!({"id":key,"perm":perm,"allowed":!allow}),
-                                cx,
-                            )
+                        move |s, w, cx| {
+                            let payload = json!({"id":key,"perm":perm,"allowed":!allow,"version":version});
+                            if ancs && !allow {
+                                confirm::open(cx, w, L::f("store.ancsAsk", &[&key, &version]),
+                                    L::t("store.ancsAllow"), move |s, cx| {
+                                        s.perform("set_plugin_permission", payload, cx);
+                                    });
+                            } else {
+                                s.perform("set_plugin_permission", payload, cx);
+                            }
                         },
                     ));
             }

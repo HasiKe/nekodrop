@@ -221,7 +221,7 @@ pub fn set_hidden(demo: bool, hidden: bool) {
         }
     }
 }
-fn save_panel(path: &std::path::Path, data: &serde_json::Value) -> std::io::Result<()> {
+pub(super) fn save_panel(path: &std::path::Path, data: &serde_json::Value) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(dir)?;

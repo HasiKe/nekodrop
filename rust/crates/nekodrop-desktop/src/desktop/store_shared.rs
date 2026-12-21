@@ -117,7 +117,14 @@ impl Desktop {
         for p in host.engines {
             let m = &p.manifest;
             let mut item = manifest(m);
-            let denied = denied(&m.id);
+            let mut denied = denied(&m.id);
+            if m.has_permission(permissions::ANCS) {
+                let values = ModuleSettingsStore::new(ModuleSettingsStore::default_folder())
+                    .load(&m.id, dpapi_cipher().as_ref());
+                if !m.ancs_authorized(values.get(permissions::ANCS_GRANT).map(String::as_str)) {
+                    denied.push(permissions::ANCS.to_owned());
+                }
+            }
             item["enabled"] = json!(!settings.plugins_off.contains(&m.id));
             item["grantedPermissions"] = json!(m
                 .permissions
@@ -151,6 +158,22 @@ impl Desktop {
                         .any(|p| p.manifest.id == id && p.manifest.has_permission(perm))
                 {
                     return Err("permission not declared".into());
+                }
+                if perm == permissions::ANCS {
+                    let module = host.engines.iter().find(|p| p.manifest.id == id)
+                        .ok_or("unknown plugin")?;
+                    let version = module.manifest.version.as_str();
+                    if allowed && (a["version"].as_str() != Some(version) || version.is_empty()) {
+                        return Err("confirm ANCS for this plugin version".into());
+                    }
+                    let store = ModuleSettingsStore::new(ModuleSettingsStore::default_folder());
+                    if allowed {
+                        store.save(id, permissions::ANCS_GRANT, version, true, dpapi_cipher().as_ref()).map_err(err)?;
+                    } else {
+                        store.remove(id, permissions::ANCS_GRANT).map_err(err)?;
+                    }
+                    self.core.reload_plugins();
+                    return Ok(Value::Null);
                 }
                 let mut list = denied(id);
                 list.retain(|v| v != perm);

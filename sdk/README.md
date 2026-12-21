@@ -9,6 +9,10 @@ NekoDrop exposes two stable out-of-process plugin protocols so third-party devel
 - **.NET 8 SDK (zero WPF dependencies)**: [`plugin-dotnet/NekoDrop.PluginSdk/`](plugin-dotnet/NekoDrop.PluginSdk/)
 - **Packaging tool**: `scripts/pack-plugin.ps1 <plugin-dir> -Out build/plugins`
 
+### iPhone notifications (3.5.9 Preview)
+
+Declare both `bluetooth` and `ancs` with API 3 and minNekodrop 3.5.9. ANCS is off by default. The user must enable ANCS in the installed plugin permissions and confirm for that version. Bluetooth and iOS notification sharing are also required. Check `config.ancsGranted` before connecting; request the ANCS UUID explicitly in `gatt_connect.service`. Unfiltered scans never return ANCS. Revocation restarts the worker. Do not log notification contents.
+
 ### What's New in `api: 3` (100% compatible with `api: 1` and `api: 2`)
 
 - **`kind: "integration"`**: Third-party plugins are no longer limited to `"transport"`. Integration plugins run even when no LAN IPv4 address is active.

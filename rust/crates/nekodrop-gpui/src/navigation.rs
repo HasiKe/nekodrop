@@ -5,6 +5,64 @@ use super::*;
 use nekodrop_win_shell::chrome::{self, PixelRect};
 use std::rc::Rc;
 
+#[derive(Clone)]
+struct RailDrag { owner: String, label: String }
+
+impl Render for RailDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().bg(rgb(CARD)).text_color(rgb(INK)).rounded_md().shadow_md()
+            .px_3().py_1().text_sm().child(self.label.clone())
+    }
+}
+
+fn rail_file() -> Option<std::path::PathBuf> {
+    Some(AppPaths::data_dir().ok()?.join("plugin-order.json"))
+}
+
+// Store owners, not runtime slots. Moving an icon never remounts its page.
+fn move_owner(order: &mut Vec<String>, from: &str, to: &str) -> bool {
+    let Some(a) = order.iter().position(|o| o == from) else { return false };
+    let Some(b) = order.iter().position(|o| o == to) else { return false };
+    if a == b { return false; }
+    let item = order.remove(a);
+    order.insert(b, item);
+    true
+}
+
+fn rail_button(button: Stateful<Div>, i: usize, apps: &apps::Registry, cx: &mut Context<Ui>) -> Stateful<Div> {
+    let Some(page) = i.checked_sub(1).and_then(|slot| apps.page(slot)) else { return button };
+    let target = page.owner.clone();
+    let drag = RailDrag { owner: target.clone(), label: page.name.clone() };
+    button.on_drag(drag, |info, _, _, cx| cx.new(|_| info.clone()))
+        .drag_over::<RailDrag>(|style, _, _, _| style.border_2().border_color(rgb(TEAL)))
+        .on_drop(cx.listener(move |s, item: &RailDrag, _, cx| {
+            if s.state.apps.find(&item.owner).is_none() || s.state.apps.find(&target).is_none() { return; }
+            let Some(order) = s.nav.plugin_order.as_mut() else { return };
+            if !move_owner(order, &item.owner, &target) { return; }
+            if !s.demo && let Some(path) = rail_file() {
+                let _ = placement::save_panel(&path, &serde_json::json!(order));
+            }
+            s.nav.hot = None;
+            cx.notify();
+        }))
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn drag_preserves_identity_and_order() {
+    let mut v = vec![String::from("a"), String::from("b"), String::from("c")];
+    assert!(move_owner(&mut v, "a", "c"));
+    assert_eq!(v, ["b", "c", "a"]);
+    assert!(move_owner(&mut v, "a", "b"));
+    assert!(!move_owner(&mut v, "b", "b"));
+    assert!(!move_owner(&mut v, "gone", "a"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("order.json");
+    placement::save_panel(&path, &serde_json::json!(v)).unwrap();
+    let back: Vec<String> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(back, ["a", "b", "c"]);
+}
+
 pub const WIFI: usize = 10;
 pub const RAIL: f32 = 48.;
 pub const TOP_RAIL: f32 = 44.;
@@ -43,6 +101,7 @@ pub struct Nav {
     change: Option<(Instant, f32)>,
     hot: Option<usize>,
     pub bar_h: f32,
+    plugin_order: Option<Vec<String>>,
 }
 
 // Slide two fixed-width pages across the seam. Neither one is ever
@@ -483,7 +542,18 @@ impl Ui {
             visible = ((width - base) / RAIL).clamp(0., 1.);
         }
         let show_mcp = self.demo || mcp::installed();
-        let app_tabs: Vec<_> = self.state.apps.items().map(|(i,p)|(i+1,p.name.clone(),p.glyph())).collect();
+        let demo = self.demo;
+        let order = self.nav.plugin_order.get_or_insert_with(|| {
+            if demo { return Vec::new(); }
+            rail_file().and_then(|p| std::fs::read(p).ok())
+                .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+        });
+        for (_, page) in self.state.apps.items() {
+            if !order.contains(&page.owner) { order.push(page.owner.clone()); }
+        }
+        let mut app_tabs: Vec<_> = self.state.apps.items().map(|(i,p)|(i+1,p.name.clone(),p.glyph())).collect();
+        app_tabs.sort_by_key(|t| self.state.apps.page(t.0 - 1)
+            .and_then(|p| order.iter().position(|id| id == &p.owner)));
         let current = self.nav.tab.map_or(0, |i| i + 1);
         let mut offset = 0.;
         if let Some((start, dir)) = self.nav.change {
@@ -627,7 +697,7 @@ impl Ui {
                         }
                         cx.notify()
                     }));
-                bar = bar.child(button);
+                bar = bar.child(rail_button(button, i, &self.state.apps, cx));
             }
             let plane_h = (height - top_inset - bottom_inset - 56. * expansion).max(1.);
             let plane = at(0., top_inset, width, plane_h).bg(wash);
@@ -842,7 +912,7 @@ impl Ui {
                         }
                         cx.notify()
                     }));
-                bar = bar.child(button);
+                bar = bar.child(rail_button(button, i, &self.state.apps, cx));
             }
             // No enclosing frame: fade the rail seam out before the title and footer.
             let bottom = rail_y + rail_span_h - 56. * expansion;

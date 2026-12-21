@@ -112,6 +112,7 @@
           "clipboard",
           "internet",
           "bluetooth",
+          "ancs",
           "wifi",
           "local-apps",
           "clipboard-read",

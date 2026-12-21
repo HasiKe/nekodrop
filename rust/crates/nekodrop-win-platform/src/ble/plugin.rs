@@ -191,7 +191,7 @@ impl PluginBleProxy {
         )
     }
 
-    pub fn new<P, Q, L>(post: P, pending: Q, log: L) -> Self
+    pub fn new<P, Q, L>(allow_ancs: bool, post: P, pending: Q, log: L) -> Self
     where
         P: Fn(Value) + Send + Sync + 'static,
         Q: Fn() -> usize + Send + Sync + 'static,
@@ -203,6 +203,7 @@ impl PluginBleProxy {
         Self {
             #[cfg(windows)]
             inner: Arc::new(win::ProxyInner::new(
+                allow_ancs,
                 post.clone(),
                 pending.clone(),
                 log.clone(),
@@ -510,6 +511,7 @@ mod win {
     }
 
     pub struct ProxyInner {
+        allow_ancs: bool,
         post: Arc<dyn Fn(Value) + Send + Sync>,
         pending: Arc<dyn Fn() -> usize + Send + Sync>,
         log: Arc<dyn Fn(&str) + Send + Sync>,
@@ -519,6 +521,7 @@ mod win {
 
     impl ProxyInner {
         pub fn new(
+            allow_ancs: bool,
             post: Arc<dyn Fn(Value) + Send + Sync>,
             pending: Arc<dyn Fn() -> usize + Send + Sync>,
             log: Arc<dyn Fn(&str) + Send + Sync>,
@@ -527,6 +530,7 @@ mod win {
                 post,
                 pending,
                 log,
+                allow_ancs,
                 ble: Arc::new(Mutex::new(BleState::default())),
                 links: Arc::new(Mutex::new(LinksState {
                     next_id: 0,
@@ -934,6 +938,11 @@ mod win {
                 None
             };
 
+            // Even an authorized plugin must explicitly request this service.
+            let wants_ancs = svc_filter == Some(APPLE_NOTIFICATIONS);
+            if wants_ancs && !self.allow_ancs {
+                return Err("permission denied: ancs".into());
+            }
             self.reserve_slot(false)?;
             let post_cb = self.post.clone();
             let links_arc = self.links.clone();
@@ -985,7 +994,7 @@ mod win {
                         for svc in svcs {
                             let suuid = svc.Uuid().unwrap_or_default();
                             services_vec.push(svc.clone());
-                            if suuid == APPLE_NOTIFICATIONS {
+                            if suuid == APPLE_NOTIFICATIONS && !wants_ancs {
                                 continue;
                             }
                             let mut ch_list = Vec::new();
