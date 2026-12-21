@@ -184,7 +184,7 @@ jobs:
         working-directory: ui
         run: npm ci --no-fund --no-audit && npm run typecheck && npm run build
       - name: Build desktop and GPUI release binaries
-        run: cargo build --manifest-path rust\Cargo.toml --release --locked -p nekodrop-desktop -p nekodrop-gpui
+        run: cargo build --manifest-path rust\Cargo.toml --release --locked -p nekodrop-desktop -p nekodrop-gpui -p nekodrop-mta -p nekodrop-localsend -p nekodrop-quickshare -p nekodrop-xiaomi
       - name: Client self-tests and offline snapshots
         shell: pwsh
         run: |
