@@ -10,11 +10,11 @@
 
 ### 中文
 - **插件单独授权 iPhone 通知**：插件须声明蓝牙和 ANCS，用户在商店已安装插件中单独确认，默认关闭，可随时撤销，插件版本变化须重新授权。仍需在 iPhone 上同意共享通知。旧版 NekoLink 0.2.1 未声明该权限，需等待适配版。
-- **拖动排列插件**：把一个插件图标拖到另一个图标的位置即可调整顺序。横向与纵向导航栏共用本机顺序，内置入口不移动。
+- **拖动排列插件**：长按插件图标约 400 毫秒，待高亮后拖到另一个图标的位置即可调整顺序。横向与纵向导航栏共用本机顺序，内置入口不移动。
 
 ### English
 - **Opt-in ANCS**: Bluetooth by itself cannot access iPhone notifications. API 3 plugins must declare ANCS and receive separate consent in the Store for each plugin version. iOS approval is still required. NekoLink 0.2.1 does not declare this permission.
-- **Reorder plugin icons**: drag an app onto another in the navigation rail. Horizontal and vertical layouts share the saved local order. Built-in controls stay fixed.
+- **Reorder plugin icons**: hold a plugin icon for 400 ms until highlighted, then drag it onto another icon. Horizontal and vertical layouts share the saved local order. Built-in controls stay fixed.
 
 ---
 
