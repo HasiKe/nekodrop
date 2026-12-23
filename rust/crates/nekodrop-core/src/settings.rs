@@ -292,9 +292,6 @@ impl Settings {
             self.auto_accept_mode = "everyone".to_string();
         }
         self.ask = self.auto_accept_mode != "everyone";
-        if self.xiaomi_mode != "everyone" {
-            self.xiaomi_mode = "account".to_string();
-        }
     }
 
     /// A device name taken from Windows follows it when the PC is renamed, or when

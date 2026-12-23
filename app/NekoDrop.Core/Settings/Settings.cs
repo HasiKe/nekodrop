@@ -190,12 +190,9 @@ public sealed class Settings
                 // Migrate legacy Ask == false to AutoAcceptMode == "everyone".
                 if (!loaded.Ask && loaded.AutoAcceptMode == "off") loaded.AutoAcceptMode = "everyone";
                 loaded.Ask = loaded.AutoAcceptMode != "everyone";
-                var xiaomiModeChanged = loaded.XiaomiMode != "account" && loaded.XiaomiMode != "everyone";
-                if (xiaomiModeChanged) loaded.XiaomiMode = "account";
                 Modules.Apply(loaded);
                 var renamed = loaded.FollowPcName(Environment.MachineName);
-                var migrated = ModuleSettings.Migrate(loaded);
-                if (!ReadOnly && (xiaomiModeChanged || migrated || renamed)) loaded.Save();
+                if (!ReadOnly && (ModuleSettings.Migrate(loaded) | renamed)) loaded.Save();
                 return loaded;
             }
         }
