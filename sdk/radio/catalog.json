@@ -76,6 +76,10 @@
       "backend": "mtkradio",
       "family": "MT7921"
     },
+    "PCI:17CB:1107": {
+      "backend": "qcaradio",
+      "family": "WCN7850 (FastConnect 7800)"
+    },
     "PCI:8086:02F0": {
       "backend": "iwxradio",
       "family": "AX201 / 9560 (Qu/QuZ)"
@@ -201,6 +205,7 @@
     "iwxradio": "intel",
     "mtkradio": "mtk",
     "mtradio": "mt",
+    "qcaradio": "qca",
     "rtw89radio": "rtw89"
   },
   "files": {

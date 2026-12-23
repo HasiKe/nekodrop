@@ -32,6 +32,11 @@
     "Wireless-AC 9560 (9000, experimental)"
   ],
   [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01",
+    "listed",
+    "WCN7850 (FastConnect 7800)"
+  ],
+  [
     "USB\\VID_A69C&PID_8D81&REV_0100&MI_02",
     "L5"
   ],

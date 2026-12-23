@@ -32,6 +32,8 @@
     {"vendor":"Realtek","name":"RTL8821CU · USB","ids":["0BDA:C820"],"tier":"silver","mode":"usb","zh":"仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。","en":"MI_02 only. Disable onboard MI_00 Bluetooth and use an external BLE adapter with peripheral support.","refs":[525,599],"board":"MI_02"},
     {"vendor":"Realtek","name":"RTL8811CU · USB","ids":["0BDA:C811"],"tier":"silver","mode":"usb","zh":"单 Wi-Fi 接口，已有照片双向实测；大文件待测。","en":"Wi-Fi only. Photos tested both ways; retest large files.","refs":[614]},
     {"vendor":"Intel","name":"AC 9560 · Jefferson Peak","ids":["8086:A370"],"tier":"silver","mode":"demand","zh":"实验性按需，社区有双向记录，仅 A370。","en":"Experimental on-demand, community two-way results, A370 only.","refs":[653,659]},
+    {"vendor":"Qualcomm","name":"WCN7850 · FastConnect 7800","ids":["17CB:1107"],"tier":"silver","mode":"demand","zh":"仅 E0F7105B 单机按需双向实测（收 20.1 / 发 13.9 MiB/s）及 qcwlan 归还；其他子系统待测。","en":"E0F7105B only: one-PC on-demand two-way (20.1 MiB/s RX / 13.9 MiB/s TX) and qcwlan restore; other subsystems unverified.","refs":[670],"board":"E0F7105B"},
+    {"vendor":"Qualcomm","name":"WCN7850 · other boards","ids":["17CB:1107"],"tier":"bronze","mode":"demand","zh":"已内置按需后端（不含 E0F7105B），其他 OEM 子系统 BDF 与归还待实机验证。","en":"Built-in on-demand backend (excludes E0F7105B). Other OEM subsystem BDFs and restore need hardware tests.","refs":[670]},
     {"vendor":"Intel","name":"BE213","ids":["8086:E340"],"tier":"progress","mode":"exp","zh":"仅 03148086 社区分支验证；尚未合入。","en":"Only 03148086 tested on a community branch. Not merged.","refs":[654],"board":"03148086"},
     {"vendor":"Realtek","name":"ASUS USB-AC58 / RTL8812BU","ids":["0B05:19AA"],"tier":"progress","mode":"usb","zh":"草稿，待编译及实机验证。","en":"Draft; needs a build and hardware tests.","refs":[574]},
     {"vendor":"AIC","name":"AIC8800D80 · USB","ids":["A69C:8D81"],"tier":"progress","mode":"usb","zh":"已观测收帧，待对端确认空口发送。","en":"RX observed. Needs over-air TX confirmation on another device.","refs":[630],"board":"MI_02"},
@@ -41,7 +43,7 @@
     {"vendor":"Intel","name":"BE211 · Lunar Lake WH","ids":["8086:A840"],"tier":"none","mode":"none","zh":"该 WH 组合未移植，不是 Panther Lake E440。","en":"Unported WH combination, not Panther Lake E440.","refs":[]},
     {"vendor":"Realtek","name":"RTL8851BE / RTL8852AE","ids":["10EC:B851","10EC:8852","10EC:A85A"],"tier":"none","mode":"none","zh":"与已适配的 8852BE / CE 不同。","en":"Not the supported 8852BE / CE.","refs":[624]},
     {"vendor":"MediaTek","name":"MT7663 / MT7615","ids":["14C3:7663","14C3:7615"],"tier":"none","mode":"none","zh":"尚无对应后端。","en":"No matching backend yet.","refs":[]},
-    {"vendor":"Qualcomm","name":"QCA6390 / WCN6855 / WCN7850","ids":["17CB:1101","17CB:1103","17CB:1107"],"tier":"none","mode":"none","zh":"需要新后端及 MHI / QMI 支持。","en":"New backend and MHI / QMI support required.","refs":[]},
+    {"vendor":"Qualcomm","name":"QCA6390 / WCN6855","ids":["17CB:1101","17CB:1103"],"tier":"none","mode":"none","zh":"尚无对应后端；WCN7850 见上方。","en":"No matching backend yet; see WCN7850 above.","refs":[]},
     {"vendor":"Broadcom","name":"BCM43xx","ids":["14E4:*"],"tier":"none","mode":"none","zh":"目前没有兼容的用户态实现。","en":"No compatible user-mode implementation.","refs":[]}
   ]
 }

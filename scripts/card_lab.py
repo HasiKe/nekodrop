@@ -12,7 +12,7 @@ PCI = "driver/regproxy/winawdl_regproxy.inf"
 USB = "driver/winusb/nekodrop_winusb.inf"
 SVC = "rust/crates/nekodrop-service/src/"
 BUILDS = {"iwmradio":"iwm", "iwxradio":"intel", "mtkradio":"mtk", "mtradio":"mt",
-          "rtw89radio":"rtw89", "devourer":"rtl"}
+          "qcaradio":"qca", "rtw89radio":"rtw89", "devourer":"rtl"}
 COMMON = [SVC+"card_catalog.rs", SVC+"card.rs", SVC+"radio_backends.rs",
           "app/service/CardCatalog.cs", "rust/crates/nekodrop-core/src/firmware.rs",
           "installer/install.ps1", "installer/report.ps1", "installer/restore.ps1",

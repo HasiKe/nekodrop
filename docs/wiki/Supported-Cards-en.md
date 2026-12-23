@@ -57,6 +57,8 @@ TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples 
 | Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | On demand · USB | Silver | MI_02 only. Disable onboard MI_00 Bluetooth and use an external BLE adapter with peripheral support. [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
 | Realtek RTL8811CU · USB | 0BDA:C811 | On demand · USB | Silver | Wi-Fi only. Photos tested both ways; retest large files. [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
 | Intel AC 9560 · Jefferson Peak | 8086:A370 | On demand | Silver | Experimental on-demand, community two-way results, A370 only. [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
+| Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | On demand | Silver | E0F7105B only: one-PC on-demand two-way (20.1 MiB/s RX / 13.9 MiB/s TX) and qcwlan restore; other subsystems unverified. [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
+| Qualcomm WCN7850 · other boards | 17CB:1107 | On demand | Bronze | Built-in on-demand backend (excludes E0F7105B). Other OEM subsystem BDFs and restore need hardware tests. [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
 | Intel BE213 | 8086:E340 · 03148086 | Concurrent / On demand 🧪 | In progress | Only 03148086 tested on a community branch. Not merged. [#654](https://github.com/zheznanohana/nekodrop/issues/654) |
 | Realtek ASUS USB-AC58 / RTL8812BU | 0B05:19AA | On demand · USB | In progress | Draft; needs a build and hardware tests. [#574](https://github.com/zheznanohana/nekodrop/issues/574) |
 | AIC AIC8800D80 · USB | A69C:8D81 · MI_02 | On demand · USB | In progress | RX observed. Needs over-air TX confirmation on another device. [#630](https://github.com/zheznanohana/nekodrop/issues/630) |
@@ -66,7 +68,7 @@ TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples 
 | Intel BE211 · Lunar Lake WH | 8086:A840 | — | Not supported | Unported WH combination, not Panther Lake E440.  |
 | Realtek RTL8851BE / RTL8852AE | 10EC:B851 10EC:8852 10EC:A85A | — | Not supported | Not the supported 8852BE / CE. [#624](https://github.com/zheznanohana/nekodrop/issues/624) |
 | MediaTek MT7663 / MT7615 | 14C3:7663 14C3:7615 | — | Not supported | No matching backend yet.  |
-| Qualcomm QCA6390 / WCN6855 / WCN7850 | 17CB:1101 17CB:1103 17CB:1107 | — | Not supported | New backend and MHI / QMI support required.  |
+| Qualcomm QCA6390 / WCN6855 | 17CB:1101 17CB:1103 | — | Not supported | No matching backend yet; see WCN7850 above.  |
 | Broadcom BCM43xx | 14E4:* | — | Not supported | No compatible user-mode implementation.  |
 <!-- cards:end -->
 
