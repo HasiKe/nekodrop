@@ -199,7 +199,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
     let public_listener = if mode == Mode::Everyone {
         let jobs = jobs.clone();
         let name = opts.device_name.clone();
-        let folder = opts.save_folder.clone().into();
+        let folder: PathBuf = opts.save_folder.clone().into();
         let (stop, mut stop_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
             loop {
