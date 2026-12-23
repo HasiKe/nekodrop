@@ -210,7 +210,14 @@ impl Launch {
         if self.name == "xiaomi-lyra" {
             args.push("--lyra".into());
             args.push("--xiaomi-mode".into());
-            args.push(settings.xiaomi_mode.clone());
+            args.push(
+                if settings.xiaomi_mode == "everyone" {
+                    "everyone"
+                } else {
+                    "account"
+                }
+                .into(),
+            );
         }
         let mut worker =
             BridgeWorker::spawn(&binary, &args, Some(&self.app), &[]).map_err(|e| e.to_string())?;

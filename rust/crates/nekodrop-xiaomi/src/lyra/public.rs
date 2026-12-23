@@ -15,7 +15,8 @@ use nekodrop_transfer::names::sanitize_incoming_name;
 use p256::{ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint, PublicKey};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpSocket;
 
 const SHARE: &str = "com.miui.mishare.connectivity:miLyraShareTransfer";
@@ -49,6 +50,7 @@ impl Mode {
 pub struct Pending {
     pub answer: watch::Sender<Option<bool>>,
     pub cancel: watch::Sender<bool>,
+    pub incoming: bool,
 }
 
 // ---- small raw protobuf helpers (field 8 of the public auth envelope) ----
@@ -179,14 +181,32 @@ fn response_identity(app_id: &str) -> Vec<u8> {
     out.extend(pb_int(6, 1));
     out
 }
-fn executable_digest() -> [u8; 32] {
-    let mut out = [0u8; 32];
-    if let Ok(path) = std::env::current_exe() {
-        if let Ok(bytes) = std::fs::read(path) {
-            out.copy_from_slice(Sha256::digest(&bytes).as_ref());
+fn read_executable_digest() -> std::io::Result<[u8; 32]> {
+    let mut file = std::fs::File::open(std::env::current_exe()?)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
         }
+        hasher.update(&buf[..n]);
     }
-    out
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    Ok(out)
+}
+
+async fn executable_digest() -> std::io::Result<&'static [u8; 32]> {
+    static DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
+    if let Some(digest) = DIGEST.get() {
+        return Ok(digest);
+    }
+    let digest = tokio::task::spawn_blocking(read_executable_digest)
+        .await
+        .map_err(|e| std::io::Error::other(format!("executable digest task failed: {e}")))??;
+    Ok(DIGEST.get_or_init(|| digest))
 }
 
 fn mesh(kind: u8, body: Vec<u8>) -> Result<Vec<u8>> {
@@ -197,11 +217,14 @@ fn mesh(kind: u8, body: Vec<u8>) -> Result<Vec<u8>> {
     Ok(p)
 }
 fn mesh_parts(p: &[u8]) -> Result<(u8, Vec<u8>)> {
+    let header = p.get(1).map_or(0, |v| usize::from(v & 15));
     ensure(
-        p.len() >= 4 && p[1] & 15 >= 4 && u16::from_be_bytes([p[2], p[3]]) as usize == p.len(),
+        p.len() >= 4
+            && header >= 4
+            && header <= p.len()
+            && u16::from_be_bytes([p[2], p[3]]) as usize == p.len(),
         "invalid mesh",
     )?;
-    let header = usize::from(p[1] & 15);
     Ok((p[0], p[header..].to_vec()))
 }
 fn physical(f: PhysicalFrameInner) -> Result<Vec<u8>> {
@@ -323,6 +346,15 @@ impl Agreement {
 
 // ---- public Lyra session ----
 
+#[derive(Debug)]
+struct RetryablePublicError(String);
+impl std::fmt::Display for RetryablePublicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RetryablePublicError {}
+
 pub struct PublicSession {
     link: Link,
     local: u32,
@@ -404,7 +436,11 @@ impl PublicSession {
                 f.body().to_vec()
             };
             let inner = LogicalInner::decode(&clear[..])?;
-            ensure(inner.close.is_none(), "peer closed logical channel")?;
+            if inner.close.is_some() {
+                return Err(Box::new(RetryablePublicError(
+                    "peer closed logical channel".into(),
+                )));
+            }
             return Ok((f, inner));
         }
     }
@@ -587,7 +623,9 @@ impl PublicSession {
                     .ok_or("missing service response")?;
                 let status = response.status();
                 if status != 0 {
-                    return Err(format!("service rejected status={status}").into());
+                    return Err(Box::new(RetryablePublicError(format!(
+                        "service rejected status={status}"
+                    ))));
                 }
                 return Ok(());
             }
@@ -718,9 +756,9 @@ impl PublicSession {
         )?;
         self.channel = Some(channel);
         let hello = timeout(Duration::from_secs(10), self.read_event(1)).await??;
-        let port = hello.num(3)? as u16;
+        let port = u16::try_from(hello.num(3)?).map_err(|_| "invalid MiExpress port")?;
         let key = hello.get(4)?;
-        let count = hello.num(5)? as u8;
+        let count = u8::try_from(hello.num(5)?).map_err(|_| "invalid MiExpress lane count")?;
         ensure(
             count >= 1 && count <= 8 && port >= 1024 && key.len() == 16,
             "invalid MiExpress hello",
@@ -735,7 +773,7 @@ impl PublicSession {
         let mut names = HashSet::new();
         let mut total = 0u64;
         for path in &paths {
-            let meta = std::fs::metadata(path)?;
+            let meta = tokio::fs::metadata(path).await?;
             ensure(meta.is_file(), "only regular files are supported")?;
             let name = path
                 .file_name()
@@ -835,12 +873,12 @@ impl PublicSession {
                 begin.num(1)? == stream && matches!(mode, 1 | 2),
                 "stream mode",
             )?;
-            let mut file = std::fs::File::open(path)?;
+            let mut file = tokio::fs::File::open(path).await?;
             let mut buf = vec![0u8; 256 * 1024];
             let mut offset = 0u64;
             let mut lane_index = 0usize;
             loop {
-                let n = file.read(&mut buf)?;
+                let n = file.read(&mut buf).await?;
                 if n == 0 {
                     ensure(offset == *size, "file changed while sending")?;
                     express::chunk(&mut lanes[lane_index], &key, stream, offset, &[]).await?;
@@ -970,6 +1008,7 @@ async fn open_public_session(
     endpoint: SocketAddrV4,
     medium: u16,
 ) -> Result<PublicSession> {
+    let digest = executable_digest().await?;
     let mut last = None;
     for attempt in 0..2 {
         let result = async {
@@ -979,7 +1018,7 @@ async fn open_public_session(
             )
             .await
             .map_err(|_| "Lyra public connect timeout")??;
-            timeout(SETUP, s.open_service(APP_ID, &executable_digest()))
+            timeout(SETUP, s.open_service(APP_ID, digest))
                 .await
                 .map_err(|_| "Lyra public service timeout")??;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(s)
@@ -989,8 +1028,7 @@ async fn open_public_session(
             Ok(session) => return Ok(session),
             Err(error)
                 if attempt == 0
-                    && (error.to_string().contains("service rejected")
-                        || error.to_string().contains("peer closed logical channel")) =>
+                    && error.downcast_ref::<RetryablePublicError>().is_some() =>
             {
                 last = Some(error);
                 sleep(Duration::from_millis(500)).await;
@@ -1039,12 +1077,26 @@ impl PublicSession {
         let id = format!("xlyra:{}", uuid::Uuid::new_v4());
         let (answer, answer_rx) = watch::channel(None);
         let (cancel, mut cancel_rx) = watch::channel(false);
-        jobs.lock()
-            .unwrap()
-            .insert(id.clone(), Pending { answer, cancel });
-        let result = self
-            .receive_inner(&mut media, local, &id, &folder, answer_rx, &mut cancel_rx)
-            .await;
+        jobs.lock().unwrap().insert(
+            id.clone(),
+            Pending {
+                answer,
+                cancel,
+                incoming: true,
+            },
+        );
+        let mut cancel_outer = cancel_rx.clone();
+        let result = tokio::select! {
+            result = self.receive_inner(
+                &mut media,
+                local,
+                &id,
+                &folder,
+                answer_rx,
+                &mut cancel_rx,
+            ) => result,
+            _ = cancel_outer.wait_for(|cancelled| *cancelled) => Err("cancelled".into()),
+        };
         jobs.lock().unwrap().remove(&id);
         match &result {
             Ok(names) => emit(json!({"event":"stored","id":&id,"folder":folder,"names":names})),
@@ -1128,8 +1180,16 @@ impl PublicSession {
         };
         inbox_respond(media, 2, 1, if accepted { 0 } else { 1 }).await?;
         ensure(accepted, "declined")?;
-        let (mut socket, addr) = timeout(Duration::from_secs(15), listener.accept()).await??;
-        ensure(addr.ip() == self.peer, "wrong lane peer")?;
+        let peer_ip = self.peer;
+        let mut socket = timeout(Duration::from_secs(15), async {
+            loop {
+                let (socket, addr) = listener.accept().await?;
+                if addr.ip() == peer_ip {
+                    return Ok::<_, std::io::Error>(socket);
+                }
+            }
+        })
+        .await??;
         socket.set_nodelay(true)?;
         let mut staged = Vec::new();
         let mut remaining: HashMap<Vec<u8>, (String, u64, Option<String>)> = files
@@ -1140,9 +1200,6 @@ impl PublicSession {
         while !remaining.is_empty() {
             let event = timeout(IDLE, media.recv(3)).await??;
             let stream = event.num(1)?;
-            let name_bytes: &[u8] = event.get(4).unwrap_or(&[]);
-            let name = String::from_utf8_lossy(name_bytes).to_string();
-            let _ = name;
             // The stream's file identity is carried in the stream-send field 5
             // (tag), not the display name. The sender sets it to its file id.
             let identity = event.get(5)?.to_vec();
@@ -1175,24 +1232,49 @@ impl PublicSession {
         if let Some(task) = pb_data(&end, 2) {
             ensure(pb_data(&offer, 3) == Some(task), "task id")?;
         }
-        inbox_respond(media, 8, pb_num(&end, 1).unwrap_or(0) as u32, 0).await?;
-        let mut saved = Vec::new();
-        for (temp, name, digest) in staged {
+        let serial =
+            u32::try_from(pb_num(&end, 1).unwrap_or(0)).map_err(|_| "invalid business serial")?;
+        for (temp, _, digest) in &staged {
             if let Some(digest) = digest {
-                ensure(
-                    temp.sha256()
-                        .as_deref()
-                        .is_some_and(|h| h.eq_ignore_ascii_case(&digest)),
-                    "Xiaomi hash mismatch",
-                )?;
+                if !temp
+                    .sha256()
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(digest))
+                {
+                    let _ = inbox_respond(media, 8, serial, 1).await;
+                    return Err("Xiaomi hash mismatch".into());
+                }
             }
-            saved.push(
-                temp.commit(&name)?
-                    .file_name()
-                    .ok_or("no file name")?
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+        }
+        let mut saved = Vec::new();
+        let mut committed = Vec::new();
+        for (temp, name, _) in staged {
+            let path = match temp.commit(&name) {
+                Ok(path) => path,
+                Err(e) => {
+                    for path in &committed {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    let _ = inbox_respond(media, 8, serial, 1).await;
+                    return Err(e.into());
+                }
+            };
+            let Some(file_name) = path.file_name() else {
+                let _ = std::fs::remove_file(&path);
+                for path in &committed {
+                    let _ = std::fs::remove_file(path);
+                }
+                let _ = inbox_respond(media, 8, serial, 1).await;
+                return Err("no file name".into());
+            };
+            saved.push(file_name.to_string_lossy().into_owned());
+            committed.push(path);
+        }
+        if let Err(e) = inbox_respond(media, 8, serial, 0).await {
+            for path in &committed {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(e);
         }
         Ok(saved)
     }
@@ -1209,6 +1291,7 @@ async fn inbox_request(media: &mut express::Media, kind: u16) -> Result<Vec<(u32
     let mut parts = Vec::new();
     let mut serial = None;
     let mut size = 0usize;
+    let mut complete = false;
     for _ in 0..MAX_PARTS {
         let event = timeout(Duration::from_secs(20), media.recv(2)).await??;
         let current = event.num(0)?;
@@ -1224,9 +1307,11 @@ async fn inbox_request(media: &mut express::Media, kind: u16) -> Result<Vec<(u32
         ensure(matches!(more, 0 | 1), "business multipart flag")?;
         parts.extend_from_slice(piece);
         if more == 0 {
+            complete = true;
             break;
         }
     }
+    ensure(complete, "truncated business message")?;
     let envelope = pb_fields(&parts)?;
     ensure(
         pb_num(&envelope, 1) == Some(kind as u64),
@@ -1300,6 +1385,7 @@ pub async fn listen(
     device_name: String,
     folder: PathBuf,
     jobs: Arc<Mutex<HashMap<String, Pending>>>,
+    mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let mdns = ServiceDaemon::new()?;
     mdns.disable_interface(IfKind::All)?;
@@ -1310,7 +1396,11 @@ pub async fn listen(
     let ip_text = local.to_string();
     let mut advertised_port = None;
     let mut advertised_fullname: Option<String> = None;
+    let mut failures: HashMap<Ipv4Addr, Instant> = HashMap::new();
     loop {
+        if *stop.borrow() {
+            break;
+        }
         let socket = if let Some(port) = advertised_port {
             let mut bound = None;
             for attempt in 0..30 {
@@ -1355,7 +1445,10 @@ pub async fn listen(
             advertised_fullname = Some(info.get_fullname().to_string());
             advertised_port = Some(port);
         }
-        let link = Link::accept_lan(socket, local, prefix).await;
+        let link = tokio::select! {
+            link = Link::accept_lan(socket, local, prefix) => link,
+            _ = stop.wait_for(|stopped| *stopped) => break,
+        };
         let (link, peer) = match link {
             Ok(link) => link,
             Err(e) => {
@@ -1364,25 +1457,48 @@ pub async fn listen(
                 continue;
             }
         };
-        let setup = timeout(SETUP, async {
-            let mut s = PublicSession::accept(link, &device_name, peer, local, ident).await?;
-            let media = s.accept_lane().await?;
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((s, media))
-        })
-        .await;
+        failures.retain(|_, at| at.elapsed() < Duration::from_secs(30));
+        if failures
+            .get(&peer)
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        {
+            continue;
+        }
+        let setup = tokio::select! {
+            setup = timeout(SETUP, async {
+                let mut s = PublicSession::accept(link, &device_name, peer, local, ident).await?;
+                let media = s.accept_lane().await?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((s, media))
+            }) => setup,
+            _ = stop.wait_for(|stopped| *stopped) => break,
+        };
         match setup {
             Ok(Ok((mut s, media))) => {
-                if let Err(e) = s
-                    .accept_inbox(media, local, folder.clone(), jobs.clone())
-                    .await
-                {
-                    eprintln!("Lyra public receive: {e}");
+                failures.remove(&peer);
+                tokio::select! {
+                    result = s.accept_inbox(media, local, folder.clone(), jobs.clone()) => {
+                        if let Err(e) = result {
+                            eprintln!("Lyra public receive: {e}");
+                        }
+                    }
+                    _ = stop.wait_for(|stopped| *stopped) => break,
                 }
             }
-            Ok(Err(e)) => eprintln!("Lyra public receive: {e}"),
-            Err(_) => eprintln!("Lyra public receive: timed out"),
+            Ok(Err(e)) => {
+                failures.insert(peer, Instant::now());
+                eprintln!("Lyra public receive: {e}");
+            }
+            Err(_) => {
+                failures.insert(peer, Instant::now());
+                eprintln!("Lyra public receive: timed out");
+            }
         }
     }
+    if let Some(name) = advertised_fullname.take() {
+        let _ = mdns.unregister(&name);
+    }
+    mdns.shutdown()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1454,5 +1570,7 @@ mod tests {
 
         assert!(mesh(8, Vec::new()).is_err());
         assert!(mesh(1, Vec::new()).is_err());
+        assert!(mesh_parts(&[9, 0x0f, 0, 4]).is_err());
+        assert!(mesh_parts(&[9, 4, 0, 5]).is_err());
     }
 }

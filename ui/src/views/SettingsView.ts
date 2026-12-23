@@ -1477,7 +1477,9 @@ export class SettingsView {
       return;
     }
     if (!files.length) return;
-    if (this.draft.xiaomiMode !== 'everyone' && !this.bundle.xiaomiAccount?.signedIn) {
+    // The worker switches mode only after Save; gate on the saved setting so
+    // an unsaved dropdown choice cannot bypass or trigger the login prompt.
+    if (this.state.settings.xiaomiMode !== 'everyone' && !this.bundle.xiaomiAccount?.signedIn) {
       void openWindow('xiaomi_login');
       return;
     }

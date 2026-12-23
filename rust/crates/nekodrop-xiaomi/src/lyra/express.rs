@@ -139,9 +139,18 @@ impl Media {
             key,
             serial: 0,
         };
-        let raw = timeout(Duration::from_secs(10), m.link.recv()).await??;
-        let f = Frame::parse(&raw)?;
-        ensure(f.kind == 0 && f.num(0)? == token, "wrong public lane token")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("public lane token timeout".into());
+            }
+            let raw = timeout(remaining, m.link.recv()).await??;
+            let f = Frame::parse(&raw)?;
+            if f.kind == 0 && f.num(0).ok() == Some(token) {
+                break;
+            }
+        }
         m.link
             .send(frame(4, &[int(0, token), int(1, 0xff00)]))
             .await?;

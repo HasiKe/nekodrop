@@ -911,10 +911,11 @@ public partial class SettingsWindow : Window
     internal void SyncXiaomiFromSettings()
     {
         // Successful account login enables Xiaomi Share in Settings. This
-        // window may have been opened before that happened, so refresh both
-        // the checkbox and account status before a later Save writes stale data.
+        // window may have been opened before that happened, so refresh the
+        // checkbox and account status before a later Save writes stale data.
+        // Keep the mode radio as the user left it: an unsaved selection must
+        // not be overwritten by a login that does not change the mode.
         XiaomiShareOnBox.IsChecked = A.Settings.XiaomiShareOn;
-        (A.Settings.XiaomiMode == "everyone" ? XiaomiModeEveryone : XiaomiModeAccount).IsChecked = true;
         ShowXiaomiLyraStatus();
     }
 
@@ -928,6 +929,8 @@ public partial class SettingsWindow : Window
         };
         if (Native.ShowDialog(this, dlg, dlg.Title) != true) return;
 
+        // The worker changes mode only after Save; match the saved setting
+        // rather than a radio selection that has not been applied yet.
         if (A.Settings.XiaomiMode != "everyone")
         {
             var account = XiaomiLyraAccountManager.TryLoad();

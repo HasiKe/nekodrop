@@ -200,11 +200,34 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
         let jobs = jobs.clone();
         let name = opts.device_name.clone();
         let folder = opts.save_folder.clone().into();
-        Some(tokio::spawn(async move {
-            if let Err(e) = public::listen(local, prefix, name, folder, jobs).await {
-                eprintln!("Lyra public listener: {e}");
+        let (stop, mut stop_rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            loop {
+                if *stop_rx.borrow() {
+                    break;
+                }
+                if let Err(e) = public::listen(
+                    local,
+                    prefix,
+                    name.clone(),
+                    folder.clone(),
+                    jobs.clone(),
+                    stop_rx.clone(),
+                )
+                .await
+                {
+                    eprintln!("Lyra public listener: {e}");
+                }
+                if *stop_rx.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    _ = sleep(Duration::from_secs(1)) => {}
+                    _ = stop_rx.changed() => break,
+                }
             }
-        }))
+        });
+        Some((stop, task))
     } else {
         None
     };
@@ -244,7 +267,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                    let id=format!("xlyra:{}",uuid::Uuid::new_v4());
                    let job=Job{id:id.clone(),local,peer:*p.ep.ip(),name:p.name.clone(),folder:opts.save_folder.clone().into()};
                    let (answer,decision)=watch::channel(None);let (cancel,mut stop)=watch::channel(false);
-                   jobs.lock().unwrap().insert(id.clone(),Pending{answer,cancel});
+                   jobs.lock().unwrap().insert(id.clone(),Pending{answer,cancel,incoming:true});
                    let ep=p.ep;let name=opts.device_name.clone();let peer=peer.clone();
                    tasks.spawn(async move{
                        tokio::select!{
@@ -280,7 +303,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                        };
                        let ep=p.ep;let medium=p.medium;let job=Job{id:id.clone(),local,peer:*ep.ip(),name:opts.device_name.clone(),folder:PathBuf::new()};
                        let (cancel,mut stop)=watch::channel(false);
-                       available.insert(id.clone(),Pending{cancel,answer:watch::channel(None).0});
+                       available.insert(id.clone(),Pending{cancel,answer:watch::channel(None).0,incoming:false});
                        drop(available);
                        tasks.spawn(async move{
                            emit(json!({"event":"send","id":id,"state":"asking"}));
@@ -305,10 +328,22 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
            }
         }
     }
-    if let Some(task) = public_listener {
-        task.abort();
+    if let Some((stop, task)) = public_listener {
+        let _ = stop.send(true);
+        let _ = task.await;
     }
     tasks.shutdown().await;
+    let lost: Vec<String> = jobs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, job)| job.incoming)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in lost {
+        emit(json!({"event":"lost","id":id,"reason":"worker stopped"}));
+    }
+    jobs.lock().unwrap().clear();
     Ok(())
 }
 #[test]

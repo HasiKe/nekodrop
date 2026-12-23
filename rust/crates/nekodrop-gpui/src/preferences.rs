@@ -128,10 +128,13 @@ impl Ui {
         if self.prefs.busy {
             return;
         }
-        let xiaomi_mode = self.prefs.xiaomi_mode.unwrap_or(
-            if self.state.xiaomi_mode == "everyone" { "everyone" } else { "account" },
-        );
-        if xiaomi_mode != self.state.xiaomi_mode.as_str() {
+        let current_xiaomi_mode = if self.state.xiaomi_mode == "everyone" {
+            "everyone"
+        } else {
+            "account"
+        };
+        let xiaomi_mode = self.prefs.xiaomi_mode.unwrap_or(current_xiaomi_mode);
+        if xiaomi_mode != current_xiaomi_mode {
             patch["XiaomiMode"] = json!(xiaomi_mode);
         }
         if let Some([info, agent]) = &self.prefs.headers {

@@ -18,6 +18,9 @@ use uuid::Uuid;
 
 fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) -> bool {
     let trusted = protocol == "xiaomi-lyra" && msg["trusted"] == true;
+    // Public Xiaomi transfers are unauthenticated by design. Enabling
+    // Everyone mode never bypasses this gate: they are stored automatically
+    // only when the user also selected AutoAcceptMode == "everyone".
     let public_xiaomi = protocol == "xiaomi-lyra" && msg["public"] == true;
     let waits = msg["waits"] != false;
     if protocol == "localsend" || public_xiaomi {
