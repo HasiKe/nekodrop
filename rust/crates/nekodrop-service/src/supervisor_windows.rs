@@ -288,7 +288,10 @@ impl HardwareBackend for WindowsHardwareBackend {
         for _ in 0..50 {
             if self
                 .find(Some(&c.instance_id))
-                .is_some_and(|o| o.started && !card::bound_to_our_proxy(&o))
+                .is_some_and(|o| {
+                    o.instance_id.eq_ignore_ascii_case(&c.instance_id)
+                        && o.started && o.problem == 0 && !card::bound_to_our_proxy(&o)
+                })
             {
                 return true;
             }
