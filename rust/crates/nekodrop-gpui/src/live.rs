@@ -744,6 +744,10 @@ impl EngineLog {
         let Some(body) = self.format_frame(v, std::time::Instant::now()) else {
             return;
         };
+        self.enqueue(&body);
+    }
+
+    fn enqueue(&self, body: &str) {
         let (h, m, s, ms) = local_hms_ms();
         let line = format!("{h:02}:{m:02}:{s:02}.{ms:03} {body}\n");
         if let Some(tx) = &self.tx {
@@ -955,6 +959,9 @@ async fn run(
     let mut engine_log = EngineLog::open(
         cfg!(not(test)).then(|| d.core.paths().settings.with_file_name("engine.log")),
     );
+    // A protocol "ready" event does not imply the desktop restarted (#626).
+    // These best-effort lifecycle markers carry no arguments or user data.
+    engine_log.enqueue("desktop: runtime started");
     let mut check_receiver = tokio::time::interval(Duration::from_secs(60));
     check_receiver.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut repair: Option<tokio::task::AbortHandle> = None;
@@ -1061,7 +1068,10 @@ async fn run(
             }
             Input::Radio(sig) => radio.handle(sig, &d.core, tr.is_looking()).await,
             Input::Command(cmd) => {
-                let Some(cmd) = cmd else { break };
+                let Some(cmd) = cmd else {
+                    engine_log.enqueue("desktop: command channel closed");
+                    break;
+                };
                 dirty = true;
                 s.error.clear();
                 match cmd {
@@ -1089,7 +1099,10 @@ async fn run(
                         s.mcp.tune=s.mcp.write && tune;
                         if !s.mcp.tune {access.restore(&d);}
                     }
-                    Action::Stop => break,
+                    Action::Stop => {
+                        engine_log.enqueue("desktop: stop requested");
+                        break;
+                    }
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{
                             for command in args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))? {
