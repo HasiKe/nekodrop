@@ -78,7 +78,12 @@ impl Link {
             return Self::start(s, Some(buf));
         }
     }
-    pub async fn accept_lan(s: UdpSocket, local: Ipv4Addr, prefix: u8) -> Result<(Self, Ipv4Addr)> {
+    pub async fn accept_lan(
+        s: UdpSocket,
+        local: Ipv4Addr,
+        prefix: u8,
+        eligible: impl Fn(Ipv4Addr) -> bool,
+    ) -> Result<(Self, Ipv4Addr)> {
         let mask = u32::MAX
             .checked_shl(32 - prefix.min(32) as u32)
             .unwrap_or(0);
@@ -97,6 +102,7 @@ impl Link {
                 || (u32::from(ip) ^ u32::from(local)) & mask != 0
                 || a.port() < 1024
                 || n < KCP_HEADER_BYTES
+                || !eligible(ip)
                 || !starts_kcp_conversation(&buf[..n])
             {
                 continue;

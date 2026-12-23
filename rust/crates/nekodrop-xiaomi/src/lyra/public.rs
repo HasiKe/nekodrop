@@ -27,6 +27,11 @@ const CONNECTION: u32 = 0x170002;
 const PHYSICAL_ID: u64 = 0x170001;
 const SALT: &str = "5ed5a3f836f6b54f7b1efad02714d5177b8a1f0f19e369cc0be8d98ba6297317";
 const SETUP: Duration = Duration::from_secs(55);
+// The public listener has a single advertised socket. A valid initial
+// PhysicalSync is not proof of a responsive peer. Bound the entire inbound
+// handshake, including logical sync, rather than just the first read.
+const INBOUND_HANDSHAKE: Duration = Duration::from_secs(5);
+const RETRY_DELAY: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(120);
 const MAX_FILES: usize = 256;
 const PART: usize = 992;
@@ -546,9 +551,7 @@ impl PublicSession {
     ) -> Result<Self> {
         let mut s = Self::new(link, peer, local_ip, 0);
         s.short = hex::encode_upper(ident);
-        let (kind, body) = timeout(Duration::from_secs(5), s.recv_mesh())
-            .await
-            .map_err(|_| "Lyra public physical sync timeout")??;
+        let (kind, body) = s.recv_mesh().await?;
         ensure(kind == 9, "expected physical sync")?;
         let f = PhysicalOuter::decode(&body[..])?
             .envelope
@@ -1422,6 +1425,10 @@ pub async fn listen(
     }
 }
 
+fn eligible_peer(failures: &HashMap<Ipv4Addr, Instant>, ip: Ipv4Addr, now: Instant) -> bool {
+    failures.get(&ip).is_none_or(|at| now.saturating_duration_since(*at) >= RETRY_DELAY)
+}
+
 async fn listen_with_daemon(
     mdns: &ServiceDaemon,
     local: Ipv4Addr,
@@ -1488,8 +1495,11 @@ async fn listen_with_daemon(
             advertised_fullname = Some(info.get_fullname().to_string());
             advertised_port = Some(port);
         }
+        failures.retain(|_, at| at.elapsed() < RETRY_DELAY);
         let link = tokio::select! {
-            link = Link::accept_lan(socket, local, prefix) => link,
+            // Check before connecting: a cooling-down peer must not cause a
+            // socket teardown and rebind that also interrupts other phones.
+            link = Link::accept_lan(socket, local, prefix, |ip| eligible_peer(&failures, ip, Instant::now())) => link,
             _ = stop.wait_for(|stopped| *stopped) => break,
         };
         let (link, peer) = match link {
@@ -1500,16 +1510,12 @@ async fn listen_with_daemon(
                 continue;
             }
         };
-        failures.retain(|_, at| at.elapsed() < Duration::from_secs(30));
-        if failures
-            .get(&peer)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
-        {
-            continue;
-        }
         let setup = tokio::select! {
             setup = timeout(SETUP, async {
-                let mut s = PublicSession::accept(link, &device_name, peer, local, ident).await?;
+                let mut s = timeout(
+                    INBOUND_HANDSHAKE,
+                    PublicSession::accept(link, &device_name, peer, local, ident),
+                ).await.map_err(|_| "Lyra public handshake timeout")??;
                 let media = s.accept_lane().await?;
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>((s, media))
             }) => setup,
@@ -1541,6 +1547,18 @@ async fn listen_with_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_handshake_cooldown_is_per_peer_and_expires_while_listening() {
+        let now = Instant::now();
+        let phone = Ipv4Addr::new(192, 0, 2, 1);
+        let other = Ipv4Addr::new(192, 0, 2, 2);
+        let failures = HashMap::from([(phone, now)]);
+        assert!(!eligible_peer(&failures, phone, now));
+        assert!(eligible_peer(&failures, other, now));
+        assert!(!eligible_peer(&failures, phone, now + INBOUND_HANDSHAKE));
+        assert!(eligible_peer(&failures, phone, now + RETRY_DELAY));
+    }
 
     #[test]
     fn agreement_keys_match_and_tamper_fails() {
