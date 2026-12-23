@@ -99,6 +99,7 @@ pub struct Snapshot {
     pub sort_language: String,
     pub identity_revision:u64,
     pub auto_accept: String,
+    pub xiaomi_mode: String,
     pub original_media:bool,
     pub heic:bool,
     pub trusted:Vec<String>,
@@ -1812,6 +1813,7 @@ async fn run(
                     s.sort_language = settings.sort_folder_language.clone();
                     s.contacts = settings.receive == "contacts";
                     s.auto_accept = settings.auto_accept_mode.clone();
+                    s.xiaomi_mode = settings.xiaomi_mode.clone();
                     s.original_media=settings.media_format=="original";
                     s.heic=settings.auto_convert_heic;
                     s.trusted=settings.always_accept.clone();

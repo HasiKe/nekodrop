@@ -113,6 +113,7 @@ public partial class SettingsWindow : Window
         QuickShareOnBox.IsChecked = s.QuickShareOn;
         HuaweiShareOnBox.IsChecked = s.HuaweiShareOn;
         XiaomiShareOnBox.IsChecked = s.XiaomiShareOn;
+        (s.XiaomiMode == "everyone" ? XiaomiModeEveryone : XiaomiModeAccount).IsChecked = true;
         ShowXiaomiLyraStatus();
         MtaRelayBox.IsChecked = s.RelayOn;
         MtaRelayKeepLocalBox.IsChecked = s.MtaRelayKeepLocal;
@@ -620,6 +621,7 @@ public partial class SettingsWindow : Window
         s.QuickShareOn = QuickShareOnBox.IsChecked == true;
         s.HuaweiShareOn = HuaweiShareOnBox.IsChecked == true;
         s.XiaomiShareOn = XiaomiShareOnBox.IsChecked == true;
+        s.XiaomiMode = XiaomiModeEveryone.IsChecked == true ? "everyone" : "account";
         s.RelayOn = MtaRelayBox.IsChecked == true;
         s.RelayRules = Relay.Save(_relayRules);
         s.MtaRelayKeepLocal = MtaRelayKeepLocalBox.IsChecked == true;
@@ -881,12 +883,21 @@ public partial class SettingsWindow : Window
         }
     }
 
+    void XiaomiMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        ShowXiaomiLyraStatus();
+    }
+
     void ShowXiaomiLyraStatus()
     {
         var available = XiaomiLyraAccountManager.TryLoad() is not null;
-        XiaomiSystemSendHint.Text = L.T(available ? "mx.lyra.ready" : "mx.lyra.loginHint");
+        var everyone = XiaomiModeEveryone.IsChecked == true;
+        XiaomiModeDescription.Text = L.T(everyone ? "mx.mode.everyoneHint" : "mx.onHint");
+        XiaomiSystemSendHint.Text = everyone ? "" : L.T(available ? "mx.lyra.ready" : "mx.lyra.loginHint");
         XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty,
-            available ? "Text2" : "Warn");        XiaomiAccountStatus.Text = L.T(available ? "acct.xiaomiIn" : "acct.xiaomiOut");
+            everyone || available ? "Text2" : "Warn");
+        XiaomiAccountStatus.Text = L.T(available ? "acct.xiaomiIn" : "acct.xiaomiOut");
     }
 
     void XiaomiAccount_Click(object sender, RoutedEventArgs e)
@@ -903,6 +914,7 @@ public partial class SettingsWindow : Window
         // window may have been opened before that happened, so refresh both
         // the checkbox and account status before a later Save writes stale data.
         XiaomiShareOnBox.IsChecked = A.Settings.XiaomiShareOn;
+        (A.Settings.XiaomiMode == "everyone" ? XiaomiModeEveryone : XiaomiModeAccount).IsChecked = true;
         ShowXiaomiLyraStatus();
     }
 
@@ -916,12 +928,14 @@ public partial class SettingsWindow : Window
         };
         if (Native.ShowDialog(this, dlg, dlg.Title) != true) return;
 
-        var account = XiaomiLyraAccountManager.TryLoad();
-        if (account is null)
+        if (A.Settings.XiaomiMode != "everyone")
         {
-            var login = new XiaomiLyraLoginWindow { Owner = this };
-            if (login.ShowDialog() != true || login.Account is null) return;
-            account = login.Account;
+            var account = XiaomiLyraAccountManager.TryLoad();
+            if (account is null)
+            {
+                var login = new XiaomiLyraLoginWindow { Owner = this };
+                if (login.ShowDialog() != true || login.Account is null) return;
+            }
         }
 
         XiaomiSystemSendButton.IsEnabled = false;
@@ -987,6 +1001,7 @@ public partial class SettingsWindow : Window
         QuickShareOn = QuickShareOnBox.IsChecked == true,
         HuaweiShareOn = HuaweiShareOnBox.IsChecked == true,
         XiaomiShareOn = XiaomiShareOnBox.IsChecked == true,
+        XiaomiMode = XiaomiModeEveryone.IsChecked == true ? "everyone" : "account",
         Discoverable = A.Settings.Discoverable,
     };
 
@@ -1134,6 +1149,7 @@ public partial class SettingsWindow : Window
         MtaOn = MtaOnBox.IsChecked == true,
         LocalSendOn = LocalSendOnBox.IsChecked == true,
         XiaomiShareOn = XiaomiShareOnBox.IsChecked == true,
+        XiaomiMode = XiaomiModeEveryone.IsChecked == true ? "everyone" : "account",
         Discoverable = A.Settings.Discoverable,
     };
 

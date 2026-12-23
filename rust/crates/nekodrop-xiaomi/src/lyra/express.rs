@@ -132,6 +132,21 @@ impl Media {
         sleep(Duration::from_millis(400)).await;
         Ok(m)
     }
+    /// Public (everyone) lane: the phone sends a bare token frame first.
+    pub async fn lane(link: Link, token: u32, key: [u8; 32]) -> Result<Self> {
+        let mut m = Self {
+            link,
+            key,
+            serial: 0,
+        };
+        let raw = timeout(Duration::from_secs(10), m.link.recv()).await??;
+        let f = Frame::parse(&raw)?;
+        ensure(f.kind == 0 && f.num(0)? == token, "wrong public lane token")?;
+        m.link
+            .send(frame(4, &[int(0, token), int(1, 0xff00)]))
+            .await?;
+        Ok(m)
+    }
     pub async fn send(&mut self, kind: u16, fields: &[Vec<u8>]) -> Result<()> {
         let mut f = vec![int(0, self.serial)];
         f.extend_from_slice(fields);
