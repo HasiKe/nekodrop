@@ -48,6 +48,9 @@ fn starts_kcp_conversation(packet: &[u8]) -> bool {
         if command == KCP_CMD_PUSH {
             let sequence = u32::from_le_bytes(rest[12..16].try_into().unwrap());
             if sequence == 0 {
+                if !super::public::starts_physical_sync(&rest[KCP_HEADER_BYTES..end], rest[5] != 0) {
+                    return false;
+                }
                 fresh_push = true;
             }
         }
@@ -186,8 +189,16 @@ fn only_fresh_kcp_push_starts_reused_lan_listener() {
         packet
     }
 
-    let fresh = segment(KCP_CMD_PUSH, 0, &[1, 2, 3]);
+    let sync = super::public::physical(msg!(PhysicalFrameInner, kind: 1,
+        sync_request: msg!(PhysicalSync, medium: 128))).unwrap();
+    let fresh = segment(KCP_CMD_PUSH, 0, &sync);
     assert!(starts_kcp_conversation(&fresh));
+    assert!(!starts_kcp_conversation(&segment(KCP_CMD_PUSH, 0, &[])));
+    assert!(!starts_kcp_conversation(&segment(KCP_CMD_PUSH, 0, &[1, 2, 3])));
+    let mut split = segment(KCP_CMD_PUSH, 0, &sync[..5]);
+    assert!(!starts_kcp_conversation(&split));
+    split[5] = 1;
+    assert!(starts_kcp_conversation(&split));
     assert!(!starts_kcp_conversation(&segment(
         KCP_CMD_PUSH,
         1,

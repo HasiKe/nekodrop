@@ -227,7 +227,26 @@ fn mesh_parts(p: &[u8]) -> Result<(u8, Vec<u8>)> {
     )?;
     Ok((p[0], p[header..].to_vec()))
 }
-fn physical(f: PhysicalFrameInner) -> Result<Vec<u8>> {
+// Reject stale first segments before handing the single advertised socket to
+// a session. A split request is checked again after KCP reassembly (5 s cap).
+pub(super) fn starts_physical_sync(p: &[u8], fragmented: bool) -> bool {
+    if p.len() < 4 || p[0] != 9 || p[1] & 15 < 4 {
+        return false;
+    }
+    if fragmented {
+        return usize::from(u16::from_be_bytes([p[2], p[3]])) > p.len();
+    }
+    let Ok((_, body)) = mesh_parts(p) else {
+        return false;
+    };
+    PhysicalOuter::decode(&body[..])
+        .ok()
+        .and_then(|outer| outer.envelope?.frame)
+        .filter(|frame| frame.kind() == 1)
+        .and_then(|frame| frame.sync_request)
+        .is_some_and(|req| matches!(req.medium(), 128 | 256))
+}
+pub(super) fn physical(f: PhysicalFrameInner) -> Result<Vec<u8>> {
     mesh(
         9,
         msg!(PhysicalOuter, envelope: msg!(PhysicalEnvelope, frame: f)).encode_to_vec(),
@@ -1072,6 +1091,7 @@ impl PublicSession {
         local: Ipv4Addr,
         folder: PathBuf,
         jobs: Arc<Mutex<HashMap<String, Pending>>>,
+        stop: &mut watch::Receiver<bool>,
     ) -> Result<Vec<String>> {
         let id = format!("xlyra:{}", uuid::Uuid::new_v4());
         let (answer, answer_rx) = watch::channel(None);
@@ -1096,6 +1116,8 @@ impl PublicSession {
                 &mut cancel_rx,
             ) => result,
             _ = cancel_outer.wait_for(|cancelled| *cancelled) => Err("cancelled".into()),
+            // Stop inside the job so it cannot bypass removal and busy:false.
+            _ = stop.wait_for(|stopped| *stopped) => Err("worker stopped".into()),
         };
         jobs.lock().unwrap().remove(&id);
         match &result {
@@ -1496,13 +1518,8 @@ async fn listen_with_daemon(
         match setup {
             Ok(Ok((mut s, media))) => {
                 failures.remove(&peer);
-                tokio::select! {
-                    result = s.accept_inbox(media, local, folder.clone(), jobs.clone()) => {
-                        if let Err(e) = result {
-                            eprintln!("Lyra public receive: {e}");
-                        }
-                    }
-                    _ = stop.wait_for(|stopped| *stopped) => break,
+                if let Err(e) = s.accept_inbox(media, local, folder.clone(), jobs.clone(), &mut stop).await {
+                    eprintln!("Lyra public receive: {e}");
                 }
             }
             Ok(Err(e)) => {
