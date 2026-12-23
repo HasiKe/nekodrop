@@ -4,6 +4,7 @@
 //! Thai text is broken here instead, at the word boundaries of the ICU that
 //! ships with Windows, before GPUI lays it out. Other text is left alone.
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 use windows_sys::Win32::Globalization::{ubrk_close, ubrk_next, ubrk_open, UBRK_LINE, U_ZERO_ERROR};
 
 pub fn has_thai(text: &str) -> bool {
@@ -11,7 +12,8 @@ pub fn has_thai(text: &str) -> bool {
 }
 
 /// Vowels and tone marks drawn above or below a consonant: they add no width.
-pub fn is_mark(c: char) -> bool {
+#[cfg(test)]
+fn is_mark(c: char) -> bool {
     matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
 }
 
@@ -22,7 +24,10 @@ fn break_points(text: &str) -> Vec<usize> {
     // SAFETY: `wide` outlives the iterator, which is closed before returning.
     let ends = unsafe {
         let iter = ubrk_open(UBRK_LINE, b"th\0".as_ptr(), wide.as_ptr(), wide.len() as i32, &mut status);
-        if iter.is_null() {
+        if iter.is_null() { return Vec::new(); }
+        // Positive ICU statuses are errors; negative values are warnings.
+        if status > U_ZERO_ERROR {
+            ubrk_close(iter);
             return Vec::new();
         }
         let ends: Vec<usize> = std::iter::from_fn(|| usize::try_from(ubrk_next(iter)).ok()).collect();
@@ -44,20 +49,50 @@ fn break_points(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Puts a newline wherever the next word would no longer fit. A single word
-/// wider than the line is left for GPUI to break.
-pub fn reflow(text: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+/// Prefer ICU word boundaries. Fixed-width popups cannot rely on GPUI to
+/// break long tokens, and its character breaks can split a Thai cluster.
+pub fn reflow(text: &str, fits: impl FnMut(&str) -> bool) -> String {
+    reflow_with(text, fits, break_points)
+}
+
+fn reflow_with(
+    text: &str,
+    mut fits: impl FnMut(&str) -> bool,
+    breaks: impl Fn(&str) -> Vec<usize>,
+) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     for (i, paragraph) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
+        if paragraph.is_empty() { continue; }
         let (mut start, mut last) = (0, 0);
-        for end in break_points(paragraph) {
-            if last > start && !fits(paragraph[start..end].trim_end()) {
+        // Always visit the tail, even if ICU could not open an iterator.
+        for end in breaks(paragraph).into_iter().chain(std::iter::once(paragraph.len())) {
+            if end <= last { continue; }
+            if fits(paragraph[start..end].trim_end()) {
+                last = end;
+                continue;
+            }
+            if last > start {
                 out.push_str(paragraph[start..last].trim_end());
                 out.push('\n');
                 start = last;
+                if fits(paragraph[start..end].trim_end()) {
+                    last = end;
+                    continue;
+                }
+            }
+            // One word is too wide (or no word boundaries were available).
+            // A single over-wide grapheme must stay intact and make progress.
+            let token = start;
+            for (offset, cluster) in paragraph[token..end].grapheme_indices(true) {
+                let at = token + offset;
+                if at > start && !fits(paragraph[start..at + cluster.len()].trim_end()) {
+                    out.push_str(paragraph[start..at].trim_end());
+                    out.push('\n');
+                    start = at;
+                }
             }
             last = end;
         }
@@ -83,7 +118,8 @@ pub fn wrap(cx: &App, text: String, width: f32, size: f32) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's glob would shadow the built-in `test` attribute.
-    use super::{break_points, has_thai, is_mark, reflow};
+    use super::{break_points, has_thai, is_mark, reflow, reflow_with};
+    use unicode_segmentation::UnicodeSegmentation;
 
     const HINT: &str = "เมื่อปิด จะรับไฟล์จากอุปกรณ์ใกล้เคียงทันที";
 
@@ -104,6 +140,21 @@ mod tests {
             }
             assert_eq!(out.replace(['\n', ' '], ""), HINT.replace(' ', ""));
         }
+    }
+
+    #[test]
+    fn missing_icu_preserves_clusters_and_blank_lines() {
+        let text = "กิ้ข👩‍💻ค\n\nง";
+        let out = reflow_with(text, |s| s.graphemes(true).count() <= 2, |_| vec![]);
+        assert_eq!(out, "กิ้ข\n👩‍💻ค\n\nง");
+    }
+
+    #[test]
+    fn oversized_token_wraps_without_splitting_a_cluster() {
+        let text = "ก้ABCDEFGHI";
+        let out = reflow_with(text, |s| s.graphemes(true).count() <= 3, |_| vec!["ก้".len(), text.len()]);
+        assert_eq!(out, "ก้\nABC\nDEF\nGHI");
+        assert_eq!(reflow_with("ก้ข", |_| false, |_| vec![]), "ก้\nข");
     }
 
     #[test]

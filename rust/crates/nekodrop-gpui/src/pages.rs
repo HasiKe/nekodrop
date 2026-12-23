@@ -173,17 +173,6 @@ pub(super) fn language_label(code: &str) -> String {
         .unwrap_or_else(|| choices[0].1.clone())
 }
 
-/// Height of the "running as administrator" hint card on the General page,
-/// or 0 when the process is not elevated. Mirrors WPF `AdminHint`, which sits
-/// at the top of PageGeneral and pushes every card below it down.
-pub(crate) fn admin_hint_height() -> f32 {
-    if !nekodrop_win_platform::uac::is_elevated() {
-        return 0.;
-    }
-    let text = L::t("set.adminDrag");
-    super::preferences::text_height(&text, 452., 12., 16.).max(18.) + 24.
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct ThumbDrag {
     origin: f32,
