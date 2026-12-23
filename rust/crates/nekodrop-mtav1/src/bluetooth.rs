@@ -39,7 +39,7 @@ use uuid::Uuid;
 use windows::core::GUID;
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
-    BluetoothLEScanningMode,
+    BluetoothLEAdvertisementWatcherStatus, BluetoothLEScanningMode,
 };
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattCommunicationStatus, GattDeviceService, GattSession, GattWriteOption,
@@ -627,6 +627,23 @@ fn discover_0x9955_service(
     })
 }
 
+// Retry only discovery while the peer is waking, not authorization/protocol
+// errors, and never repeat a credential write (#633).
+fn retry_unreachable(status: Option<GattCommunicationStatus>, attempt: u8) -> bool {
+    attempt < 2 && status == Some(GattCommunicationStatus::Unreachable)
+}
+
+#[test]
+fn characteristic_discovery_retry_is_bounded_and_transient_only() {
+    let transient = Some(GattCommunicationStatus::Unreachable);
+    assert!(retry_unreachable(transient, 0));
+    assert!(retry_unreachable(transient, 1));
+    assert!(!retry_unreachable(transient, 2));
+    assert!(!retry_unreachable(Some(GattCommunicationStatus::AccessDenied), 0));
+    assert!(!retry_unreachable(Some(GattCommunicationStatus::ProtocolError), 0));
+    assert!(!retry_unreachable(None, 0));
+}
+
 fn resolve_characteristic(
     service: &GattDeviceService,
     uuid_u128: u128,
@@ -643,6 +660,10 @@ fn resolve_characteristic(
             .get()
             .map_err(|e| format!("{label} get: {e}"))?;
         let status = res.Status().ok();
+        if retry_unreachable(status, attempt) {
+            thread::sleep(Duration::from_millis(300));
+            continue;
+        }
         if status != Some(GattCommunicationStatus::Success) {
             return Err(format!("{label} lookup failed: {status:?}"));
         }
@@ -1413,6 +1434,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
     let (mut looking, mut paused) = (false, false);
     let mut retry = Instant::now();
     let mut periph_retry = Instant::now();
+    let mut watcher_check = Instant::now();
 
     loop {
         let now = Instant::now();
@@ -1424,6 +1446,17 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
             }
         }
 
+        if looking && !paused && now >= watcher_check {
+            watcher_check = now + Duration::from_secs(4);
+            if watcher.as_ref().is_some_and(|w| {
+                matches!(w.Status(), Ok(BluetoothLEAdvertisementWatcherStatus::Aborted
+                    | BluetoothLEAdvertisementWatcherStatus::Stopped))
+            }) {
+                watcher = None;
+                acc.clear();
+                eprintln!("MTA v1 scan: restarting stopped watcher");
+            }
+        }
         if looking && !paused && watcher.is_none() && now >= retry {
             match start_watcher(tx.clone()) {
                 Ok(w) => watcher = Some(w),
