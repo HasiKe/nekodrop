@@ -3,6 +3,16 @@
 use serde_json::{json, Value};
 use std::fmt::Write;
 
+// A healthy Wi-Fi adapter does not imply a healthy USB Bluetooth function
+// (#662). Never infer a failed start from a missing row or a failed CM query.
+pub fn bluetooth_failed_start(s: &Value) -> bool {
+    s.pointer("/windows_evidence/net_devices/bluetooth_usb")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| {
+            row["CONFIGRET"] == 0 && row["problem"] == 10 && row["DN_STARTED"] == false
+        }))
+}
+
 /// One observed signal and one check. The most recent event is not necessarily
 /// the incident the user meant; the client matches time and direction in chat.
 pub fn analysis(s: &Value) -> Value {
@@ -86,6 +96,11 @@ pub fn analysis(s: &Value) -> Value {
             "最近一次收发已完成",
             "这条记录未显示失败",
             "按故障时间和收发方向查找失败记录。",
+        ),
+        _ if bluetooth_failed_start(s) => (
+            "Windows 报告 USB 蓝牙控制器启动失败（Code 10）",
+            "蓝牙发现可能受影响；Wi-Fi 在线不能排除蓝牙故障，也不能据此确定原因",
+            "在设备管理器中核对蓝牙控制器状态。若有多个控制器，请确认实际使用的是哪一个。",
         ),
         _ if s["online"] == false => (
             "没有运行中的传输协议",
@@ -206,6 +221,9 @@ pub fn render(s: &Value) -> String {
     let _=writeln!(out,"|nekodrop|{}|\n|Windows Build|{}.{}|\n|无线网卡|{} · {}|\n|模式 / 信道|{} / {}|\n|在线协议|{}|\n|近 10 分钟分类事件|{} 条（采集范围内）|\n",
     cell(&s["version"]),cell(&os["CurrentBuildNumber"]),cell(&os["UBR"]),cell(&radio["card"]),cell(&radio["hardwareId"]),
     cell(radio.get("effectiveMode").filter(|v|!v.is_null()).unwrap_or(&radio["mode"])),cell(&radio["channel"]),online,cell(&s["log_window"]["events_10m"]));
+    if bluetooth_failed_start(s) {
+        out.push_str("**蓝牙**：至少一个 USB 蓝牙控制器启动失败（Code 10）。Wi-Fi 可能仍正常。详见第 05 节；若有多张网卡，请核对实际使用的蓝牙控制器。\n\n");
+    }
     out.push_str("null 或缺项表示未取得；false 表示否。unix_ms 为 Unix 毫秒，age_s 为相对采集时间的秒数。事件由新到旧。\n");
     let at = s["unix_ms"].as_u64();
     let age = |t: &Value| {
@@ -461,6 +479,31 @@ pub fn render(s: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bluetooth_failed_start_is_separate_from_wifi_and_transfer_outcome() {
+        let mut s = json!({"online":true,"radio":{"wifi":"connected"},"windows_evidence":{
+            "net_devices":{"bluetooth_usb":[
+                {"CONFIGRET":0,"problem":0,"DN_STARTED":true},
+                {"CONFIGRET":0,"problem":10,"DN_STARTED":false}
+            ]}}});
+        assert!(bluetooth_failed_start(&s));
+        assert!(analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
+        assert!(render(&s).split("## 01").next().unwrap().contains("Code 10"));
+        s["unix_ms"] = json!(2000);
+        s["trace"] = json!([[1900,"airdrop","declined",0,1]]);
+        assert_eq!(analysis(&s)["observed"], "发送请求被拒绝");
+        for invalid in [
+            json!({"CONFIGRET":1,"problem":10,"DN_STARTED":false}),
+            json!({"CONFIGRET":0,"problem":10,"DN_STARTED":true}),
+            json!({"CONFIGRET":0,"problem":22,"DN_STARTED":false}),
+            json!({"CONFIGRET":0,"problem":10}),
+        ] {
+            s["windows_evidence"]["net_devices"]["bluetooth_usb"][1] = invalid;
+            assert!(!bluetooth_failed_start(&s));
+        }
+        assert!(!bluetooth_failed_start(&json!({})));
+    }
 
     #[test]
     fn time_and_summary() {
