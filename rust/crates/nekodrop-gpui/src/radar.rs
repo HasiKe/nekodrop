@@ -561,7 +561,13 @@ impl Ui {
     fn stage(&mut self, width: f32, h: f32, win: &Window, cx: &mut Context<Self>) -> Div {
         let mut d = div().relative().w(px(width)).h(px(h));
         let empty = self.state.devices.is_empty();
-        let hint = if self.page == Main { self.main_hint() } else { None };
+        let hint = if self.page == Main {
+            self.main_hint()
+        } else if empty {
+            self.airdrop_hint()
+        } else {
+            None
+        };
         let (x, y) = (width * 0.5, hub_y(h));
         let r = orbit(width, h);
 
@@ -712,6 +718,9 @@ impl Ui {
                 && self.options.iter().take(6).all(|on| !*on)
                 && self.options.get(preferences::MTA_V1_OPTION) != Some(&true))
     }
+    fn airdrop_hint(&self) -> Option<(String, String, u32)> {
+        self.state.airdrop_issue.map(|issue| (L::t("pill.airPaused"), L::t(issue), RED))
+    }
     /// Main-window status hint derived purely from what the snapshot already
     /// carries. Mirrors App.Events.cs (state -> air), RadarView.xaml.cs
     /// Hint/ShowBlocked, and the receiving / done hub states.
@@ -768,6 +777,9 @@ impl Ui {
             };
             return Some((L::t("status.error"), detail, RED));
         }
+        if let Some(hint) = self.airdrop_hint() {
+            return Some(hint);
+        }
         if self.state.version == 0 {
             return Some((L::t("status.starting"), String::new(), INK));
         }
@@ -791,8 +803,10 @@ impl Ui {
     }
     pub(super) fn status_button(&self,root:Div,height:f32,cx:&mut Context<Self>)->Div{
         let closed=self.channels_closed();
-        let ready=!closed && (self.demo || self.state.online);
-        let label=if closed{L::t("pill.off")}else if ready{L::t("pill.ready")}
+        let paused=!closed && self.state.airdrop_issue.is_some();
+        let ready=!closed && !paused && (self.demo || self.state.online);
+        let label=if closed{L::t("pill.off")}else if paused{L::t("pill.airPaused")}
+            else if ready{L::t("pill.ready")}
             else if self.live.is_none(){L::t("pill.preview")}
             else if self.state.version==0{L::t("status.starting")}else{L::t("pill.waiting")};
         let width=(pages::measure_text(cx,&label,12.,FontWeight::NORMAL)+42.).clamp(72.,130.);
@@ -801,7 +815,7 @@ impl Ui {
         let entry=at(if skin::mac(){190.}else{138.},header_y+6.,width,28.).rounded(px(7.))
             .when(opened,|d|d.bg(rgb(TINT)))
             .hover(|s|s.bg(rgb(TINT)))
-            .child(disc(10.,14.,3.5,if ready{TEAL}else{SUB}))
+            .child(disc(10.,14.,3.5,if paused{RED}else if ready{TEAL}else{SUB}))
             .child(txt(20.,14.,width-37.,label,12.,SUB))
             .child(icon(width-10.,14.,if opened{"\u{e70e}"}else{"\u{e70d}"},8.,SUB));
         root.child(press(entry,2,cx,|s,_,_|{
