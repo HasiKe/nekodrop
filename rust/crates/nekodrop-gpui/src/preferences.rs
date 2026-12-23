@@ -128,6 +128,15 @@ impl Ui {
         if self.prefs.busy {
             return;
         }
+        let current_xiaomi_mode = if self.state.xiaomi_mode == "everyone" {
+            "everyone"
+        } else {
+            "account"
+        };
+        let xiaomi_mode = self.prefs.xiaomi_mode.unwrap_or(current_xiaomi_mode);
+        if xiaomi_mode != current_xiaomi_mode {
+            patch["XiaomiMode"] = json!(xiaomi_mode);
+        }
         if let Some([info, agent]) = &self.prefs.headers {
             let info = info.read(cx).text.trim();
             let agent = agent.read(cx).text.trim();
@@ -269,6 +278,9 @@ impl Ui {
             2 => return self.apple_section(cx),
             3 => {
                 let has=|id:&str|self.demo || self.state.available.contains(&id);
+                let xiaomi_everyone = self.prefs.xiaomi_mode.unwrap_or(
+                    if self.state.xiaomi_mode == "everyone" { "everyone" } else { "account" },
+                ) == "everyone";
                 let mut top=16.;
                 for (key,module,title_key,desc_key) in [
                     (5,"mta","mta.on","mta.onHint"),
@@ -280,7 +292,7 @@ impl Ui {
                 ]{
                     if !has(module){continue}
                     let title=L::t(title_key);
-                    let desc=L::t(desc_key);
+                    let desc=L::t(if module=="xiaomi" && xiaomi_everyone { "mx.mode.everyoneHint" } else { desc_key });
                     let badge=L::t("aid.experimental");
                     if module=="xiaomi" {
                         let (next,height)=self.xiaomi_card(list,top,format!("{title}  ·  {badge}"),desc,cx);

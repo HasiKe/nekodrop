@@ -210,6 +210,15 @@ impl Launch {
         }
         if self.name == "xiaomi-lyra" {
             args.push("--lyra".into());
+            args.push("--xiaomi-mode".into());
+            args.push(
+                if settings.xiaomi_mode == "everyone" {
+                    "everyone"
+                } else {
+                    "account"
+                }
+                .into(),
+            );
         }
         let mut worker =
             BridgeWorker::spawn(&binary, &args, Some(&self.app), &[]).map_err(|e| e.to_string())?;
@@ -337,6 +346,7 @@ impl ShareProtocol for Adapter {
                     && old.apple_id_on == s.apple_id_on
                     && old.media_format == s.media_format
                     && old.receive == s.receive
+                    && (self.name != "xiaomi-lyra" || old.xiaomi_mode == s.xiaomi_mode)
             }) {
                 return false;
             }
