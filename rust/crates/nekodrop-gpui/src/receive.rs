@@ -8,6 +8,10 @@ fn char_w(c: char, size: f32) -> f32 {
 }
 // Greedy wrap for translated hint sentences inside the popup's fixed width.
 fn wrap(text: &str, width: f32, size: f32) -> Vec<String> {
+    if thai::has_thai(text) {
+        let width_of = |line: &str| line.chars().filter(|&c| !thai::is_mark(c)).map(|c| char_w(c, size)).sum::<f32>();
+        return thai::reflow(text, |line| width_of(line) <= width).split('\n').map(str::to_owned).collect();
+    }
     let mut out: Vec<String> = Vec::new();
     let mut line = String::new();
     let mut w = 0.;

@@ -66,6 +66,7 @@ impl Ui {
         };
         // Long translations (e.g. English/French mx.onHint) need more lines
         // than the Chinese original; grow the card and shift what follows.
+        let desc = thai::wrap(cx, desc, 432., 12.);
         let desc_h = forms::height(cx,&desc,432.);
         let shift = desc_h - 68.;
         let h = (if code.is_some() { 446. } else { 188. }) + shift;

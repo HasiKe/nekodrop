@@ -54,12 +54,24 @@ fn packs() -> &'static HashMap<&'static str, HashMap<String, String>> {
         let mut map = HashMap::new();
         for code in ["zh-Hant", "fr", "es", "ko", "ja", "ru", "uk", "th"] {
             if let Some(raw) = embedded_pack_json(code) {
-                let parsed: HashMap<String, String> = serde_json::from_str(raw).unwrap_or_default();
+                let mut parsed: HashMap<String, String> = serde_json::from_str(raw).unwrap_or_default();
+                if code == "th" {
+                    parsed.values_mut().for_each(keep_trailing_thai_mark);
+                }
                 map.insert(code, parsed);
             }
         }
         map
     })
+}
+
+// GPUI 0.2.2 culls a zero-width glyph that sits on the right edge of its box,
+// so a label ending in a Thai vowel or tone mark loses it. A thin space after
+// the mark keeps it inside.
+fn keep_trailing_thai_mark(text: &mut String) {
+    if text.ends_with(|c| matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')) {
+        text.push('\u{2009}');
+    }
 }
 
 fn strings_map() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
@@ -348,6 +360,8 @@ mod tests {
         assert_eq!(L::t_for("zh", "perm.ancs"), "读取 iPhone 通知（ANCS）");
         assert_eq!(L::t_for("zh", "set.tab.race"), "竞速");
         assert_eq!(L::t_for("ja", "set.tab.race"), "レース");
+        assert_eq!(L::t_for("th", "set.tab.appleid"), "บัญชี\u{2009}");
+        assert_eq!(L::t_for("th", "accept"), "รับ");
         assert_eq!(L::t_for("zh", "set.tab.mcp"), "AI 助手");
         assert_eq!(L::t_for("ja", "mcp.copy"), "コピー");
         assert_eq!(L::t_for("zh", "set.uiFont"), "界面字体");
