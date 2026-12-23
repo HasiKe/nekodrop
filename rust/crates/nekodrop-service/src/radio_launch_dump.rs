@@ -18,6 +18,7 @@ fn manual_id(m: &ManualModel) -> String {
         "mt7927" => "7927",
         "rtl8922ae" => "8922",
         "rtl8832cu" => "0150",
+        "wcn7850" => "1107",
         _ => "9999",
     };
     if m.bus == RadioBus::Usb {
@@ -134,5 +135,6 @@ mod tests {
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-iwm.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-mt.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw89.exe")));
+        assert!(a.iter().any(|l| l.contains("nekodrop-radio-qca.exe")));
     }
 }

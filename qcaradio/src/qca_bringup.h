@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Complete Stage 3 WCN7850 bring-up state machine (Checkpoints 1..9):
+ *   1. bus       - BAR0 >= 2 MiB, BHIOFF, TCSR_SOC_HW_VERSION, close-ops armed
+ *   2. sw_reset  - ath12k_pci_sw_reset(power_on=true) -> PBL (EE == 0)
+ *   3. bhi_sbl   - first 512 KiB of amss.bin via BHI -> SBL (EE == 1) + READY
+ *   4. mhi_m0    - host contexts, event/cmd rings, READY -> M0, DEV_WAKE
+ *   5. bhie_amss - remaining amss.bin segments via BHIe -> AMSS (EE == 2)
+ *   6. qrtr_wlfw - IPCR ch20/21 start, QRTR HELLO -> NEW_SERVER (service 69)
+ *   7. qmi_wlfw  - IND_REG, HOST_CAP, REQ/RESP_MEM (with 512 KiB delayed retry),
+ *                  TARGET_CAP, REGDB+BDF (board-2.bin), M3_INFO, FW_READY
+ *   8. ce_start  - WLAN_INI, WLAN_CFG, WLAN_MODE(MISSION), CE rings + shadows
+ *   9. htc_wmi   - HTC READY, connect HTT/WMI, verify WMI_SERVICE_READY & HTT
+ *
+ * Uses abstract IQcaMmio + IDmaHost so the exact same code runs on real RegProxy
+ * hardware and inside deterministic offline end-to-end simulation tests. */
+#pragma once
+
+#include "qca_board.h"
+#include "qca_bus.h"
+#include "qca_mem_plan.h"
+
+#include <functional>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+extern "C" {
+#include "ce_m3a.h"
+#include "mhi_host.h"
+#include "qrtr_m1.h"
+#include "wlfw_m2.h"
+#include "wmi_m3b.h"
+}
+
+namespace qca {
+
+struct PostReadyContext;
+using PostReadyFn = std::function<bool(PostReadyContext &, std::string &)>;
+
+struct DmaRegion {
+  uint8_t *cpu = nullptr;
+  uint64_t pa = 0;
+  size_t bytes = 0;
+  explicit operator bool() const { return cpu != nullptr && bytes != 0; }
+};
+
+/* Host DMA interface decoupled from DmaPool for offline simulation testing. */
+class IDmaHost {
+public:
+  virtual ~IDmaHost() = default;
+  virtual bool alloc(size_t bytes, size_t align, uint64_t dma_limit, DmaRegion &out) = 0;
+  virtual void free(const DmaRegion & /*reg*/) {}
+  virtual void barrier() = 0;
+};
+
+/* Real user-mode AWE DMA backing via radiocommon's DmaPool. */
+class DmaPoolHost final : public IDmaHost {
+public:
+  explicit DmaPoolHost(DmaPool &pool);
+  bool alloc(size_t bytes, size_t align, uint64_t dma_limit, DmaRegion &out) override;
+  void barrier() override;
+
+private:
+  DmaPool &_pool;
+};
+
+struct BringupConfig {
+  uint16_t subven = 0x105Bu;
+  uint16_t subdev = 0xE0F7u;
+  uint32_t timeout_ms = 10000u;
+  AlignPolicy mem_align = AlignPolicy::Align64K;
+  uint64_t coherent_limit = 1ULL << 32;
+  bool allow_delayed_retry = true;
+  bool skip_caldb = false;
+  bool keep_bhie = false;
+  bool skip_regdb = false;
+  bool send_phy_cap = false;
+  uint32_t bdf_chunk = 0; /* 0 = default WlfwBdfChunk (6144) */
+  bool stop_after_fw_ready = false; /* useful for first hardware milestone */
+  bool run_wmi_init = false;        /* Stage 3b-1: DP + WMI_INIT + WMI_READY + HTT_VERSION */
+  PostReadyFn post_ready{};         /* optional Stage 3b-2 hook invoked after WMI_READY */
+};
+
+enum class BringupStage {
+  None = 0,
+  Bus,
+  SwReset,
+  BhiSbl,
+  MhiM0,
+  BhieAmss,
+  QrtrWlfw,
+  QmiWlfw,
+  CeStart,
+  HtcWmi,
+  WmiReady,
+  Complete,
+};
+
+struct BringupResult {
+  bool ok = false;
+  BringupStage stage = BringupStage::None;
+  uint32_t hw_version = 0;
+  uint32_t bhi_off = 0;
+  uint32_t bhie_off = 0;
+  uint32_t chdb_off = 0;
+  uint32_t erdb_off = 0;
+  uint32_t chip_id = 0;
+  uint32_t board_id = 0xFFu;
+  uint32_t cmem_base = 0;
+  bool delayed_mem_retry_used = false;
+  uint8_t htt_ep = 0;
+  uint8_t wmi_ep = 0;
+  uint16_t htc_credits = 0;
+  uint8_t mac[6] = {};
+  bool wmi_ready = false;
+  uint8_t htt_major = 0;
+  uint8_t htt_minor = 0;
+  std::string regdb_name;
+  std::string bdf_name;
+  std::string error;
+};
+
+/* Shadow register list for WCN7850 (29 UMAC + 7 CE = 36 entries, matches ath12k/QcProbe). */
+std::vector<uint32_t> build_wcn7850_shadow_list();
+
+/* Run Checkpoints 1..9 sequentially with stage-labelled logging. */
+BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator &wlfw_alloc,
+                                 const FirmwareBundle &fw, const BringupConfig &cfg,
+                                 const LogFn &log = {});
+
+} // namespace qca

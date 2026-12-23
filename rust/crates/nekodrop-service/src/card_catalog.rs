@@ -24,6 +24,7 @@ const REALTEK_PROVIDERS: &[&str] = &["Realtek"];
 const TPLINK_USB_PROVIDERS: &[&str] = &["Realtek", "TP-Link"];
 const MEDIATEK_PROVIDERS: &[&str] = &["MediaTek"];
 const MTK_RADIO_PROVIDERS: &[&str] = &["MediaTek", "AMD"];
+const QUALCOMM_PROVIDERS: &[&str] = &["Qualcomm"];
 
 const AX201_SOF_HR_ID: &str = r"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
 const AX201_SOF_HR_7A70_ID: &str = r"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
@@ -59,6 +60,7 @@ pub enum ChipKind {
     Mt7925,
     Mt7927,
     Mt792x,
+    QcaWcn7850,
     Plugin,
 }
 
@@ -76,6 +78,7 @@ impl ChipKind {
         ChipKind::Mt7925,
         ChipKind::Mt7927,
         ChipKind::Mt792x,
+        ChipKind::QcaWcn7850,
     ];
 }
 
@@ -174,6 +177,14 @@ impl AdapterCapabilities {
         supports_fast_send: false,
         supports_aggregate: false,
         min_bar_bytes: 0x100000,
+        station_on_24ghz: true,
+    };
+    /// Qualcomm WCN7850 (FastConnect 7800, 17CB:1107): 2 MiB BAR0, on-demand AWDL VHT80.
+    pub const QCA_WCN7850: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0x200000,
         station_on_24ghz: true,
     };
     pub const MT7902: Self = Self {
@@ -750,6 +761,17 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             MTK_RADIO_PROVIDERS,
             None,
         ),
+        // Qualcomm WCN7850 / FastConnect 7800 (1)
+        pcie(
+            "17CB",
+            "1107",
+            "Qualcomm",
+            "WCN7850 (FastConnect 7800)",
+            ChipKind::QcaWcn7850,
+            AdapterCapabilities::QCA_WCN7850,
+            QUALCOMM_PROVIDERS,
+            None,
+        ),
         // TP-Link RTL8832CU (USB, C8852C die): WinUSB, on-demand only, no register BAR (1)
         AdapterProfile {
             vendor_id: "2357".to_string(),
@@ -1085,6 +1107,16 @@ pub fn manual_models() -> Vec<ManualModel> {
             vendor_name: "",
         },
         ManualModel {
+            key: "wcn7850",
+            name: "Qualcomm WCN7850 (FastConnect 7800)",
+            vendor_id: "17CB",
+            chip: ChipKind::QcaWcn7850,
+            capabilities: AdapterCapabilities::QCA_WCN7850,
+            vendor_provider_patterns: QUALCOMM_PROVIDERS,
+            bus: RadioBus::Pci,
+            vendor_name: "Qualcomm",
+        },
+        ManualModel {
             key: "rtl8832cu",
             name: "TP-Link RTL8832CU (USB)",
             vendor_id: "2357",
@@ -1134,6 +1166,9 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     if m.chip == ChipKind::Rtw89 && !matches!(d.as_str(), "8922" | "892B") {
         return None;
     }
+    if m.chip == ChipKind::QcaWcn7850 && d != "1107" {
+        return None;
+    }
     // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (--mt7925 / --mt7927).
     let chip = if m.chip == ChipKind::Mt7902 && matches!(d.as_str(), "7925" | "0717") {
         ChipKind::Mt7925
@@ -1155,6 +1190,7 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
         match v.as_str() {
             "8086" => "Intel".to_string(),
             "14C3" => "MediaTek".to_string(),
+            "17CB" => "Qualcomm".to_string(),
             _ => "Realtek".to_string(),
         }
     };
@@ -1243,9 +1279,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_43_active_unique_valid_profiles() {
+    fn catalog_has_44_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 43);
+        assert_eq!(profiles.len(), 44);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1526,7 +1562,7 @@ mod tests {
     #[test]
     fn manual_models_and_rules_match_csharp() {
         let models = manual_models();
-        assert_eq!(models.len(), 15);
+        assert_eq!(models.len(), 16);
         let keys: HashSet<_> = models.iter().map(|m| m.key).collect();
         assert_eq!(keys.len(), models.len(), "duplicate manual model keys");
 

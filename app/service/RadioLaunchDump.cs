@@ -10,7 +10,7 @@ static class RadioLaunchDump
 {
     static string ManualId(CardCatalog.ManualModel m)
     {
-        var dev = m.Key switch { "mt7925" => "7925", "mt7927" => "7927", "rtl8922ae" => "8922", "rtl8832cu" => "0150", _ => "9999" };
+        var dev = m.Key switch { "mt7925" => "7925", "mt7927" => "7927", "rtl8922ae" => "8922", "rtl8832cu" => "0150", "wcn7850" => "1107", _ => "9999" };
         return m.Bus == CardCatalog.UsbBus
             ? "USB" + (char)92 + "VID_" + m.VendorId + "&PID_" + dev
             : "PCI" + (char)92 + "VEN_" + m.VendorId + "&DEV_" + dev;

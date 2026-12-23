@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "id": "nekodrop-qcaradio",
+  "name": "Qualcomm WCN7850 / FastConnect 7800 (qcaradio)",
+  "version": "2.9.5",
+  "author": "nekodrop",
+  "exe": "nekodrop-radio-qca.exe",
+  "stop": "quit-check-exit",
+  "grammar": "realtek",
+  "capabilities": {
+    "concurrentWifi": false,
+    "highThroughput": false,
+    "structuredEvents": false
+  },
+  "adapters": [
+    { "bus": "pcie", "vendorId": "17CB", "deviceId": "1107", "vendorName": "Qualcomm", "familyName": "WCN7850 (FastConnect 7800)", "vendorProviderPatterns": ["Qualcomm"], "minBarBytes": "0x200000" }
+  ]
+}

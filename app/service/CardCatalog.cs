@@ -115,6 +115,7 @@ public static class CardCatalog
     /* MT7927: the MT7925 radio with the MT7927's rings and bands; no station yet, so on demand. */
     static readonly AdapterCapabilities Mt7927Caps = new(false, false, false, 0x200000, StationOn24GHz: false, SupportsHotMacRotation: false);
     static readonly AdapterCapabilities Rtw89Caps = new(false, false, false, 0x100000);
+    static readonly AdapterCapabilities QcaWcn7850Caps = new(false, false, false, 0x200000);
     /* winawdl_radio (RTL8852 PCIe / RTL8832CU USB) does not reset outgoing BA /
      * reorder state on a second RADIO_LINK_SET_ADDRESS, so keep hot rotation off (-R). */
     static readonly AdapterCapabilities Rtl8852Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
@@ -241,6 +242,10 @@ public static class CardCatalog
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
         new AdapterProfile("14C3", "0608", "MediaTek", "MT7921 (RZ608)", ChipKind.Mt792x, MtkRadioOnDemandCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
+        // Qualcomm WCN7850 (FastConnect 7800, qcaradio/, nekodrop-radio-qca.exe):
+        // on-demand AWDL VHT80, 2 MiB BAR0.
+        new AdapterProfile("17CB", "1107", "Qualcomm", "WCN7850 (FastConnect 7800)", ChipKind.QcaWcn7850, QcaWcn7850Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Qualcomm"], Active: true),
         // TP-Link RTL8832CU (USB, C8852C die): the RTL8852 devourer radio over WinUSB
         // (nekodrop-radio-rtl.exe --usb 2357:0150). On demand only, and no BAR to map.
         new AdapterProfile("2357", "0150", "TP-Link", "RTL8832CU (USB)", ChipKind.Rtl8852Usb, RtlUsbCaps,
@@ -458,6 +463,8 @@ public static class CardCatalog
         new("mt7925", "MediaTek MT7925", "14C3", ChipKind.Mt7925, Mt7925Caps, MediaTekProviders),
         new("mt7927", "MediaTek MT7927 (experimental)", "14C3", ChipKind.Mt7927, Mt7927Caps, MtkRadioProviders),
         new("mt7922", "MediaTek MT7922 / MT7921 / MT7920 (RZ616 / RZ608)", "14C3", ChipKind.Mt792x, MtkRadioCaps, MtkRadioProviders),
+        new("wcn7850", "Qualcomm WCN7850 (FastConnect 7800)", "17CB", ChipKind.QcaWcn7850, QcaWcn7850Caps, ["Qualcomm"])
+            { VendorName = "Qualcomm" },
         new("rtl8832cu", "TP-Link RTL8832CU (USB)", "2357", ChipKind.Rtl8852Usb, RtlUsbCaps, ["Realtek", "TP-Link"])
             { Bus = UsbBus, VendorName = "TP-Link" },
         new("rtl8821cu", "Realtek RTL8821CU (USB, experimental)", "0BDA", ChipKind.Rtl8821Usb, Rtl8821UsbCaps, ["Realtek"])
@@ -477,13 +484,14 @@ public static class CardCatalog
         if (m is null || m.Bus != bus || m.VendorId != v || (m.Key == "mt7925" && d is not ("7925" or "0717"))) return null;
         if (m.Key == "mt7927" && d is not ("7927" or "6639" or "0738")) return null;
         if (m.Chip == ChipKind.Rtw89 && d is not ("8922" or "892B")) return null;
+        if (m.Chip == ChipKind.QcaWcn7850 && d != "1107") return null;
         // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (same daemon, --mt7925 / --mt7927).
         var chip = m.Chip == ChipKind.Mt7902 && d is "7925" or "0717" ? ChipKind.Mt7925
                  : m.Chip == ChipKind.Mt7902 && d is "7927" or "6639" or "0738" ? ChipKind.Mt7927 : m.Chip;
         var caps = chip == ChipKind.Mt7927 ? Mt7927Caps
                  : chip == ChipKind.Mt792x && d is "7961" or "0608" ? MtkRadioOnDemandCaps
                  : m.Capabilities;
-        var vendorName = m.VendorName != "" ? m.VendorName : v switch { "8086" => "Intel", "14C3" => "MediaTek", _ => "Realtek" };
+        var vendorName = m.VendorName != "" ? m.VendorName : v switch { "8086" => "Intel", "14C3" => "MediaTek", "17CB" => "Qualcomm", _ => "Realtek" };
         var (inf, service) = bus == UsbBus ? (UsbProxyInf, UsbProxyService) : (ProxyInf, ProxyService);
         return new AdapterProfile(v, d, vendorName, m.Name + " (chosen in settings)", chip,
                                   caps, inf, service, ProxyProvider, m.VendorProviderPatterns,
@@ -533,6 +541,7 @@ public static class CardCatalog
             (ChipKind.Mt792x, new() { Stop = RadioStop.QuitCheckExit, SlowScan = true, FinishScanBeforeStop = true }),
             (ChipKind.Mt7927, new() { Stop = RadioStop.Quit, PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
                                       ReportsFirmwareMac = true }),
+            (ChipKind.QcaWcn7850, new() { Stop = RadioStop.QuitCheckExit, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false }),
         })
             Check(RadioBackends.Chip(chip).Traits == want, $"chip {chip} traits {RadioBackends.Chip(chip).Traits}");
         // The MT7925 path follows the chip, under either ID and when picked as its MT7902 sibling.
@@ -544,13 +553,14 @@ public static class CardCatalog
               RadioBackends.Chip(ChipKind.Mt7925).ChannelFor(149, "JP") == 149 && RadioBackends.Chip(ChipKind.Mt7902).ChannelFor(6, "TW") == 6,
               "chip start channels");
 
-        // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
-        // RTL8922AE (8922/892B), RTL8821CE (C821), MT7902, MT7925 and its RZ717 ID (#195),
-        // five MT7922/MT7921/MT7920 IDs, three MT7927 IDs, the RTL8832CU USB adapter and
-        // the RTL8821CU and RTL8811CU USB adapters: 42 active profiles.
+        // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, AC 9560 (A370),
+        // RTL8852CE, RTL8852BE (B852/B85B), RTL8922AE (8922/892B), RTL8821CE (C821),
+        // MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs,
+        // three MT7927 IDs, Qualcomm WCN7850 (17CB:1107), the RTL8832CU USB adapter
+        // and the RTL8821CU and RTL8811CU USB adapters: 44 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 24, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 24}");
+        Check(ActiveProfiles.Count == intel.Length + 25, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 25}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -834,6 +844,41 @@ public static class CardCatalog
         var mr89 = ManualProfile("PCI\\VEN_10EC&DEV_8922", "rtl8922ae");
         Check(mr89 is { Chip: ChipKind.Rtw89, RadioFamily: null }, "manual rtl8922ae profile");
         Check(ManualProfile(@"PCI\VEN_10EC&DEV_C852", "rtl8922ae") is null, "manual rtl8922ae rejects other Realtek device IDs");
+
+        // Built-in Qualcomm WCN7850 (17CB:1107): active, Qualcomm backend, on-demand 5 GHz VHT80, 2 MiB BAR0.
+        const string qcaId = "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\\4&1";
+        var qca = MatchActive(qcaId);
+        if (qca is null) fail.Add("17CB:1107 is not active");
+        else
+        {
+            Check(Classify(qcaId) == qca, "17CB:1107 Classify and MatchActive disagree");
+            Check(MatchActive("pci\\ven_17cb&dev_1107&subsys_e0f7105b&rev_01\\4&1") == qca, "lower-case 17CB:1107 not taken");
+            Check(qca.HardwareId == "PCI\\VEN_17CB&DEV_1107", $"17CB:1107 hardware ID {qca.HardwareId}");
+            Check(qca.VendorName == "Qualcomm" && qca.FamilyName == "WCN7850 (FastConnect 7800)" && qca.Chip == ChipKind.QcaWcn7850,
+                  $"17CB:1107 vendor {qca.VendorName} family {qca.FamilyName} backend {qca.Chip}");
+            Check(!qca.Capabilities.SupportsConcurrentWifi && !qca.Capabilities.SupportsFastSend &&
+                  !qca.Capabilities.SupportsAggregate && qca.Capabilities.MinBarBytes == 0x200000,
+                  $"17CB:1107 capabilities {qca.Capabilities}");
+            Check(EffectiveMode(NetMode.Concurrent, qca.Capabilities) == NetMode.OnDemand, "17CB:1107 Concurrent not forced to OnDemand");
+            Check(SupportedOptions(qca) == RadioOptions.None, "17CB:1107 supported options");
+            Check(IsVendorProviderMatch(qca, "Qualcomm Technologies, Inc."), "17CB:1107 Qualcomm provider not matched");
+            Check(!IsVendorProviderMatch(qca, "winairdrop project"), "proxy provider matched as Qualcomm's");
+            Check(SameLaunch(BuildRadioLaunch(qca, 6, "US", @"C:\run\sta.conf", true, true, true, true, highThroughput: true),
+                             "nekodrop-radio-qca.exe", "149", "--width", "80", "--country", "US"),
+                  "QcaWcn7850 ch 6 US maps to 5 GHz social ch 149 @ 80 MHz");
+            Check(SameLaunch(BuildRadioLaunch(qca, 6, "JP", null, false, false),
+                             "nekodrop-radio-qca.exe", "44", "--width", "80", "--country", "JP"),
+                  "QcaWcn7850 ch 6 JP maps to 5 GHz social ch 44 @ 80 MHz");
+            Check(SameLaunch(BuildRadioLaunch(qca, 44, "ZZ", null, false, false),
+                             "nekodrop-radio-qca.exe", "44", "--width", "80"),
+                  "QcaWcn7850 ch 44 ZZ omits country");
+            Check(BuildRadioLaunch(qca, 44, "US", null, true, false, highThroughput: true).AwdlHe80Override is false,
+                  "QcaWcn7850 must not advertise HE80");
+        }
+        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107", "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
+              "manual wcn7850 profile");
+        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1103", "wcn7850") is null,
+              "manual wcn7850 rejects other Qualcomm device IDs");
 
         // Built-in TP-Link RTL8832CU (USB 2357:0150): active, the devourer radio over WinUSB,
         // on demand only, no register BAR, and --usb vid:pid on every launch.

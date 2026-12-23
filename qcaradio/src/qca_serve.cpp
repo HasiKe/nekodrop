@@ -1,0 +1,954 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "qca_serve.h"
+#include "qca_awdl.h"
+#include "qca_dptx.h"
+
+#include "pipe_server.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace qca {
+
+namespace {
+
+struct PipeReq {
+  uint16_t type = 0;
+  std::vector<uint8_t> payload;
+};
+
+void emit(const LogFn &log, const std::string &msg) {
+  if (log) log(msg);
+}
+
+bool is_all_zero(const std::array<uint8_t, 6> &mac) {
+  return std::all_of(mac.begin(), mac.end(), [](uint8_t b) { return b == 0u; });
+}
+
+} // namespace
+
+bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
+                     std::atomic<bool> &stop_flag, std::string &error, const LogFn &log) {
+  if (channel_to_freq_mhz(cfg.channel) == 0u) {
+    error = "unsupported initial channel " + std::to_string(cfg.channel);
+    return false;
+  }
+
+  const bool use_sta_tdls = cfg.vdev_sta_tdls;
+  const bool use_ndi = cfg.vdev_ndi;
+  const MonVdevType vtype = use_sta_tdls ? MonVdevType::Sta
+                                         : (use_ndi ? MonVdevType::Ndi
+                                                    : (cfg.vdev_ibss ? MonVdevType::Ibss
+                                                                     : MonVdevType::Ap));
+  /* Bring up WCN7850 RXDMA + vdev BEFORE creating/accepting pipe clients,
+   * so RADIO_LINK_HELLO accurately reflects the ready radio channel.
+   * For STA+TDLS / NDI, keep standard station RX filter (en_rxmon=false) so FP Action
+   * (ADDBA-RESP) stays in FW and FP Data goes through REO instead of monitor rxdma_err_dst. */
+  QcaMonSession mon;
+  const bool use_rxmon = !(use_sta_tdls || use_ndi);
+  if (!mon.setup_rx_datapath(ctx, false, use_rxmon, error, log)) return false;
+
+  std::array<uint8_t, 6> self_mac = ctx.hw_mac;
+  self_mac[0] |= 0x02u; /* locally administered AWDL address */
+  if (!mon.setup_vdev(ctx, cfg.channel, vtype,
+                      self_mac, kAwdlBssid, true /* DBS request */, false /* promisc */,
+                      false /* mnt_filter */, true /* vif_offload */,
+                      vtype == MonVdevType::Ap /* bcn_tmpl */,
+                      error, log, (cfg.dp_tx && cfg.dp_raw) ? 0u : 1u,
+                      cfg.dp_tx && cfg.dp_vht80, cfg.dp_tx && cfg.dp_ba_mode,
+                      cfg.dp_tx && cfg.dp_wmm_aggr, use_sta_tdls)) {
+    mon.teardown(ctx, log);
+    return false;
+  }
+  if (cfg.mgmt_rate_mbps != 0u) {
+    mon.set_mgmt_rate(ctx, cfg.mgmt_rate_mbps, log);
+  }
+
+  QcaDpTxSession dptx;
+  bool dp_tx_on = false;
+  if (cfg.dp_tx) {
+    std::string derr;
+    DpTxConfig dcfg{};
+    dcfg.raw_encap = cfg.dp_raw;
+    dcfg.encrypt_open = cfg.dp_encrypt_open;
+    dcfg.force_11a = cfg.dp_11a;
+    dcfg.force_qos = cfg.dp_qos;
+    dcfg.send_addba = cfg.dp_addba;
+    /* Do NOT send WMI_PEER_AMPDU=1: FW enables A-MPDU by default, and on WCN7850
+     * (WMI_TLV_SERVICE_TX_PER_PEER_AMPDU_SIZE) passing 1 clamps A-MPDU to 1 MPDU! */
+    dcfg.peer_ampdu = false;
+    dcfg.use_vht80 = cfg.dp_vht80;
+    dcfg.peer_type = use_sta_tdls ? 2u : (use_ndi ? 4u : 0u);
+    if (dptx.init(ctx, 0u, 0u, dcfg, derr, log)) {
+      dp_tx_on = true;
+      mon.set_wmi_event_cb([&](uint32_t id, std::span<const uint8_t> body) {
+        dptx.on_wmi_event(id, body, log);
+      });
+    } else {
+      emit(log, "radio: serve: dp_tx init failed (falling back to MGMT_TX): " + derr);
+    }
+  }
+
+  std::atomic<bool> loop_done{false};
+  auto stopping = [&]() -> bool { return stop_flag.load() || loop_done.load(); };
+
+  PipeServer pipe(cfg.pipe_name, stopping, true /* enable_shm */);
+  if (!pipe.valid()) {
+    error = "cannot create pipe " + cfg.pipe_name + " (gle=" + std::to_string(GetLastError()) + ")";
+    mon.teardown(ctx, log);
+    return false;
+  }
+
+  std::mutex inbox_mu;
+  std::deque<PipeReq> inbox;
+  std::atomic<uint16_t> cur_channel{cfg.channel};
+  std::atomic<bool> client_connected{false};
+
+  std::thread reader([&]() {
+    std::vector<uint8_t> payload;
+    while (!stopping() && pipe.wait_for_client()) {
+      const uint16_t ch = cur_channel.load();
+      const uint8_t width_mhz = (ch > 14u && cfg.dp_tx && cfg.dp_vht80) ? 80u : 20u;
+      radio_link_hello hello{RADIO_LINK_VERSION, static_cast<uint8_t>(ch), width_mhz,
+                             {pipe.shm_cap_flag(), 0u}};
+      if (!pipe.send_hello(hello)) {
+        pipe.drop_client();
+        continue;
+      }
+      client_connected.store(true);
+      emit(log, std::string("radio: client connected (shm=") +
+                    std::to_string(pipe.shm_cap_flag()) + ")");
+      emit(log, "radio: serve: client connected on " + cfg.pipe_name +
+                    " (ch=" + std::to_string(ch) + " width=" + std::to_string(width_mhz) +
+                    " shm=" + std::to_string(pipe.shm_cap_flag()) + ")");
+      radio_link_header hdr{};
+      while (!stopping() && pipe.read_exact(&hdr, sizeof(hdr))) {
+        if (hdr.length > RADIO_LINK_MAX_PAYLOAD) {
+          emit(log, "radio: serve: dropping client after oversized payload");
+          break;
+        }
+        payload.resize(hdr.length);
+        if (hdr.length > 0u && !pipe.read_exact(payload.data(), hdr.length)) break;
+        std::lock_guard<std::mutex> lk(inbox_mu);
+        if (inbox.size() < 1024u) {
+          inbox.push_back({hdr.type, std::move(payload)});
+          payload = std::vector<uint8_t>();
+        }
+      }
+      client_connected.store(false);
+      {
+        std::lock_guard<std::mutex> lk(inbox_mu);
+        inbox.push_back({RADIO_LINK_SET_BSSID_FILTER, std::vector<uint8_t>(6u, 0u)});
+      }
+      emit(log, "radio: client gone");
+      pipe.drop_client();
+    }
+  });
+
+  emit(log, std::string("radio: serve: listening on ") + cfg.pipe_name + " (ch=" +
+                std::to_string(cfg.channel) + ", profile=" +
+                (use_sta_tdls ? "sta+tdls+offload"
+                              : (use_ndi ? "ndi+offload"
+                                         : (cfg.vdev_ibss ? "ibss+offload" : "ap+offload+bcntmpl"))) +
+                (cfg.tx_params_data ? "+txp" : "") +
+                (cfg.sw_retry_data ? "+rt" : "") +
+                (cfg.mgmt_rate_mbps ? "+r" + std::to_string(cfg.mgmt_rate_mbps) : "") +
+                "+d" + std::to_string(std::clamp<uint32_t>(cfg.data_inflight, 1u, 48u)) +
+                (dp_tx_on ? "+dptx" : "") +
+                (dp_tx_on && cfg.dp_raw ? "+raw" : "") +
+                (dp_tx_on && cfg.dp_encrypt_open ? "+open" : "") +
+                (dp_tx_on && cfg.dp_11a ? "+11a" : "") +
+                (dp_tx_on && cfg.dp_qos ? "+qos" : "") +
+                (dp_tx_on && cfg.dp_addba ? "+addba" : "") +
+                (dp_tx_on && cfg.dp_host_addba ? "+haddba" : "") +
+                (dp_tx_on && cfg.dp_ba_mode ? "+bamode" : "") +
+                (dp_tx_on && cfg.dp_vht80 ? "+vht80" : "") +
+                (dp_tx_on && cfg.dp_wmm_aggr ? "+wmmaggr" : "") +
+                (dp_tx_on && cfg.dp_rx_addba ? "+rxaddba" : "") + ")");
+  if (!cfg.country.empty()) {
+    emit(log, "radio: event: country " + cfg.country);
+  }
+  emit(log, "radio: event: channel " + std::to_string(cfg.channel) + " active");
+  emit(log, "radio: ready on channel " + std::to_string(cfg.channel) + ", waiting for a client");
+
+  bool have_filter = false;
+  std::array<uint8_t, 6> bssid_filter{};
+  uint64_t rx_fwd = 0, rx_drop_filt = 0, rx_data_fwd = 0, rx_to_us = 0, tx_sub = 0,
+           tx_data_sub = 0, tx_ok = 0, tx_fail = 0, tx_noack = 0, tx_drop = 0, tx_qdrop = 0,
+           tx_retry = 0, tx_retry_ok = 0, tx_gaveup = 0, last_data_ms = 0;
+  uint32_t logged_rx_data = 0, logged_tx_data = 0, logged_filt = 0, logged_noack = 0,
+           logged_rx_ba = 0;
+  std::array<uint8_t, 6> host_addba_peer{};
+  bool host_addba_done = false;
+  struct PendingRxBa {
+    bool valid = false;
+    std::array<uint8_t, 6> peer{};
+    std::array<uint8_t, 6> bssid{};
+    uint8_t token = 0;
+    uint8_t tid = 0;
+    uint16_t win = 64;
+    uint16_t ssn = 0;
+    bool amsdu = true;
+    uint64_t ts_ms = 0;
+  };
+  PendingRxBa pending_rx_ba{};
+
+  struct QueuedTx {
+    std::vector<uint8_t> frame;
+    TxSendParams txp{};
+    bool has_txp = false;
+  };
+  struct InflightUc {
+    uint32_t desc_id = 0;
+    uint8_t retries = 0;
+    bool valid = false;
+    uint64_t first_ms = 0;
+    TxSendParams txp{};
+    bool has_txp = false;
+    std::vector<uint8_t> frame;
+  };
+  struct DataSlot {
+    uint32_t desc_id = 0;
+    uint64_t ts_ms = 0;
+    bool busy = false;
+  };
+  struct PendingRetry {
+    uint64_t due_ms = 0;
+    uint64_t first_ms = 0;
+    uint8_t retries = 0;
+    TxSendParams txp{};
+    bool has_txp = false;
+    std::vector<uint8_t> frame;
+  };
+  std::array<InflightUc, QcaMonSession::kMgmtSlots> uc_inflight{};
+  std::array<DataSlot, QcaMonSession::kMgmtSlots> data_slots{};
+  std::deque<QueuedTx> mgmt_tx_q;
+  std::deque<QueuedTx> data_tx_q;
+  std::deque<PendingRetry> uc_retries;
+  const uint32_t max_data_inflight = std::clamp<uint32_t>(cfg.data_inflight, 1u, 48u);
+  constexpr size_t kMaxMgmtTxQueue = 64u;
+  const size_t max_data_tx_q = dp_tx_on ? 1024u : 128u;
+  constexpr uint64_t kDataSlotStaleMs = 500u;
+  constexpr uint8_t kMaxUcRetries = 8u;
+  constexpr uint64_t kUcRetryDelayMs = 20u;
+  constexpr uint64_t kUcRetryWindowMs = 2000u;
+
+  auto wmi_credits = [&]() -> uint32_t {
+    return ctx.wmi_credits ? ctx.wmi_credits() : 1u;
+  };
+  auto count_data_inflight = [&](uint64_t now_ms) -> uint32_t {
+    uint32_t n = 0u;
+    for (DataSlot &ds : data_slots) {
+      if (!ds.busy) continue;
+      if (now_ms > ds.ts_ms && now_ms - ds.ts_ms >= kDataSlotStaleMs) {
+        ds.busy = false;
+        continue;
+      }
+      ++n;
+    }
+    return n;
+  };
+
+  mon.set_tx_done_cb([&](uint32_t desc_id, int32_t status, uint32_t /*rssi*/) {
+    const uint32_t slot = desc_id % QcaMonSession::kMgmtSlots;
+    if (data_slots[slot].busy && data_slots[slot].desc_id == desc_id) {
+      data_slots[slot].busy = false;
+    }
+    InflightUc &uc = uc_inflight[slot];
+    const bool ours = uc.valid && uc.desc_id == desc_id;
+    if (status == 0) {
+      ++tx_ok;
+      if (ours && uc.retries > 0u) ++tx_retry_ok;
+    } else if (status == 3) {
+      ++tx_noack;
+      if (ours) {
+        const uint64_t now_ms = ctx.bus.now_ms();
+        if (log && logged_noack < 12u) {
+          ++logged_noack;
+          char nb[64];
+          std::snprintf(nb, sizeof(nb), "  tx-noack r=%u/%u: ", uc.retries, kMaxUcRetries);
+          log(std::string(nb) + describe_awdl_data_frame(uc.frame));
+        }
+        if (cfg.sw_retry_data && uc.retries < kMaxUcRetries &&
+            now_ms - uc.first_ms < kUcRetryWindowMs && uc_retries.size() < 512u) {
+          PendingRetry pr{};
+          pr.due_ms = now_ms + kUcRetryDelayMs;
+          pr.first_ms = uc.first_ms;
+          pr.retries = static_cast<uint8_t>(uc.retries + 1u);
+          pr.txp = uc.txp;
+          pr.has_txp = uc.has_txp;
+          pr.frame = std::move(uc.frame);
+          pr.frame[1] |= 0x08u; /* IEEE80211_FC1_RETRY; keeps same seq_ctrl */
+          uc_retries.push_back(std::move(pr));
+        } else if (cfg.sw_retry_data) {
+          ++tx_gaveup;
+        }
+      }
+    } else {
+      ++tx_fail;
+    }
+    if (ours) uc.valid = false;
+  });
+
+  auto on_frame = [&](const RxFrame &rf) {
+    if (!client_connected.load() || rf.dot11.size() < 24u) return;
+    if (log && logged_rx_ba < 32u) {
+      const std::string ba = describe_ba_frame(rf.dot11);
+      if (!ba.empty()) {
+        ++logged_rx_ba;
+        const char *src_tag =
+            rf.source == RxFrameSource::WmiMgmt
+                ? "wmi"
+                : (rf.source == RxFrameSource::RxdmaErr
+                       ? "rxdma"
+                       : (rf.source == RxFrameSource::WbmRel ? "wbm" : "reo"));
+        log(std::string("  rx-ba[") + src_tag + "]: " + ba);
+      }
+    }
+    if (cfg.dp_rx_addba && dp_tx_on) {
+      Dot11AddbaReq areq{};
+      if (parse_dot11_addba_request(rf.dot11, areq) && areq.dst == self_mac && areq.tid < 16u) {
+        const uint64_t now_ba = ctx.bus.now_ms();
+        dptx.ensure_peer(areq.src, now_ba, log);
+        pending_rx_ba.valid = true;
+        pending_rx_ba.peer = areq.src;
+        pending_rx_ba.bssid = areq.bssid;
+        pending_rx_ba.token = areq.dialog_token;
+        pending_rx_ba.tid = areq.tid;
+        pending_rx_ba.win = std::clamp<uint16_t>(areq.buf_size ? areq.buf_size : 64u, 2u, 256u);
+        pending_rx_ba.ssn = areq.start_seq;
+        pending_rx_ba.amsdu = areq.amsdu_supported;
+        pending_rx_ba.ts_ms = now_ba;
+      }
+    }
+    if (have_filter) {
+      const bool bssid_match =
+          std::memcmp(rf.dot11.data() + 16u, bssid_filter.data(), 6u) == 0;
+      const bool to_us = std::memcmp(rf.dot11.data() + 4u, self_mac.data(), 6u) == 0;
+      if (!bssid_match && !to_us) {
+        ++rx_drop_filt;
+        const bool is_bcn = (rf.dot11[0] & 0xFCu) == 0x80u;
+        if (!is_bcn && log && logged_filt < 5u) {
+          ++logged_filt;
+          log("  rx-filt: " + describe_awdl_data_frame(rf.dot11));
+        }
+        return;
+      }
+    }
+    const bool is_data = ((rf.dot11[0] >> 2) & 0x03u) == 2u;
+    if (is_data && log && rf.dot11.size() >= 24u + 16u + 40u + 20u) {
+      /* Log TCP SYN-ACK window scale option so we know peer's effective rwnd. */
+      const size_t hlen = ((rf.dot11[0] & 0x80u) ? 26u : 24u) + 16u; /* dot11 + AWDL LLC/SNAP(8) + hdr(8) */
+      if (rf.dot11.size() >= hlen + 60u && rf.dot11[hlen - 2u] == 0x86u &&
+          rf.dot11[hlen - 1u] == 0xDDu && rf.dot11[hlen + 6u] == 6u) {
+        const uint8_t *tcp = rf.dot11.data() + hlen + 40u;
+        if ((tcp[13] & 0x12u) == 0x12u) {
+          const size_t opt_end = (static_cast<size_t>(tcp[12] >> 4) * 4u);
+          int ws = -1;
+          for (size_t k = 20u; k < opt_end && hlen + 40u + k < rf.dot11.size();) {
+            const uint8_t kind = tcp[k];
+            if (kind == 0u) break;
+            if (kind == 1u) { ++k; continue; }
+            if (k + 1u >= opt_end || hlen + 40u + k + 1u >= rf.dot11.size()) break;
+            const uint8_t olen = tcp[k + 1u];
+            if (olen < 2u || k + olen > opt_end || hlen + 40u + k + olen > rf.dot11.size()) break;
+            if (kind == 3u && olen == 3u) ws = tcp[k + 2u];
+            k += olen;
+          }
+          char wb[96];
+          const uint16_t win = static_cast<uint16_t>((tcp[14] << 8) | tcp[15]);
+          std::snprintf(wb, sizeof(wb), "  rx-synack: win=%u ws=%d (max_rwnd=%u)",
+                        win, ws, ws >= 0 ? (65535u << ws) : win);
+          log(wb);
+        }
+      }
+    }
+    if (is_data && log && logged_rx_data < 40u) {
+      ++logged_rx_data;
+      log(std::string("  rx-data[") +
+          (rf.source == RxFrameSource::RxdmaErr
+               ? "rxdma"
+               : (rf.source == RxFrameSource::WbmRel ? "wbm" : "reo")) +
+          "]: " + describe_awdl_data_frame(rf.dot11));
+    }
+    const uint16_t freq = rf.freq_mhz ? rf.freq_mhz : mon.current_freq();
+    const uint8_t rate_500k = (freq < 3000u) ? 12u : 48u;
+    const uint16_t ch_flags = (freq < 3000u) ? 0x00C0u : 0x0140u;
+    const uint8_t rt[16] = {
+        0u, 0u, 16u, 0u,
+        0x2Cu, 0u, 0u, 0u, /* RATE(2) | CHANNEL(3) | DBM_ANTSIGNAL(5) */
+        rate_500k, 0u,
+        static_cast<uint8_t>(freq & 0xFFu), static_cast<uint8_t>(freq >> 8),
+        static_cast<uint8_t>(ch_flags & 0xFFu), static_cast<uint8_t>(ch_flags >> 8),
+        static_cast<uint8_t>(rf.rssi_dbm), 0u,
+    };
+    if (pipe.queue_rx({rt, sizeof(rt)}, rf.dot11)) {
+      ++rx_fwd;
+      if (std::memcmp(rf.dot11.data() + 4u, self_mac.data(), 6u) == 0) ++rx_to_us;
+      if (((rf.dot11[0] >> 2) & 0x03u) == 2u) {
+        ++rx_data_fwd;
+        if ((rf.dot11[4] & 0x01u) == 0u) last_data_ms = ctx.bus.now_ms();
+      }
+    }
+  };
+
+  const uint64_t t_start = ctx.bus.now_ms();
+  uint64_t t_log = t_start;
+  uint64_t t_stop_check = t_start;
+  uint64_t last_rx_total = 0;
+  uint64_t last_rx_ms = t_start;
+  uint64_t last_recover_ms = 0;
+  uint32_t dp_noack_streak = 0;
+  uint32_t recover_without_rx = 0;
+  bool deferred_roam_recover = false;
+  std::string deferred_roam_reason;
+  const uint64_t limit_ms = static_cast<uint64_t>(cfg.run_seconds) * 1000ull;
+
+  auto rebuild_vdev = [&](const std::array<uint8_t, 6> &mac, const char *why,
+                          std::string &rerr) -> bool {
+    pending_rx_ba.valid = false;
+    host_addba_done = false;
+    uc_retries.clear();
+    data_tx_q.clear();
+    dp_noack_streak = 0u;
+    if (dp_tx_on) dptx.reset_peer(ctx, why, log);
+    mon.teardown(ctx, log);
+    if (!mon.setup_vdev(ctx, cur_channel.load(), vtype, mac, kAwdlBssid,
+                        false /* DBS already configured */, false /* promisc */,
+                        false /* mnt_filter */, true /* vif_offload */,
+                        vtype == MonVdevType::Ap /* bcn_tmpl */, rerr, log,
+                        (cfg.dp_tx && cfg.dp_raw) ? 0u : 1u, cfg.dp_tx && cfg.dp_vht80,
+                        cfg.dp_tx && cfg.dp_ba_mode, cfg.dp_tx && cfg.dp_wmm_aggr,
+                        use_sta_tdls)) {
+      return false;
+    }
+    if (cfg.mgmt_rate_mbps != 0u) {
+      mon.set_mgmt_rate(ctx, cfg.mgmt_rate_mbps, log);
+    }
+    return true;
+  };
+  bool ok = true;
+  HANDLE hi_res_timer = CreateWaitableTimerExW(
+      nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  auto sleep_1ms = [&]() {
+    if (hi_res_timer) {
+      LARGE_INTEGER due{};
+      due.QuadPart = -10000LL; /* 1 ms relative */
+      if (SetWaitableTimer(hi_res_timer, &due, 0, nullptr, nullptr, FALSE)) {
+        WaitForSingleObject(hi_res_timer, 5u);
+        return;
+      }
+    }
+    ctx.bus.sleep_ms(1u);
+  };
+
+  while (!stop_flag.load()) {
+    const uint64_t now_loop = ctx.bus.now_ms();
+    if (cfg.run_seconds > 0u && now_loop - t_start >= limit_ms) break;
+    if (!cfg.stop_file.empty() && now_loop - t_stop_check >= 20u) {
+      t_stop_check = now_loop;
+      if (GetFileAttributesA(cfg.stop_file.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        emit(log, "radio: serve: stop-file detected, shutting down cleanly");
+        break;
+      }
+    }
+    if (ctx.is_fw_crashed()) {
+      error = "firmware crashed in serve loop" + ctx.diag_suffix();
+      ok = false;
+      break;
+    }
+
+    uint32_t tx_reqs = 0;
+    for (int n = 0; n < 128; ++n) {
+      PipeReq req{};
+      bool got = false;
+      {
+        std::lock_guard<std::mutex> lk(inbox_mu);
+        if (!inbox.empty()) {
+          req = std::move(inbox.front());
+          inbox.pop_front();
+          got = true;
+        }
+      }
+      if (!got && pipe.pop_shm_tx(req.payload)) {
+        req.type = RADIO_LINK_TX;
+        got = true;
+      }
+      if (!got) break;
+      ++tx_reqs;
+      if (req.type == RADIO_LINK_SET_CHANNEL && req.payload.size() == 1u) {
+        const uint16_t ch = req.payload[0];
+        std::string cerr;
+        if (mon.change_channel(ctx, ch, cerr, log)) {
+          cur_channel.store(ch);
+          emit(log, "radio: event: channel " + std::to_string(ch) + " active");
+          emit(log, "radio: serve: switched to ch " + std::to_string(ch));
+        } else {
+          emit(log, "radio: serve: channel switch failed: " + cerr);
+        }
+      } else if (req.type == RADIO_LINK_SET_BSSID_FILTER && req.payload.size() == 6u) {
+        std::memcpy(bssid_filter.data(), req.payload.data(), 6u);
+        have_filter = !is_all_zero(bssid_filter);
+        if (log) {
+          char fb[112];
+          std::snprintf(fb, sizeof(fb),
+                        "radio: serve: bssid_filter=%s (%02X:%02X:%02X:%02X:%02X:%02X)",
+                        have_filter ? "on" : "off", bssid_filter[0], bssid_filter[1],
+                        bssid_filter[2], bssid_filter[3], bssid_filter[4], bssid_filter[5]);
+          log(fb);
+        }
+      } else if (req.type == RADIO_LINK_SET_ADDRESS && req.payload.size() == 6u) {
+        std::array<uint8_t, 6> next_mac{};
+        std::memcpy(next_mac.data(), req.payload.data(), 6u);
+        self_mac = next_mac;
+        if (next_mac != mon.vdev_mac()) {
+          std::string rerr;
+          if (!rebuild_vdev(next_mac, "set_address", rerr)) {
+            emit(log, "radio: set_mac_address failed: " + rerr);
+          }
+        }
+        if (log) {
+          char ab[96];
+          std::snprintf(ab, sizeof(ab), "radio: address set to %02x:%02x:%02x:%02x:%02x:%02x",
+                        self_mac[0], self_mac[1], self_mac[2], self_mac[3], self_mac[4],
+                        self_mac[5]);
+          log(ab);
+        }
+      } else if (req.type == RADIO_LINK_TX && !req.payload.empty()) {
+        std::span<const uint8_t> dot11;
+        std::vector<uint8_t> tx_frame;
+        MontxHeader mhdr{};
+        AwdlFrameKind kind = AwdlFrameKind::Other;
+        if (strip_radiotap_header(req.payload, dot11) &&
+            prepare_awdl_tx_frame(dot11, self_mac, tx_frame, mhdr, kind)) {
+          QueuedTx q{};
+          if (cfg.tx_params_data && kind == AwdlFrameKind::DataAwdl) {
+            const bool is_mc = (tx_frame[4] & 0x01u) != 0u;
+            q.txp.d0 = is_mc ? kAwdlTxpMc0
+                             : ((mhdr.flags & kMontxFlagNoAck) ? kAwdlTxpUcNoAck0 : kAwdlTxpUc0);
+            q.txp.d1 = kAwdlTxpData1;
+            q.has_txp = true;
+          }
+          q.frame = std::move(tx_frame);
+          if (kind == AwdlFrameKind::DataAwdl) {
+            if (data_tx_q.size() < max_data_tx_q) data_tx_q.push_back(std::move(q));
+            else ++tx_qdrop;
+          } else {
+            if (mgmt_tx_q.size() < kMaxMgmtTxQueue) mgmt_tx_q.push_back(std::move(q));
+            else ++tx_qdrop;
+          }
+        } else {
+          ++tx_drop;
+        }
+      }
+    }
+
+    uint32_t did_tx = 0;
+    /* Priority lane 1: management/AWDL sync Action frames (never starved by Data bursts). */
+    for (int m = 0; m < 2 && !mgmt_tx_q.empty() && wmi_credits() > 0u; ++m) {
+      QueuedTx q = std::move(mgmt_tx_q.front());
+      mgmt_tx_q.pop_front();
+      std::string terr;
+      uint32_t did = 0;
+      if (mon.submit_mgmt_tx_async(ctx, q.frame, 0u, terr, nullptr, &did)) {
+        ++tx_sub;
+        ++did_tx;
+      } else {
+        ++tx_drop;
+        if (tx_drop <= 5u) emit(log, "radio: serve: tx drop: " + terr);
+      }
+    }
+
+    /* Priority lane 2: Data retries, then queued Data frames.
+     * With dp_tx_on, unicast frames to the authorized peer bypass WMI via TCL_DATA. */
+    const uint64_t now_tx = ctx.bus.now_ms();
+    if (dp_tx_on) {
+      dptx.tick(ctx, now_tx, mon.current_freq() >= 3000u, log);
+      if (pending_rx_ba.valid) {
+        if (dptx.ready_for(pending_rx_ba.peer)) {
+          dptx.setup_rx_ba_tid(ctx, pending_rx_ba.tid, pending_rx_ba.win, pending_rx_ba.ssn, log);
+          uint8_t aresp[33] = {};
+          const uint32_t rlen = build_dot11_addba_response(
+              aresp, pending_rx_ba.peer, self_mac, pending_rx_ba.bssid, pending_rx_ba.token,
+              0u /* status=SUCCESS */, pending_rx_ba.tid, pending_rx_ba.win, 0u,
+              pending_rx_ba.amsdu);
+          QueuedTx rq{};
+          rq.frame.assign(aresp, aresp + rlen);
+          mgmt_tx_q.push_front(std::move(rq));
+          if (log) {
+            char rb[144];
+            std::snprintf(rb, sizeof(rb),
+                          "radio: serve: RX ADDBA-RESP queued tok=%u tid=%u win=%u amsdu=%d ssn=%u",
+                          pending_rx_ba.token, pending_rx_ba.tid, pending_rx_ba.win,
+                          pending_rx_ba.amsdu ? 1 : 0, pending_rx_ba.ssn);
+            log(rb);
+          }
+          pending_rx_ba.valid = false;
+        } else if (now_tx - pending_rx_ba.ts_ms >= 2000u) {
+          pending_rx_ba.valid = false;
+        }
+      }
+      if (cfg.dp_host_addba && dptx.state() == DpPeerState::Ready &&
+          (!host_addba_done || host_addba_peer != dptx.peer_mac()) && wmi_credits() > 0u) {
+        uint8_t areq[33] = {};
+        const uint32_t alen = build_dot11_addba_request(
+            areq, dptx.peer_mac(), self_mac, kAwdlBssid, 0u, 1u, 64u, 0u);
+        std::string aerr;
+        if (mon.submit_mgmt_tx_async(ctx, {areq, alen}, 0u, aerr)) {
+          host_addba_peer = dptx.peer_mac();
+          host_addba_done = true;
+          emit(log, "radio: serve: host ADDBA-REQ sent (tid=0 win=64)");
+        }
+      }
+    }
+
+    uint32_t dp_burst = 0u;
+    bool dp_hold_retry = false;
+    bool dp_hold_data = false;
+    if (dp_tx_on) {
+      while (dp_burst < 64u && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
+        const auto &fr = uc_retries.front().frame;
+        if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
+        std::array<uint8_t, 6> dst{};
+        std::memcpy(dst.data(), fr.data() + 4u, 6u);
+        if (!dptx.ready_for(dst)) break;
+        dp_hold_retry = true;
+        PendingRetry pr = std::move(uc_retries.front());
+        std::string derr;
+        if (!dptx.submit(ctx, pr.frame, pr.retries, pr.first_ms, now_tx, derr, log)) {
+          uc_retries.front() = std::move(pr);
+          break;
+        }
+        uc_retries.pop_front();
+        dp_hold_retry = false;
+        ++tx_retry;
+        ++did_tx;
+        ++dp_burst;
+      }
+      while (dp_burst < 64u && !data_tx_q.empty()) {
+        const auto &fr = data_tx_q.front().frame;
+        if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
+        std::array<uint8_t, 6> dst{};
+        std::memcpy(dst.data(), fr.data() + 4u, 6u);
+        if (!dptx.ensure_peer(dst, now_tx, log)) break;
+        dp_hold_data = true;
+        QueuedTx q = std::move(data_tx_q.front());
+        std::string derr;
+        if (!dptx.submit(ctx, q.frame, 0u, now_tx, now_tx, derr, log)) {
+          data_tx_q.front() = std::move(q);
+          break;
+        }
+        data_tx_q.pop_front();
+        dp_hold_data = false;
+        ++tx_sub;
+        ++tx_data_sub;
+        ++did_tx;
+        ++dp_burst;
+      }
+      dptx.flush_doorbell(ctx);
+      /* Never spill DP-eligible unicast frames into WMI_MGMT_TX when dp_burst hits 64. */
+      if (!dp_hold_retry && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
+        const auto &fr = uc_retries.front().frame;
+        if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
+          std::array<uint8_t, 6> dst{};
+          std::memcpy(dst.data(), fr.data() + 4u, 6u);
+          if (dptx.ready_for(dst)) dp_hold_retry = true;
+        }
+      }
+      if (!dp_hold_data && !data_tx_q.empty()) {
+        const auto &fr = data_tx_q.front().frame;
+        if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
+          std::array<uint8_t, 6> dst{};
+          std::memcpy(dst.data(), fr.data() + 4u, 6u);
+          if (dptx.ready_for(dst)) dp_hold_data = true;
+        }
+      }
+    }
+
+    uint32_t data_infl = count_data_inflight(now_tx);
+    if (!dp_hold_retry && data_infl < max_data_inflight && wmi_credits() > 0u &&
+        !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
+      PendingRetry pr = std::move(uc_retries.front());
+      uc_retries.pop_front();
+      std::string rerr;
+      uint32_t did = 0;
+      const TxSendParams *tp = pr.has_txp ? &pr.txp : nullptr;
+      if (mon.submit_mgmt_tx_async(ctx, pr.frame, 0u, rerr, tp, &did)) {
+        ++tx_retry;
+        ++did_tx;
+        const uint32_t slot = did % QcaMonSession::kMgmtSlots;
+        data_slots[slot] = {did, now_tx, true};
+        InflightUc &uc = uc_inflight[slot];
+        uc.desc_id = did;
+        uc.retries = pr.retries;
+        uc.valid = true;
+        uc.first_ms = pr.first_ms;
+        uc.has_txp = pr.has_txp;
+        uc.txp = pr.txp;
+        uc.frame = std::move(pr.frame);
+        ++data_infl;
+      } else if (now_tx - pr.first_ms < kUcRetryWindowMs) {
+        pr.due_ms = now_tx + 10u;
+        uc_retries.push_back(std::move(pr));
+      } else {
+        ++tx_gaveup;
+      }
+    }
+    if (!dp_hold_data && data_infl < max_data_inflight && wmi_credits() > 0u && !data_tx_q.empty()) {
+      QueuedTx q = std::move(data_tx_q.front());
+      data_tx_q.pop_front();
+      const TxSendParams *tp = q.has_txp ? &q.txp : nullptr;
+      std::string terr;
+      uint32_t did = 0;
+      if (mon.submit_mgmt_tx_async(ctx, q.frame, 0u, terr, tp, &did)) {
+        ++tx_sub;
+        ++tx_data_sub;
+        ++did_tx;
+        const uint32_t slot = did % QcaMonSession::kMgmtSlots;
+        data_slots[slot] = {did, now_tx, true};
+        if (log && logged_tx_data < 30u) {
+          ++logged_tx_data;
+          log(std::string("  tx-data: ") + describe_awdl_data_frame(q.frame));
+        }
+        const bool is_uc = (q.frame[4] & 0x01u) == 0u;
+        if (is_uc) {
+          InflightUc &uc = uc_inflight[slot];
+          uc.desc_id = did;
+          uc.retries = 0u;
+          uc.valid = true;
+          uc.first_ms = now_tx;
+          uc.has_txp = q.has_txp;
+          uc.txp = q.txp;
+          uc.frame = std::move(q.frame);
+        }
+      } else {
+        ++tx_drop;
+        if (tx_drop <= 5u) emit(log, "radio: serve: tx drop: " + terr);
+      }
+    }
+
+    uint32_t poll_work = mon.poll(ctx, on_frame, log);
+    if (dp_tx_on) {
+      poll_work += dptx.poll_completions(
+          ctx,
+          [&](bool acked, uint32_t /*reason*/, uint8_t /*try_cnt*/, uint32_t /*rate_stats*/,
+              uint8_t retries, uint64_t first_ms, std::vector<uint8_t> &&orig) {
+            if (acked) {
+              ++tx_ok;
+              dp_noack_streak = 0u;
+              if (retries > 0u) ++tx_retry_ok;
+            } else {
+              ++tx_noack;
+              ++dp_noack_streak;
+              const uint64_t now_d = ctx.bus.now_ms();
+              if (cfg.sw_retry_data && retries < kMaxUcRetries &&
+                  now_d - first_ms < kUcRetryWindowMs && uc_retries.size() < 512u &&
+                  orig.size() >= 24u) {
+                orig[1] |= 0x08u; /* IEEE80211_FC1_RETRY; keep seq_ctrl */
+                PendingRetry pr{};
+                pr.due_ms = now_d + kUcRetryDelayMs;
+                pr.first_ms = first_ms;
+                pr.retries = static_cast<uint8_t>(retries + 1u);
+                pr.frame = std::move(orig);
+                uc_retries.push_back(std::move(pr));
+              } else if (cfg.sw_retry_data) {
+                ++tx_gaveup;
+              }
+            }
+          },
+          log);
+    }
+    pipe.flush_send();
+
+    const uint64_t now = ctx.bus.now_ms();
+    {
+      const auto &st = mon.stats();
+      const uint64_t cur_rx_total = static_cast<uint64_t>(st.wmi_mgmt_rx) + st.rxdma_frames +
+                                    st.reo_frames + st.wbm_rx_decoded;
+      if (cur_rx_total > last_rx_total) {
+        last_rx_total = cur_rx_total;
+        last_rx_ms = now;
+        dp_noack_streak = 0u;
+        recover_without_rx = 0u;
+      }
+      std::string vdev_fault;
+      bool fw_fault = mon.consume_vdev_fault(vdev_fault);
+      if (fw_fault && vdev_fault.rfind("WMI_ROAM_EVENT", 0) == 0) {
+        /* If BMISS ever fires during an active transfer, defer the 80 ms VDEV refresh
+         * until data traffic pauses for 1.5 s (unless RX actually stalls). */
+        if (last_data_ms > 0u && now - last_data_ms < 1500u) {
+          deferred_roam_recover = true;
+          deferred_roam_reason = vdev_fault;
+          fw_fault = false;
+        }
+      }
+      if (!fw_fault && deferred_roam_recover &&
+          (last_data_ms == 0u || now - last_data_ms >= 1500u)) {
+        fw_fault = true;
+        vdev_fault = deferred_roam_reason;
+        deferred_roam_recover = false;
+      }
+      const bool deaf_transfer =
+          (last_rx_total > 0u && dp_noack_streak >= 8u && now - last_rx_ms >= 3000u);
+      const bool deaf_after_recover =
+          (recover_without_rx >= 1u && now - last_recover_ms >= 15000u &&
+           now - last_rx_ms >= 15000u);
+      if (deaf_after_recover) {
+        emit(log, "radio: serve: RX remained silent 15s after VDEV recovery; "
+                  "exiting for clean hardware reset");
+        error = "persistent RX deaf after VDEV recovery";
+        ok = false;
+        break;
+      }
+      if ((fw_fault || deaf_transfer) &&
+          (last_recover_ms == 0u || now - last_recover_ms >= 10000u)) {
+        const std::string why = fw_fault ? vdev_fault : "rx-deaf + 8x dp-noack";
+        if (!fw_fault && recover_without_rx >= 1u) {
+          emit(log, "radio: serve: RX remained deaf after VDEV recovery (" + why +
+                        "); exiting for clean hardware reset");
+          error = "persistent RX deaf after VDEV recovery";
+          ok = false;
+          break;
+        }
+        last_recover_ms = now;
+        deferred_roam_recover = false;
+        if (!fw_fault) ++recover_without_rx;
+        emit(log, "radio: serve: recovering VDEV (" + why + ") on ch=" +
+                      std::to_string(cur_channel.load()));
+        std::string rerr;
+        if (rebuild_vdev(self_mac, "vdev-recover", rerr)) {
+          emit(log, "radio: serve: VDEV recovery complete on ch=" +
+                        std::to_string(cur_channel.load()));
+        } else {
+          emit(log, "radio: serve: VDEV recovery failed: " + rerr);
+          error = "VDEV recovery failed: " + rerr;
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (log && now - t_log >= 5000u) {
+      t_log = now;
+      const auto &st = mon.stats();
+      char dpb[240] = {};
+      if (dp_tx_on) {
+        const auto &ds = dptx.stats();
+        const uint32_t age_avg =
+            ds.age_cnt ? static_cast<uint32_t>(ds.age_sum_ms / ds.age_cnt) : 0u;
+        const uint32_t m_lo = ds.min_mcs == 0xFFu ? 0u : ds.min_mcs;
+        const double ampdu_avg =
+            ds.ppdu_cnt ? (static_cast<double>(ds.ampdu_frames) / ds.ppdu_cnt) : 0.0;
+        std::snprintf(dpb, sizeof(dpb),
+                      " dp=%u/%llu/%llu/%llu/%llu/%u/%s(0x%X) age=%u/%u mi=%u m=%u..%u ampdu=%.1f/%u",
+                      static_cast<unsigned>(dptx.state()),
+                      static_cast<unsigned long long>(ds.sub),
+                      static_cast<unsigned long long>(ds.acked),
+                      static_cast<unsigned long long>(ds.noack),
+                      static_cast<unsigned long long>(ds.other), ds.inflight,
+                      format_tx_rate_stats(ds.last_rate).c_str(), ds.last_rate, age_avg,
+                      ds.age_max_ms, ds.max_inflight, m_lo, ds.max_mcs, ampdu_avg, ds.max_ampdu);
+        dptx.reset_window_stats();
+      }
+      char sb[640];
+      std::snprintf(sb, sizeof(sb),
+                    "radio: serve: ch=%u client=%d rx_fwd=%llu rx_dfwd=%llu rx_filt=%llu "
+                    "tx_sub=%llu tx_dsub=%llu tx_ok=%llu tx_noack=%llu tx_rt=%llu/%llu/%llu "
+                    "tx_fail=%llu tx_drop=%llu tx_qdrop=%llu infl=%u dinfl=%u dq=%zu | "
+                    "wmi=%u rxdma=%u reo=%u reo_exc=%u wbm=%u/%u/%u rf=%u/%u bck=%u blnk=%u lrf=%u tr=%u "
+                    "bcn=%u act=%u data=%u/%u%s",
+                    cur_channel.load(), client_connected.load() ? 1 : 0,
+                    static_cast<unsigned long long>(rx_fwd),
+                    static_cast<unsigned long long>(rx_data_fwd),
+                    static_cast<unsigned long long>(rx_drop_filt),
+                    static_cast<unsigned long long>(tx_sub),
+                    static_cast<unsigned long long>(tx_data_sub),
+                    static_cast<unsigned long long>(tx_ok),
+                    static_cast<unsigned long long>(tx_noack),
+                    static_cast<unsigned long long>(tx_retry),
+                    static_cast<unsigned long long>(tx_retry_ok),
+                    static_cast<unsigned long long>(tx_gaveup),
+                    static_cast<unsigned long long>(tx_fail),
+                    static_cast<unsigned long long>(tx_drop),
+                    static_cast<unsigned long long>(tx_qdrop), mon.mgmt_inflight(),
+                    count_data_inflight(now), data_tx_q.size(),
+                    st.wmi_mgmt_rx, st.rxdma_frames, st.reo_frames, st.reo_exc,
+                    st.wbm_rx_rel, st.wbm_rx_msdu, st.wbm_rx_decoded,
+                    mon.refill_hp(), *ctx.dp.rdp_slot(160u),
+                    st.bad_cookie, st.bad_link, st.linkret_fail, st.trunc_frames,
+                    st.beacons, st.awdl_action, st.data_frames, st.awdl_data, dpb);
+      const uint64_t total_rx = static_cast<uint64_t>(st.wmi_mgmt_rx) + st.rxdma_frames +
+                                st.reo_frames + st.wbm_rx_decoded;
+      const uint64_t tx_failed_total = tx_fail + tx_drop + tx_gaveup;
+      char std_line[160];
+      std::snprintf(std_line, sizeof(std_line),
+                    "radio: rx: %llu frames, %llu addressed to us, %u AWDL action frames",
+                    static_cast<unsigned long long>(total_rx),
+                    static_cast<unsigned long long>(rx_to_us), st.awdl_action);
+      log(std_line);
+      std::snprintf(std_line, sizeof(std_line),
+                    "radio: tx: %llu submitted, %llu done, %llu failed",
+                    static_cast<unsigned long long>(tx_sub),
+                    static_cast<unsigned long long>(tx_ok),
+                    static_cast<unsigned long long>(tx_failed_total));
+      log(std_line);
+      log(sb);
+    }
+    const bool queues_empty = mgmt_tx_q.empty() && data_tx_q.empty() && uc_retries.empty();
+    const bool dp_busy = dp_tx_on && dptx.stats().inflight > 0u;
+    if (poll_work == 0u && tx_reqs == 0u && did_tx == 0u && queues_empty && !dp_busy) {
+      HANDLE tx_ev = pipe.shm_tx_event();
+      if (tx_ev && hi_res_timer) {
+        if (pipe.arm_shm_tx_wait()) {
+          LARGE_INTEGER due{};
+          due.QuadPart = -10000LL; /* 1 ms relative */
+          if (SetWaitableTimer(hi_res_timer, &due, 0, nullptr, nullptr, FALSE)) {
+            HANDLE waits[2] = {tx_ev, hi_res_timer};
+            WaitForMultipleObjects(2u, waits, FALSE, 5u);
+          }
+          pipe.disarm_shm_tx_wait();
+        }
+      } else {
+        sleep_1ms();
+      }
+    } else if (poll_work == 0u && did_tx == 0u) {
+      SwitchToThread();
+    }
+  }
+
+  if (hi_res_timer) CloseHandle(hi_res_timer);
+
+  loop_done.store(true);
+  CancelSynchronousIo(reader.native_handle());
+  pipe.drop_client();
+  if (reader.joinable()) reader.join();
+  if (ok) {
+    if (dp_tx_on) dptx.teardown(ctx, log);
+    mon.teardown(ctx, log);
+  }
+  if (log) {
+    const auto &st = mon.stats();
+    char sb[256];
+    std::snprintf(sb, sizeof(sb),
+                  "radio: serve: stopped rx_fwd=%llu tx_ok=%llu tx_fail=%llu tx_drop=%llu "
+                  "tx_qdrop=%llu tx_rt=%llu/%llu/%llu bcn=%u awdl_act=%u awdl_data=%u",
+                  static_cast<unsigned long long>(rx_fwd),
+                  static_cast<unsigned long long>(tx_ok),
+                  static_cast<unsigned long long>(tx_fail),
+                  static_cast<unsigned long long>(tx_drop),
+                  static_cast<unsigned long long>(tx_qdrop),
+                  static_cast<unsigned long long>(tx_retry),
+                  static_cast<unsigned long long>(tx_retry_ok),
+                  static_cast<unsigned long long>(tx_gaveup), st.beacons, st.awdl_action,
+                  st.awdl_data);
+    log(sb);
+  }
+  return ok;
+}
+
+} // namespace qca

@@ -68,6 +68,14 @@ if ($Offline -or $wpf -or $BundleFirmware) {
   Copy-Item "$iwmBuild\firmware\iwlwifi-9000-pu-b0-jf-b0-46.ucode" "$stage\radio\firmware\"
 }
 
+'radio (Qualcomm WCN7850)'
+& "$PSScriptRoot\build-radio-qca.ps1" | Out-Null
+$qcaBuild = "$repo\build\qcaradio"
+Copy-Item "$qcaBuild\nekodrop-radio-qca.exe" "$stage\radio\"
+if ($Offline -or $wpf -or $BundleFirmware) {
+  Copy-Item "$qcaBuild\firmware\amss.bin", "$qcaBuild\firmware\m3.bin", "$qcaBuild\firmware\board-2.bin" "$stage\radio\firmware\"
+}
+
 'radio (MediaTek MT7902)'
 & "$PSScriptRoot\build-radio-mt.ps1" | Out-Null
 $mtBuild = "$repo\build\mtradio"
@@ -304,6 +312,10 @@ if (-not $wpf) {
   Copy-Item -LiteralPath "$repo\docs\GPUI.md", "$repo\docs\GPUI-dependencies.csv", "$repo\docs\GPUI-LICENSE-APACHE.txt" -Destination "$stage\licenses"
 }
 Copy-Item "$rtw89Build\firmware\LICENCE.rtlwifi_firmware.txt" "$stage\licenses\rtlwifi-firmware.txt"
+if (Test-Path "$qcaBuild\firmware\LICENCE.qca_wcn7850.txt") {
+  Copy-Item "$qcaBuild\firmware\LICENCE.qca_wcn7850.txt" "$stage\licenses\qca-wcn7850-firmware.txt"
+}
+Copy-Item "$repo\qcaradio\third_party\wcn7850\LICENSE" "$stage\licenses\wcn7850-core-ISC.txt"
 Copy-Item "$mtBuild\firmware\LICENCE.mediatek" "$stage\licenses\mediatek-firmware.txt"
 Copy-Item "$repo\mtkradio\third_party\connac3\LICENSE" "$stage\licenses\mt7925-connac3-BSD-3-Clause-Clear.txt"
 Copy-Item "$repo\mtradio\LICENSE.mt76" "$stage\licenses\mt76-BSD-3-Clause.txt"

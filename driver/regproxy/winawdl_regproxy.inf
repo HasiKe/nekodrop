@@ -70,6 +70,7 @@ HKR,,Icon,,"-5"
 %DeviceDescMt7927% = RegProxy, PCI\VEN_14C3&DEV_7927
 %DeviceDescMt7927% = RegProxy, PCI\VEN_14C3&DEV_6639
 %DeviceDescMt7927% = RegProxy, PCI\VEN_14C3&DEV_0738
+%DeviceDescQca% = RegProxy, PCI\VEN_17CB&DEV_1107
 
 [SourceDisksNames]
 1 = %DiskName%
@@ -144,5 +145,6 @@ DeviceDescMtk = "MediaTek MT7902 user-space register proxy (nekodrop)"
 DeviceDescMtk792x = "MediaTek MT7920/MT7921/MT7922 user-space register proxy (nekodrop)"
 DeviceDescMt7925 = "MediaTek MT7925 user-space register proxy (nekodrop)"
 DeviceDescMt7927 = "MediaTek MT7927 user-space register proxy (nekodrop)"
+DeviceDescQca = "Qualcomm WCN7850 user-space register proxy (nekodrop)"
 DiskName   = "winawdl register proxy"
 WudfRdDisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"
