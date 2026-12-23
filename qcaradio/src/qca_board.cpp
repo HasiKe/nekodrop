@@ -150,7 +150,7 @@ bool select_bdf(std::span<const uint8_t> board2, uint16_t subven, uint16_t subde
   const std::string exact_v = exact + ",variant=";
   std::span<const uint8_t> data;
   if (find_board_entry(board2, 0u, exact, data)) {
-    if (data.size() > kMaxBdfBytes) data = data.first(kMaxBdfBytes);
+    if (data.size() > kMaxBdfBytes) return false;
     out = {exact, data, is_elf(data), false};
     return true;
   }
@@ -159,7 +159,7 @@ bool select_bdf(std::span<const uint8_t> board2, uint16_t subven, uint16_t subde
   const std::string ref_255 = format_board_name(kVendorQualcomm, kDeviceWcn7850, chip_id, 255u);
   for (const auto &cand : {exact_v, ref_bid, ref_255}) {
     if (find_board_entry(board2, 0u, cand, data)) {
-      if (data.size() > kMaxBdfBytes) data = data.first(kMaxBdfBytes);
+      if (data.size() > kMaxBdfBytes) return false;
       out = {cand, data, is_elf(data), cand != exact};
       return true;
     }

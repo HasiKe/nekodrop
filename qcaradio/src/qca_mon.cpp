@@ -94,10 +94,15 @@ constexpr uint32_t kPhyMode11ngHt20 = 5u;
 constexpr uint32_t kPhyMode11acVht80 = 10u;
 
 uint16_t vht80_center_freq_mhz(uint16_t freq_mhz) {
+  if (freq_mhz < 5180u || ((freq_mhz - 5000u) % 5u) != 0u) return 0u;
   const int chan = (static_cast<int>(freq_mhz) - 5000) / 5;
-  const int base = (chan >= 149) ? (149 + ((chan - 149) / 16) * 16)
-                                 : (36 + ((chan - 36) / 16) * 16);
-  return static_cast<uint16_t>(5000 + (base + 6) * 5);
+  if (chan >= 36 && chan <= 48) return 5210u;
+  if (chan >= 52 && chan <= 64) return 5290u;
+  if (chan >= 100 && chan <= 112) return 5530u;
+  if (chan >= 116 && chan <= 128) return 5610u;
+  if (chan >= 132 && chan <= 144) return 5690u;
+  if (chan >= 149 && chan <= 161) return 5775u;
+  return 0u;
 }
 
 constexpr uint32_t kHttRxFpMgmt0 = 0x09249249u;
@@ -959,15 +964,27 @@ uint32_t QcaMonSession::poll_rxdma_err(PostReadyContext &ctx, const RxFrameFn &o
         const uint32_t minfo = get32(d + 8u);
         const bool cont = (minfo & (1u << 2)) != 0u;
         if (!cont && msdu_cnt > 0u) --msdu_cnt;
-        const uint32_t mcookie = (info1 >> 12) & 0xFFFFFu;
+        uint32_t mcookie = (info1 >> 12) & 0xFFFFFu;
+        uint32_t idx = _rx_nbufs;
         const uint32_t page = mcookie >> 9;
         const uint32_t slot = mcookie & 0x1FFu;
-        if (page < kRxSptFirstPage || page >= kRxSptFirstPage + 8u) {
-          ++_stats.bad_cookie;
-          continue;
+        if (page >= kRxSptFirstPage && page < kRxSptFirstPage + 8u) {
+          const uint32_t cand = (page - kRxSptFirstPage) * kSptEntries + slot;
+          if (cand < _rx_nbufs) idx = cand;
         }
-        const uint32_t idx = (page - kRxSptFirstPage) * kSptEntries + slot;
-        if (idx >= _rx_nbufs) { ++_stats.bad_cookie; continue; }
+        if (idx >= _rx_nbufs) {
+          const uint64_t mpa =
+              static_cast<uint64_t>(pa_lo) | (static_cast<uint64_t>(info1 & 0xFFu) << 32);
+          if (mpa >= _rx_data_buf.pa &&
+              mpa < _rx_data_buf.pa + static_cast<uint64_t>(_rx_nbufs) * kRxBufBytes &&
+              ((mpa - _rx_data_buf.pa) % kRxBufBytes) == 0u) {
+            idx = static_cast<uint32_t>((mpa - _rx_data_buf.pa) / kRxBufBytes);
+            mcookie = ((kRxSptFirstPage + idx / kSptEntries) << 9) | (idx % kSptEntries);
+          } else {
+            ++_stats.bad_cookie;
+            continue;
+          }
+        }
         const uint8_t *buf = _rx_data_buf.cpu + static_cast<size_t>(idx) * kRxBufBytes;
         const uint64_t buf_pa = _rx_data_buf.pa + static_cast<uint64_t>(idx) * kRxBufBytes;
         if (!cont) {
@@ -1284,7 +1301,7 @@ void QcaMonSession::account_frame(const RxFrame &f) {
   if (type == 0u) {
     if (sub == 0x80u) {
       ++_stats.beacons;
-      if (f.dot11.size() >= 22u) {
+      if (f.dot11.size() >= 22u && _seen_bssids.size() < 256u) {
         std::array<uint8_t, 6> bssid{};
         std::memcpy(bssid.data(), f.dot11.data() + 16u, 6u);
         if (std::find(_seen_bssids.begin(), _seen_bssids.end(), bssid) == _seen_bssids.end()) {
@@ -1453,9 +1470,9 @@ bool QcaMonSession::setup_vdev(PostReadyContext &ctx, uint16_t channel, MonVdevT
   }
 
   const bool vht80 = _use_vht80 && freq >= 5000u;
+  const uint16_t cf1 = (freq >= 5000u && vht80) ? vht80_center_freq_mhz(freq) : 0u;
   const uint32_t phy_mode = (freq < 3000u) ? kPhyMode11ngHt20
-                                           : (vht80 ? kPhyMode11acVht80 : kPhyMode11naHt20);
-  const uint16_t cf1 = vht80 ? vht80_center_freq_mhz(freq) : 0u;
+                                           : (cf1 != 0u ? kPhyMode11acVht80 : kPhyMode11naHt20);
   const uint32_t slen =
       build_wmi_vdev_start(vbuf, sizeof(vbuf), 0u, freq, phy_mode, vdev_type == MonVdevType::Ap,
                            2u, 2u, cf1, vdev_type == MonVdevType::Ibss);
@@ -1652,9 +1669,9 @@ bool QcaMonSession::change_channel(PostReadyContext &ctx, uint16_t channel, std:
   if (freq == _cur_freq) return true; /* skip no-op restart */
   uint8_t vbuf[160] = {};
   const bool vht80 = _use_vht80 && freq >= 5000u;
+  const uint16_t cf1 = (freq >= 5000u && vht80) ? vht80_center_freq_mhz(freq) : 0u;
   const uint32_t phy_mode = (freq < 3000u) ? kPhyMode11ngHt20
-                                           : (vht80 ? kPhyMode11acVht80 : kPhyMode11naHt20);
-  const uint16_t cf1 = vht80 ? vht80_center_freq_mhz(freq) : 0u;
+                                           : (cf1 != 0u ? kPhyMode11acVht80 : kPhyMode11naHt20);
   const uint32_t slen = build_wmi_vdev_start(vbuf, sizeof(vbuf), 0u, freq, phy_mode,
                                              _vdev_type == MonVdevType::Ap, 2u, 2u, cf1,
                                              _vdev_type == MonVdevType::Ibss);

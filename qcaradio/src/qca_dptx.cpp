@@ -1230,11 +1230,7 @@ void QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const Lo
 
 void QcaDpTxSession::teardown(PostReadyContext &ctx, const LogFn &log) {
   if (!_inited) return;
-  if (_state == DpPeerState::WaitPeerMap || _state == DpPeerState::WaitDefaultRoute ||
-      _state == DpPeerState::WaitTidSetup || _state == DpPeerState::WaitAssocConf ||
-      _state == DpPeerState::WaitAuthorize || _state == DpPeerState::Ready) {
-    if (!ctx.is_fw_crashed()) start_delete_peer(ctx, "teardown", log);
-  }
+  reset_peer(ctx, "teardown", log);
   ctx.on_htt_t2h = nullptr;
   _inited = false;
 }

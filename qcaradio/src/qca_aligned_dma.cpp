@@ -302,6 +302,12 @@ void AlignedDmaPool::free(const DmaRegion &reg) {
   const size_t page_count = (reg.bytes + kPageBytes - 1u) / kPageBytes;
   if (start_idx + page_count > _used.size()) return;
   for (size_t m = 0; m < page_count; ++m) _used[start_idx + m] = 0u;
+  _tentative.erase(
+      std::remove_if(_tentative.begin(), _tentative.end(),
+                     [&](const Span &sp) {
+                       return sp.start_idx == start_idx && sp.page_count == page_count;
+                     }),
+      _tentative.end());
 }
 
 bool AlignedDmaPool::alloc(size_t bytes, size_t align, uint64_t &pa_out) {

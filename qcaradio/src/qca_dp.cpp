@@ -123,6 +123,7 @@ DpRing *DpRuntime::find_ring(uint32_t ring_id) {
 
 bool DpRuntime::setup_common(IQcaMmio &bus, IDmaHost &dma, uint32_t cmem_base_addr,
                              uint64_t dma_limit, std::string &error, const LogFn &log) {
+  if (common_ready) return true;
   if (cmem_base_addr == 0u) {
     error = "CMEM base from TARGET_CAP is zero";
     return false;
@@ -220,11 +221,17 @@ bool DpRuntime::setup_common(IQcaMmio &bus, IDmaHost &dma, uint32_t cmem_base_ad
 
   /* ath12k_wifi7_hal_reo_hw_setup(ring_hash_map) */
   uint32_t v = 0;
-  if (bus.read32(kReoBase + 0x0u, v)) bus.write32(kReoBase + 0x0u, v | (1u << 2) | (1u << 3));
-  if (bus.read32(kReoBase + 0xB7Cu, v)) {
-    v &= ~((0xFu << 17) | (0xFu << 21));
-    bus.write32(kReoBase + 0xB7Cu, v);
+  if (!bus.read32(kReoBase + 0x0u, v)) {
+    error = "failed reading REO_GEN_ENABLE during DP setup";
+    return false;
   }
+  bus.write32(kReoBase + 0x0u, v | (1u << 2) | (1u << 3));
+  if (!bus.read32(kReoBase + 0xB7Cu, v)) {
+    error = "failed reading REO_MISC_CTRL during DP setup";
+    return false;
+  }
+  v &= ~((0xFu << 17) | (0xFu << 21));
+  bus.write32(kReoBase + 0xB7Cu, v);
   bus.write32(kReoBase + 0xB08u, 100000u);
   bus.write32(kReoBase + 0xB0Cu, 100000u);
   bus.write32(kReoBase + 0xB10u, 100000u);

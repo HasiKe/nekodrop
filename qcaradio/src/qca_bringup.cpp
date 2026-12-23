@@ -193,18 +193,24 @@ public:
     const unsigned ev_ch = ev.control >> 24;
     const unsigned ev_code = ev.data >> 24;
     const unsigned len = ev.data & 0xFFFFu;
-    if (ev_type != 0x22u || ev_ch != WcnIpcrRx || ev_code != 2u || len == 0u ||
-        len > kIpcrRxBufLen || ev.pointer < rx_ring.pa) {
+    if (ev_type != 0x22u || ev_ch != WcnIpcrRx || ev.pointer < rx_ring.pa) {
       ++ev1_dropped;
       return;
     }
-    last_rx_len = len;
     const uint64_t off = ev.pointer - rx_ring.pa;
-    if ((off % WcnMhiTreBytes) != 0u || off >= WcnIpcrRingBytes) return;
+    if ((off % WcnMhiTreBytes) != 0u || off >= WcnIpcrRingBytes) {
+      ++ev1_dropped;
+      return;
+    }
     const unsigned slot = static_cast<unsigned>(off / WcnMhiTreBytes);
     const unsigned buf_idx = rx_slot_buf[slot] % kIpcrRxBufs;
-    const uint8_t *pkt = rx_bufs.cpu + buf_idx * kIpcrRxBufLen;
-    handle_qrtr(pkt, len);
+    if (ev_code == 2u && len > 0u && len <= kIpcrRxBufLen) {
+      last_rx_len = len;
+      const uint8_t *pkt = rx_bufs.cpu + buf_idx * kIpcrRxBufLen;
+      handle_qrtr(pkt, len);
+    } else {
+      ++ev1_dropped;
+    }
     rx_rd = (slot + 1u) % WcnIpcrSlots;
     /* Re-post the recycled buffer at the ring's advancing WP. */
     rx_slot_buf[rx_wp % WcnIpcrSlots] = buf_idx;
@@ -1516,6 +1522,10 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
       if (ipcr.syserr) break;
       poll_ce_htc(saw_htt_ver, saw_wmi_ready, nullptr, false);
       bus.sleep_ms(2);
+    }
+    if (!saw_htt_ver) {
+      res.error = "timed out waiting for HTT_T2H_VERSION_CONF" + diag_suffix();
+      return res;
     }
   }
   std::memcpy(res.mac, wmi.mac, 6);

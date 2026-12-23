@@ -101,6 +101,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   PipeServer pipe(cfg.pipe_name, stopping, true /* enable_shm */);
   if (!pipe.valid()) {
     error = "cannot create pipe " + cfg.pipe_name + " (gle=" + std::to_string(GetLastError()) + ")";
+    if (dp_tx_on) dptx.teardown(ctx, log);
     mon.teardown(ctx, log);
     return false;
   }
@@ -358,13 +359,14 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
             if (k + 1u >= opt_end || hlen + 40u + k + 1u >= rf.dot11.size()) break;
             const uint8_t olen = tcp[k + 1u];
             if (olen < 2u || k + olen > opt_end || hlen + 40u + k + olen > rf.dot11.size()) break;
-            if (kind == 3u && olen == 3u) ws = tcp[k + 2u];
+            if (kind == 3u && olen == 3u) ws = (std::min)(static_cast<int>(tcp[k + 2u]), 14);
             k += olen;
           }
           char wb[96];
           const uint16_t win = static_cast<uint16_t>((tcp[14] << 8) | tcp[15]);
+          const uint32_t max_rwnd = (ws >= 0 && ws <= 14) ? (65535u << ws) : win;
           std::snprintf(wb, sizeof(wb), "  rx-synack: win=%u ws=%d (max_rwnd=%u)",
-                        win, ws, ws >= 0 ? (65535u << ws) : win);
+                        win, ws, max_rwnd);
           log(wb);
         }
       }
@@ -506,13 +508,16 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       } else if (req.type == RADIO_LINK_SET_ADDRESS && req.payload.size() == 6u) {
         std::array<uint8_t, 6> next_mac{};
         std::memcpy(next_mac.data(), req.payload.data(), 6u);
-        self_mac = next_mac;
         if (next_mac != mon.vdev_mac()) {
           std::string rerr;
           if (!rebuild_vdev(next_mac, "set_address", rerr)) {
             emit(log, "radio: set_mac_address failed: " + rerr);
+            error = "set_mac_address failed: " + rerr;
+            ok = false;
+            break;
           }
         }
+        self_mac = next_mac;
         if (log) {
           char ab[96];
           std::snprintf(ab, sizeof(ab), "radio: address set to %02x:%02x:%02x:%02x:%02x:%02x",
@@ -548,6 +553,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         }
       }
     }
+    if (!ok) break;
 
     uint32_t did_tx = 0;
     /* Priority lane 1: management/AWDL sync Action frames (never starved by Data bursts). */
@@ -924,9 +930,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   if (hi_res_timer) CloseHandle(hi_res_timer);
 
   loop_done.store(true);
-  CancelSynchronousIo(reader.native_handle());
-  pipe.drop_client();
   if (reader.joinable()) reader.join();
+  pipe.drop_client();
   if (ok) {
     if (dp_tx_on) dptx.teardown(ctx, log);
     mon.teardown(ctx, log);
