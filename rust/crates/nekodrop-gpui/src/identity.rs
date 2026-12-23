@@ -202,7 +202,7 @@ impl Ui {
         let y = account.row(
             cx,
             format!("{}  ·  {}", L::t("aid.on"), L::t("aid.experimental")),
-            L::t("aid.onHint"),
+            L::t(self.state.airdrop_issue.filter(|_| enabled).unwrap_or("aid.onHint")),
             40.,
             false,
         );
