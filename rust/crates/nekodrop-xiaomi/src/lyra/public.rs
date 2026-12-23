@@ -1098,11 +1098,13 @@ impl PublicSession {
             _ = cancel_outer.wait_for(|cancelled| *cancelled) => Err("cancelled".into()),
         };
         jobs.lock().unwrap().remove(&id);
-        emit(json!({"event":"busy","id":&id,"on":false}));
         match &result {
             Ok(names) => emit(json!({"event":"stored","id":&id,"folder":folder,"names":names})),
             Err(e) => emit(json!({"event":"lost","id":&id,"reason":e.to_string()})),
         }
+        // Keep busy set until the terminal event is queued, matching the
+        // account receiver so a network-change restart cannot drop it.
+        emit(json!({"event":"busy","id":&id,"on":false}));
         result
     }
     async fn receive_inner(

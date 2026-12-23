@@ -26,7 +26,10 @@ internal static class RelaySelfTest
                 !App.ShouldAutoAcceptOffer("off", false, false, false, true, true, false, false) ||
                 App.ShouldAutoAcceptOffer("off", false, true, false, true, false, false, false, true) ||
                 App.ShouldAutoAcceptOffer("contacts", false, true, false, true, false, false, false, true) ||
-                !App.ShouldAutoAcceptOffer("everyone", false, true, false, true, false, false, false, true))
+                !App.ShouldAutoAcceptOffer("everyone", false, true, false, true, false, false, false, true) ||
+                App.ShouldAutoAcceptOffer("off", false, true, false, false, false, false, false, true) ||
+                App.ShouldAutoAcceptOffer("contacts", false, true, false, false, false, false, false, true) ||
+                !App.ShouldAutoAcceptOffer("everyone", false, true, false, false, false, false, false, true))
                 throw new InvalidOperationException("Incoming offer policy changed for LocalSend, bridges, public Xiaomi or trusted senders");
 
             var still = Path.Combine(folder.FullName, "photo.jpg");

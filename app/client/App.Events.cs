@@ -20,7 +20,7 @@ public sealed partial class App
         if (localSend) return mode == "everyone";
         // Public Xiaomi mode has no account/contact identity, so only the
         // user's explicit "everyone" auto-accept choice accepts it unasked.
-        if (publicXiaomi) return !waits || mode == "everyone";
+        if (publicXiaomi) return mode == "everyone";
         return (!untrustedName || trusted) &&
                (!waits || hasRelay || mode == "everyone" || mode == "contacts" && (isContact || trusted) || remembered);
     }

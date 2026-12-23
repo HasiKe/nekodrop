@@ -1477,9 +1477,10 @@ export class SettingsView {
       return;
     }
     if (!files.length) return;
-    // The worker switches mode only after Save; gate on the saved setting so
-    // an unsaved dropdown choice cannot bypass or trigger the login prompt.
-    if (this.state.settings.xiaomiMode !== 'everyone' && !this.bundle.xiaomiAccount?.signedIn) {
+    // The worker switches mode only after Save; gate on the locally saved copy
+    // so an unsaved dropdown cannot bypass the login prompt, and a just-saved
+    // mode is honoured before the next app-state update arrives.
+    if ((this.saved.xiaomiMode || 'account') !== 'everyone' && !this.bundle.xiaomiAccount?.signedIn) {
       void openWindow('xiaomi_login');
       return;
     }
