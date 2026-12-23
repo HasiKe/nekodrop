@@ -1027,8 +1027,7 @@ async fn open_public_session(
         match result {
             Ok(session) => return Ok(session),
             Err(error)
-                if attempt == 0
-                    && error.downcast_ref::<RetryablePublicError>().is_some() =>
+                if attempt == 0 && error.downcast_ref::<RetryablePublicError>().is_some() =>
             {
                 last = Some(error);
                 sleep(Duration::from_millis(500)).await;
@@ -1085,6 +1084,7 @@ impl PublicSession {
                 incoming: true,
             },
         );
+        emit(json!({"event":"busy","id":&id,"on":true}));
         let mut cancel_outer = cancel_rx.clone();
         let result = tokio::select! {
             result = self.receive_inner(
@@ -1098,6 +1098,7 @@ impl PublicSession {
             _ = cancel_outer.wait_for(|cancelled| *cancelled) => Err("cancelled".into()),
         };
         jobs.lock().unwrap().remove(&id);
+        emit(json!({"event":"busy","id":&id,"on":false}));
         match &result {
             Ok(names) => emit(json!({"event":"stored","id":&id,"folder":folder,"names":names})),
             Err(e) => emit(json!({"event":"lost","id":&id,"reason":e.to_string()})),
@@ -1385,9 +1386,27 @@ pub async fn listen(
     device_name: String,
     folder: PathBuf,
     jobs: Arc<Mutex<HashMap<String, Pending>>>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let mdns = ServiceDaemon::new()?;
+    let result = listen_with_daemon(&mdns, local, prefix, device_name, folder, jobs, stop).await;
+    let shutdown = mdns.shutdown();
+    match (result, shutdown) {
+        (Err(e), _) => Err(e),
+        (Ok(()), Err(e)) => Err(e.into()),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+async fn listen_with_daemon(
+    mdns: &ServiceDaemon,
+    local: Ipv4Addr,
+    prefix: u8,
+    device_name: String,
+    folder: PathBuf,
+    jobs: Arc<Mutex<HashMap<String, Pending>>>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
     mdns.disable_interface(IfKind::All)?;
     mdns.enable_interface(std::net::IpAddr::V4(local))?;
     let ident: [u8; 4] = rand::random();
@@ -1497,7 +1516,6 @@ pub async fn listen(
     if let Some(name) = advertised_fullname.take() {
         let _ = mdns.unregister(&name);
     }
-    mdns.shutdown()?;
     Ok(())
 }
 
