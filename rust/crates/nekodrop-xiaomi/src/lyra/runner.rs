@@ -45,10 +45,17 @@ fn app_data(s: &str) -> Option<(String, u16, bool)> {
 }
 type Seen = (SocketAddrV4, String, bool, u16);
 fn scan(local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>) -> Result<()> {
+    let mdns = ServiceDaemon::new()?;
+    let result = browse(&mdns, local, prefix, seen);
+    // Release the old daemon even if browse/stop_browse failed mid-cycle.
+    let _ = mdns.shutdown();
+    result
+}
+
+fn browse(mdns: &ServiceDaemon, local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>) -> Result<()> {
     let mask = u32::MAX
         .checked_shl(32 - prefix.min(32) as u32)
         .unwrap_or(0);
-    let mdns = ServiceDaemon::new()?;
     mdns.disable_interface(IfKind::All)?;
     mdns.enable_interface(IpAddr::V4(local))?;
     let kinds = ["_lyra-mdns._udp.local.", "_mi-connect._udp.local."];
@@ -99,7 +106,6 @@ fn scan(local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>) -> Result<()> {
             mdns.stop_browse(k)?
         }
     }
-    mdns.shutdown()?;
     Ok(())
 }
 fn load(rx: bool) -> Result<Account> {
@@ -151,6 +157,19 @@ struct Peer {
     waiting: bool,
 }
 impl Peer {
+    // A same-account offer may arrive over an authenticated receiver after
+    // mDNS has expired. Keep this endpoint for one normal discovery interval
+    // after an answered offer, not after a failed connect or a cancellation.
+    fn receiver_finished(&mut self, now: Instant, answered: bool) -> bool {
+        self.waiting = false;
+        self.retry = if answered || now.duration_since(self.began) > Duration::from_secs(10) {
+            now
+        } else {
+            now + Duration::from_secs(15)
+        };
+        answered && self.seen.replace(now).is_none()
+    }
+
     // Expire the radar entry once, not the live receiver. A later mDNS
     // announcement must reuse that receiver rather than starting a second one.
     fn expire(&mut self, now: Instant) -> bool {
@@ -175,8 +194,12 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
     let (seen, mut updates) = mpsc::channel(64);
     let prefix = opts.prefix;
     std::thread::spawn(move || {
-        if let Err(e) = scan(local, prefix, seen) {
-            eprintln!("Lyra mDNS: {e}")
+        while !seen.is_closed() {
+            match scan(local, prefix, seen.clone()) {
+                Ok(()) => break,
+                Err(e) => eprintln!("Lyra mDNS: {e}; retrying in 5 s"),
+            }
+            std::thread::sleep(Duration::from_secs(5));
         }
     });
     let (input, mut commands) = mpsc::channel(32);
@@ -231,7 +254,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
     } else {
         None
     };
-    let mut tasks = JoinSet::<(String, String)>::new();
+    let mut tasks = JoinSet::<(String, String, bool)>::new();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
@@ -246,12 +269,13 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                p.seen=Some(Instant::now());p.name=name;p.medium=medium;
            },
            Some(task)=tasks.join_next()=>{
-               let (id,peer)=task?;
+               let (id,peer,answered)=task?;
                jobs.lock().unwrap().remove(&id);
                if let Some(p)=peers.get_mut(&peer){
-                   // A phone that let us in can send again at once; one that refused gets a pause.
-                   let pause=if p.began.elapsed()>Duration::from_secs(10){0}else{15};
-                   p.waiting=false;p.retry=Instant::now()+Duration::from_secs(pause)
+                   if p.receiver_finished(Instant::now(),answered) {
+                       emit(json!({"event":"peer","protocol":"xiaomi-lyra","id":peer,"name":p.name,
+                                   "model":"Xiaomi HyperOS","address":p.ep.ip()}));
+                   }
                }
            },
            _=tick.tick()=>{
@@ -270,12 +294,19 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                    jobs.lock().unwrap().insert(id.clone(),Pending{answer,cancel,incoming:true});
                    let ep=p.ep;let name=opts.device_name.clone();let peer=peer.clone();
                    tasks.spawn(async move{
-                       tokio::select!{
-                           r=listen(&job,ep,account,name,decision)=>if let Err(e)=r{eprintln!("Lyra receiver {ep}: {e}")},
-                           _=stop.changed()=>emit(json!({"event":"lost","id":id,"reason":"cancelled"}))
-                       }
+                       let outcome=decision.clone();
+                       let answered=tokio::select!{
+                           r=listen(&job,ep,account,name,decision)=>match r {
+                               Ok(())=>outcome.borrow().is_some(),
+                               Err(e)=>{eprintln!("Lyra receiver {ep}: {e}");false}
+                           },
+                           _=stop.changed()=>{
+                               emit(json!({"event":"lost","id":id,"reason":"cancelled"}));
+                               false
+                           }
+                       };
                        emit(json!({"event":"busy","id":id,"on":false}));
-                       (id,peer)
+                       (id,peer,answered)
                    });
                }
                }
@@ -320,7 +351,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                                Ok(state)=>emit(json!({"event":"send","id":id,"state":state})),
                                Err(e)=>emit(json!({"event":"send","id":id,"state":"failed","reason":e.to_string()}))
                            }
-                           (id,String::new())
+                           (id,String::new(),false)
                        });
                    },
                    _=>{}
@@ -346,6 +377,28 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
     jobs.lock().unwrap().clear();
     Ok(())
 }
+#[test]
+fn answered_account_offer_refreshes_an_expired_peer_only_once() {
+    let now = Instant::now();
+    let mut p = Peer {
+        ep: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1234),
+        name: String::new(),
+        medium: 128,
+        seen: Some(now),
+        retry: now,
+        began: now,
+        waiting: true,
+    };
+    let later = now + Duration::from_secs(80);
+    assert!(p.expire(later));
+    assert!(p.receiver_finished(later, true));
+    assert!(!p.waiting && p.retry == later);
+    assert!(!p.expire(later + Duration::from_secs(65)));
+    assert!(p.expire(later + Duration::from_secs(66)));
+    assert!(!p.receiver_finished(later + Duration::from_secs(67), false));
+    assert!(p.seen.is_none());
+}
+
 #[test]
 fn a_missed_advertisement_keeps_the_receiver() {
     let now = Instant::now();
