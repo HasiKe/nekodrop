@@ -20,13 +20,17 @@
 </p>
 
 <p align="center">
-  <a href="#交流群"><img alt="QQ群 1137780084" src="https://img.shields.io/badge/QQ%E7%BE%A4-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="../badges/platform.svg">
   <img alt="speed" src="../badges/speed.zh-CN.svg">
-  <img alt="protocols" src="../badges/protocols.zh-CN.svg">
   <img alt="card" src="../badges/card.svg">
+  <br>
+  <img alt="protocols" src="../badges/protocols.zh-CN.svg">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
+  <br>
+  <a href="#交流群"><img alt="QQ群 1137780084" src="https://img.shields.io/badge/QQ%E7%BE%A4-1137780084-12b7f5?logo=qq&logoColor=white"></a>
+  <a href="https://olud.ai/project/zheznanohana-nekodrop.html" target="_blank" rel="noopener noreferrer"><img alt="olud.ai" src="https://olud.ai/badge.php?tool=zheznanohana-nekodrop" height="20"></a>
   <a href="#贊助"><img alt="贊助" src="https://img.shields.io/badge/%E8%B4%8A%E5%8A%A9-%E6%84%9B%E7%99%BC%E9%9B%BB%20%7C%20Buy%20Me%20a%20Coffee-946ce6?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://ironbee.ai/?utm_source=github&amp;utm_medium=badge&amp;utm_campaign=opensource&amp;utm_content=zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer"><img alt="Sponsored by IronBee" src="https://console.ironbee.ai/badges/sponsored-by-ironbee.svg" height="20"></a>
 </p>
 
 <p align="center">

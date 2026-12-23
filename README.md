@@ -18,20 +18,18 @@
 </p>
 
 <p align="center">
-  <a href="#community"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="docs/badges/platform.svg">
   <img alt="speed" src="docs/badges/speed.svg">
-  <img alt="protocols" src="docs/badges/protocols.svg">
   <img alt="card" src="docs/badges/card.svg">
+  <br>
+  <img alt="protocols" src="docs/badges/protocols.svg">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
+  <br>
+  <a href="#community"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
+  <a href="https://olud.ai/project/zheznanohana-nekodrop.html" target="_blank" rel="noopener noreferrer"><img alt="olud.ai" src="https://olud.ai/badge.php?tool=zheznanohana-nekodrop" height="20"></a>
   <a href="#sponsor"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-946ce6?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://ironbee.ai/?utm_source=github&amp;utm_medium=badge&amp;utm_campaign=opensource&amp;utm_content=zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer"><img alt="Sponsored by IronBee" src="https://console.ironbee.ai/badges/sponsored-by-ironbee.svg" height="20"></a>
 </p>
-
-<div align="center">
-
-[![Sponsored by IronBee](https://console.ironbee.ai/badges/sponsored-by-ironbee.svg)](https://ironbee.ai/?utm_source=github&utm_medium=badge&utm_campaign=opensource&utm_content=zheznanohana/nekodrop)
-
-</div>
 
 <p align="center">
   <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
