@@ -923,9 +923,9 @@ int main(int argc, char **argv) {
     }
     here_last_us = t;
     if (want == at && w == dev.width_mhz() && !move_failed) {
-      // Only hold join traffic. A lost scan acknowledgement must not
-      // permanently gate data on an already connected station.
-      if (sta_dev) sta_dev->on_channel(at_router && (!station_joining() || sniffer.off()));
+      // A missing sniffer acknowledgement is not proof of an off-channel
+      // radio. Keep the router TX queue independent of the retry budget.
+      if (sta_dev) sta_dev->on_channel(at_router);
       return false;
     }
     if (move_failed && Clock::now() < move_retry_at) {
@@ -971,7 +971,7 @@ int main(int argc, char **argv) {
     }
     const bool to_router = ok && station_on_air() && want == sta_dev->channel();
     if (to_router) {
-      sta_dev->on_channel(!station_joining() || sniffer.off());
+      sta_dev->on_channel(true);
       if (sta_dev->associated() && running && want != awdl_channel) sta_dev->send_null(false);
     }
     return true;
