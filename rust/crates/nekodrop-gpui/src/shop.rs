@@ -519,7 +519,7 @@ impl Ui {
                 11.,
                 SUB,
             ))
-            .child(click(button(414.,60.+hint_h,106.,28.,match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів",_=>"Developer docs"},false),
+            .child(click(button(414.,60.+hint_h,106.,28.,match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів","th"=>"เอกสารนักพัฒนา",_=>"Developer docs"},false),
                128810,cx,|_,_,cx|cx.open_url("https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md")));
         let sources = strings(&self.prefs.installed["sources"]);
         let mut y = 16. + header_h + 10.;

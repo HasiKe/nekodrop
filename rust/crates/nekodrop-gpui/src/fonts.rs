@@ -63,6 +63,7 @@ impl Catalog {
             "Microsoft JhengHei UI",
             "Yu Gothic UI",
             "Malgun Gothic",
+            "Leelawadee UI",
             "HarmonyOS Sans",
             "MiSans",
             "PingFang SC",
