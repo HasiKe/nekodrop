@@ -35,14 +35,10 @@
 ### 中文
 - **首页底部边距**：窗口较矮、需要滚动时，首页内容不再在窗口底边上方被切断，会一直延伸到底边。
 - **AI 助手 · 网卡适配**：可以识别本机网卡，或按提供的 PCI / USB 硬件 ID 查询适配情况，生成离线检查步骤和交接清单。测试时会分开显示本机 AirDrop 的收发记录和仍需在对端确认的项目。
-- **小米互传「所有人」模式**：新增免登录模式，同一局域网内可与小米手机双向收发；是否自动接收仍由「自动接收」设置决定，仅「全部」会自动同意，手机端需允许所有人可见。
-- **小米互传连续回传修复**：修复手机向电脑成功发送后，后续传输被上一会话残留 KCP 包占用 55 秒的问题。
 
 ### English
 - **Home page bottom gap:** when the window is short enough to scroll, the home page now runs to the bottom edge instead of being cut off just above it.
 - **AI assistant · Wi-Fi adapters:** Identify local adapters or look up a PCI or USB hardware ID, then generate an offline test plan and a handoff checklist. AirDrop tests now distinguish local send and receive events from checks that still need confirmation on the other device.
-- **Xiaomi Share Everyone mode:** adds a no-sign-in mode for two-way LAN transfers with Xiaomi phones. Auto-accept still follows the Auto-accept setting; only Everyone auto-accepts these offers, and the phone must allow Everyone/visible devices.
-- **Xiaomi Share repeated receive fix:** after a successful phone → PC transfer, later transfers no longer get stuck for 55 s on trailing KCP packets from the previous session.
 
 ---
 

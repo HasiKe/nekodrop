@@ -2082,7 +2082,11 @@ private:
         end_peer_tx_ba(p, "idle");
       }
     }
-    if (on_awdl_air() && !_scan.active) {
+    // sta_remove/sta_add synchronously wait for firmware. Even a fixed-rate
+    // peer can have data in flight that does not appear in _inflight_wcid.
+    const bool data_idle = queue_empty && _window_retry_queue.empty() &&
+                           _mt7925_unicast_inflight == 0 && _inflight_wcid.empty();
+    if (data_idle && _inflight.empty() && on_awdl_air() && !_scan.active) {
       for (Peer &p : _peers) {
         if (!p.sta_ok && maybe_retry_sta_add(p)) {
           t = now_us();
@@ -2090,7 +2094,7 @@ private:
         }
       }
     }
-    if (_mt7925_unicast_inflight == 0 && _inflight_wcid.empty() && queue_empty && _window_retry_queue.empty()) {
+    if (data_idle) {
       for (auto it = _peers.begin(); it != _peers.end();) {
         if (!it->tx_ba && mt_policy::peer_idle_expired(it->last_active_us, t)) {
           for (uint8_t tid = 0; tid < 8; ++tid) {
