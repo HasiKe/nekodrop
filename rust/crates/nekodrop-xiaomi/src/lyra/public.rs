@@ -1394,7 +1394,7 @@ pub async fn listen(
     match (result, shutdown) {
         (Err(e), _) => Err(e),
         (Ok(()), Err(e)) => Err(e.into()),
-        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Ok(_)) => Ok(()),
     }
 }
 
