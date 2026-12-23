@@ -202,6 +202,7 @@ struct SupervisorRuntime {
     scan: Vec<WifiAp>,
     rows: Vec<WifiAp>,
     scan_at: Option<Instant>,
+    scan_backoff_at: Option<Instant>,
     scan_start: Option<Instant>,
     /// awdl0's missing IPv6 was looked into once since the service started (#504).
     ipv6_checked: bool,
@@ -267,6 +268,7 @@ impl SupervisorRuntime {
             scan: vec![],
             rows: vec![],
             scan_at: None,
+            scan_backoff_at: None,
             scan_start: None,
             ipv6_checked: false,
             pending_join: None,
