@@ -300,6 +300,7 @@ impl Ui {
                         continue
                     }
                     let mut protocol=forms::Group::new();
+                    let desc=thai::wrap(cx,desc,432.,12.);
                     let detail=forms::height(cx,&desc,432.);
                     protocol.append(48.+detail,div()
                         .child(at(32.,12.,432.,20.).flex().items_center().gap(px(8.))
@@ -311,7 +312,7 @@ impl Ui {
                         if let Ok(pc) = std::env::var("COMPUTERNAME") {
                             let pc = pc.trim();
                             if !pc.is_empty() && pc.chars().count() < 8 {
-                                let warn = L::f("mta.shortName", &[&pc]);
+                                let warn = thai::wrap(cx, L::f("mta.shortName", &[&pc]), 464., 12.);
                                 let wh = forms::height(cx, &warn, 464.);
                                 protocol.append(
                                     22. + wh,
@@ -322,7 +323,7 @@ impl Ui {
                             }
                         }
                         // This scan can diagnose a disabled protocol too.
-                        let hint=L::t("mta.diagHint");
+                        let hint=thai::wrap(cx,L::t("mta.diagHint"),464.,12.);
                         let h=forms::height(cx,&hint,464.);
                         protocol.append(92.+h,div()
                             .child(forms::rule(56.,0.))
@@ -332,7 +333,7 @@ impl Ui {
                                 80600,cx,|s,_,_|s.dispatch(live::Action::Report))));
                     }
                     if module == "mtav1" && self.state.wifi["mode"].as_str() == Some("concurrent") {
-                        let warn = L::t("mtav1.concurrentHint");
+                        let warn = thai::wrap(cx, L::t("mtav1.concurrentHint"), 464., 12.);
                         let wh = forms::height(cx, &warn, 464.);
                         protocol.append(
                             22. + wh,
@@ -508,7 +509,7 @@ impl Ui {
         let sep = sy + 38.;
         let ky = sep + 12.;
         let on = draft.on.unwrap_or(self.state.relay_on);
-        let keep_hint=L::t("mta.keepLocalHint");
+        let keep_hint=thai::wrap(cx,L::t("mta.keepLocalHint"),408.,12.);
         let keep_h=forms::height(cx,&keep_hint,408.);
         let h = if on {ky+40.+keep_h-y}else{48.+detail};
 

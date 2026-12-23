@@ -142,12 +142,12 @@ impl Ui {
                     top + 12.,
                     456.,
                     admin - 20.,
-                    L::t("set.adminDrag"),
+                    thai::wrap(cx, L::t("set.adminDrag"), 456., 12.),
                 ));
             top += admin + GAP;
         }
         let mut name = Group::new();
-        let note = L::t("set.nameHint");
+        let note = thai::wrap(cx, L::t("set.nameHint"), 488., 12.);
         let h = forms::height(cx, &note, 488.);
         name.append(
             88. + h,

@@ -149,6 +149,7 @@ fn language_name(code: &str) -> &str {
         "ja" => "日本語",
         "ru" => "Русский",
         "uk" => "Українська",
+        "th" => "ไทย",
         other => other,
     }
 }

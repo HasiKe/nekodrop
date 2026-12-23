@@ -346,6 +346,7 @@ impl Ui {
         } else {
             L::t("aid.none")
         };
+        let summary = thai::wrap(cx, summary, 488., 12.);
         let lines = forms::height(cx, &summary, 488.);
         d = d
             .child(forms::surface(top, 136. + lines))
@@ -419,7 +420,7 @@ impl Ui {
             }));
         }
         let expanded = self.prefs.advanced_headers;
-        let hint = L::t("aid.headersHint");
+        let hint = thai::wrap(cx, L::t("aid.headersHint"), 488., 12.);
         let detail = forms::height(cx, &hint, 488.);
         let h = if expanded { 204. + detail } else { 52. };
         d = d.child(forms::surface(top, h)).child(click(
@@ -453,7 +454,7 @@ impl Ui {
         }
         top += h + forms::GAP;
         for key in ["aid.howAppleId", "aid.howMac"] {
-            let text = L::t(key);
+            let text = thai::wrap(cx, L::t(key), 488., 12.);
             let h = forms::height(cx, &text, 488.);
             d = d.child(forms::note(32., top + 8., 488., h, text));
             top += h + 12.;
