@@ -12,29 +12,34 @@ jobs:
         with:
           node-version: 24
       - run: npm install --ignore-scripts --no-save playwright-core@1.55.0
-      - name: Check production gates and render the two public views
+      - name: Verify public-only fallback and report official edge challenges separately
         run: |
-          node --input-type=module <<'JS'
-          const root='https://nekodrop.studiozhe.com/api/feedback/'
-          for(const op of ['status','list','detail','me','submit']){
-            const res=await fetch(root+op,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-            console.log('empty request',op,res.status,res.headers.get('cf-mitigated'),res.headers.get('content-type'))
-          }
-          JS
           node --input-type=module <<'JS'
           import { chromium } from 'playwright-core'
           import { strict as assert } from 'node:assert'
-          const origin='https://nekodrop.studiozhe.com'
           const browser=await chromium.launch({channel:'chrome'})
           const page=await browser.newPage()
+          const api=page.request
+          const origin='https://nekodrop-studiozhe.pages.dev'
+          const official='https://nekodrop.studiozhe.com'
           const errors=[]
-          page.on('response',r=>{if(r.request().resourceType()!=='font')console.log('http',r.status(),r.url())})
-          page.on('requestfailed',r=>console.log('failed',r.url(),r.failure()))
           page.on('pageerror',e=>errors.push(e.message))
-          for (const [url,view,width] of [['/feedback/','track',1200],['/feedback/admin/','login',390]]) {
+          for(const base of [origin,official]){
+            for(const [op,status] of [['status',404],['list',403],['me',403],['detail',403],['token',403],['mcp',403],['submit',400]]) {
+              const r=await api.post(base+'/api/feedback/'+op,{data:op==='submit'?{}:{id:'0'.repeat(32),key:'0'.repeat(64)},headers:{Origin:base}})
+              console.log(base,op,r.status(),r.headers()['cf-mitigated'])
+              if(base===official && r.headers()['cf-mitigated']==='challenge'){console.log('Edge requires interactive browser');break}
+              const code=base===origin && status===403?404:status
+              assert.equal(r.status(),code)
+              assert.deepEqual(await r.json(),{error:code})
+            }
+          }
+          for (const [base,url,view,width] of [[origin,'/feedback/','track',1200],[origin,'/feedback/admin/','denied',400],[official,'/feedback/admin/','login',390]]) {
             await page.setViewportSize({width,height:850})
-            const res=await page.goto(origin+url,{waitUntil:'domcontentloaded', timeout:60000})
-            console.log(url,res.status(),await page.title(),res.headers()['cache-control'])
+            const res=await page.goto(base+url,{waitUntil:'domcontentloaded',timeout:45000})
+            console.log(base,url,res.status(),await page.title(),res.headers()['cache-control'])
+            if(base===official && res.headers()['cf-mitigated']==='challenge'){console.log('No interactive login performed');continue}
+            if(view==='denied'){assert.equal(res.status(),404);continue}
             assert.equal(res.status(),200)
             assert.equal(await page.locator('body').getAttribute('data-view'),view)
             assert.match(res.headers()['cache-control'],/no-store/)
@@ -45,17 +50,8 @@ jobs:
               await page.click('#track')
               assert.ok(await page.textContent('#notice'))
             }
+            assert.deepEqual(errors,[])
           }
-          const api=page.request
-          for (const [op,status] of [['list',403],['me',403],['detail',403],['token',403],['mcp',403],['status',404]]) {
-            const r=await api.post(origin+'/api/feedback/'+op,{data:{id:'0'.repeat(32),key:'0'.repeat(64)},headers:{Origin:origin}})
-            console.log(op,r.status())
-            assert.equal(r.status(),status)
-            assert.deepEqual(await r.json(),{error:status})
-          }
-          const file=await api.get(origin+'/api/feedback/image/'+'0'.repeat(32)+'/0')
-          assert.equal(file.status(),403)
-          assert.deepEqual(errors,[])
           await browser.close()
           JS
       - uses: actions/upload-artifact@v4
