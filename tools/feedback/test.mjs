@@ -87,6 +87,24 @@ global.fetch=async()=>new Response(null,{status:404})
 await status(call('grant',{login:'@gone'},owner),404)
 global.fetch=async()=>new Response(null,{status:403})
 await status(call('grant',{login:'@limited'},owner),502)
+const profile='<head><meta property="og:type" content="profile"><meta property="og:url" content="https://github.com/fixture"><meta property="profile:username" content="fixture"><meta name="octolytics-dimension-user_login" content="fixture"><meta name="octolytics-dimension-user_id" content="97"></head>'
+const html=s=>new Response(s,{headers:{'Content-Type':'text/html; charset=utf-8'}})
+for(const failure of [403,429,503,0]){
+  global.fetch=async url=>{
+    if(url==='https://api.github.com/users/Fixture'){
+      if(!failure)throw Error('offline')
+      return new Response(null,{status:failure})
+    }
+    assert.equal(url,'https://github.com/Fixture')
+    return html(profile)
+  }
+  await status(call('grant',{login:'@Fixture',uid:'123'},owner),200)
+  assert.equal((await (await call('me',{},owner)).json()).admins[0].github_id,'97')
+}
+global.fetch=async url=>url.startsWith('https://api.github.com/')?new Response(null,{status:403}):html(profile)
+await status(call('grant',{login:'another'},owner),502)
+global.fetch=async()=>new Response(null,{status:302})
+await status(call('grant',{login:'redirect'},owner),502)
 await status(call('grant',{login:'fixture'},member),403)
 const t=await (await call('token',{},member)).json()
 const auth={Authorization:'Bearer '+t.secret}
