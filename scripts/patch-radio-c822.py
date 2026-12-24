@@ -561,18 +561,6 @@ DIFF = r'''--- a/CMakeLists.txt
    _slab.chunk_iova.clear();
    for (ULONG_PTR frame : _os->blocks)
      _slab.chunk_iova.push_back(static_cast<uint64_t>(frame) * kPageBytes);
-@@ -391,6 +422,11 @@
-   _slab.head_iova.clear();
-   for (ULONG_PTR frame : _os->head)
-     _slab.head_iova.push_back(static_cast<uint64_t>(frame) * kPageBytes);
-+  _logger->info("PcieTransport: DMA slab is {} locked 2 MiB blocks, physical "
-+                "0x{:x}..0x{:x}, and {} single pages below 4 GiB, used as bus "
-+                "addresses",
-+                _os->blocks.size(), _slab.chunk_iova.front(),
-+                _slab.chunk_iova.back() + kBlockBytes, _os->head.size());
-   if (!_dma->attach(_slab))
-     return false;
- 
 --- a/src/WiFiDriver.cpp
 +++ b/src/WiFiDriver.cpp
 @@ -97,6 +97,9 @@
@@ -1029,6 +1017,33 @@ else:
         out.extend(lines[pos:])
         write(path, '\n'.join(out), eol)
     print('devourer: the RTL8822CE (10EC:C822) port applied')
+
+# #696: on a successful all-single-page allocation head_iova holds the
+# entire slab and chunk_iova is empty. The pinned source already logs both
+# layouts safely after attach. Remove the old duplicate pre-attach log from
+# cached, already-patched dependency trees as well as omitting it above.
+transport = dev / 'src' / 'PcieTransportWin.cpp'
+source, eol = read(transport)
+old_log = '''  _logger->info("PcieTransport: DMA slab is {} locked 2 MiB blocks, physical "
+                "0x{:x}..0x{:x}, and {} single pages below 4 GiB, used as bus "
+                "addresses",
+                _os->blocks.size(), _slab.chunk_iova.front(),
+                _slab.chunk_iova.back() + kBlockBytes, _os->head.size());
+'''
+attach = '  if (!_dma->attach(_slab))'
+fixed = source.replace(old_log + attach, attach)
+# Build-time regression guard: the only range log must be in the nonempty
+# branch and the single-page diagnostic must still be present.
+guard = '  if (!_slab.chunk_iova.empty()) {'
+before, found, after = fixed.partition(guard)
+if (not found or attach not in before or
+        any(fixed.count(expr) != 1 or expr not in after.split('} else {', 1)[0]
+            for expr in ('_slab.chunk_iova.front()', '_slab.chunk_iova.back()')) or
+        'DMA slab is 0 locked 2 MiB blocks' not in after):
+    sys.exit('PcieTransportWin.cpp: review single-page DMA logging (#696)')
+if source != fixed:
+    write(transport, fixed, eol)
+print('PcieTransportWin.cpp: single-page DMA logging guarded (#696)')
 
 cmake = root / 'radio' / 'CMakeLists.txt'
 ctext, ceol = read(cmake)
