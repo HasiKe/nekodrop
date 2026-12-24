@@ -21,6 +21,9 @@ fn manual_id(m: &ManualModel) -> String {
         "wcn7850" => "1107",
         _ => "9999",
     };
+    if m.key == "wcn7850" {
+        return r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B".to_string();
+    }
     if m.bus == RadioBus::Usb {
         format!(r"USB\VID_{}&PID_{}", m.vendor_id, dev)
     } else {

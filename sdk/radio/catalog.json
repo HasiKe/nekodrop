@@ -78,7 +78,10 @@
     },
     "PCI:17CB:1107": {
       "backend": "qcaradio",
-      "family": "WCN7850 (FastConnect 7800)"
+      "family": "WCN7850 (FastConnect 7800)",
+      "verifiedBoards": {
+        "E0F7105B": "WCN7850 (FastConnect 7800)"
+      }
     },
     "PCI:8086:02F0": {
       "backend": "iwxradio",

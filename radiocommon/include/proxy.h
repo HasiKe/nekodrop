@@ -18,6 +18,25 @@ struct RegOp {
   uint8_t kind; /* 0 read, 1 write, 2 set bits, 3 clear bits */
 };
 
+struct ProxyCandidate {
+  std::string instance_id;
+  std::string device_path;
+  uint16_t vendor = 0;
+  uint16_t device = 0;
+  uint32_t subsystem_id = 0;
+};
+
+/* Selects the single matching RegProxy candidate.
+ * - When `expect_instance_id` is non-empty, requires a unique case-insensitive
+ *   exact match (plus any non-zero vendor/device filters); fails closed if missing
+ *   or duplicated, never falling back to another adapter.
+ * - When `expect_instance_id` is empty, fails closed on ambiguity when multiple
+ *   interfaces match `expect_vendor`/`expect_device`. */
+bool select_proxy_candidate(std::span<const ProxyCandidate> candidates,
+                            uint16_t expect_vendor, uint16_t expect_device,
+                            const std::string &expect_instance_id,
+                            size_t &selected_index, std::string &error);
+
 class RegProxy {
 public:
   RegProxy() = default;
@@ -26,10 +45,15 @@ public:
   RegProxy &operator=(const RegProxy &) = delete;
 
   /* Opens a card bound to driver/regproxy. When expect_vendor/expect_device are
-   * non-zero, only a matching PCI device is opened. */
-  bool open(std::string &error, uint16_t expect_vendor = 0, uint16_t expect_device = 0);
+   * non-zero, only a matching PCI device is considered; when expect_instance_id is
+   * non-empty, only that exact PnP device instance is opened (fail-closed if absent).
+   * Fails closed on ambiguity if multiple matching interfaces exist without an instance ID. */
+  bool open(std::string &error, uint16_t expect_vendor = 0, uint16_t expect_device = 0,
+            const std::string &expect_instance_id = {});
   void close();
   bool is_open() const { return _handle != nullptr; }
+
+  const std::string &instance_id() const { return _instance_id; }
 
   uint16_t vendor() const { return _vendor; }
   uint16_t device() const { return _device; }
@@ -76,6 +100,7 @@ private:
   bool one(uint32_t off, uint32_t value, uint8_t width, uint8_t kind, uint32_t *read_value);
 
   void *_handle = nullptr;
+  std::string _instance_id;
   uint16_t _vendor = 0, _device = 0, _subsystem = 0, _subsystem_vendor = 0;
   uint32_t _bar_len = 0;
   bool _failed = false;

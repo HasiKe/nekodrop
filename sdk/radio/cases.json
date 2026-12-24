@@ -37,6 +37,14 @@
     "WCN7850 (FastConnect 7800)"
   ],
   [
+    "PCI\\VEN_17CB&DEV_1107",
+    "need-board"
+  ],
+  [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01",
+    "unsupported-board"
+  ],
+  [
     "USB\\VID_A69C&PID_8D81&REV_0100&MI_02",
     "L5"
   ],

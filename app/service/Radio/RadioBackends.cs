@@ -71,6 +71,8 @@ public sealed record RadioStart(AdapterProfile Profile, int Channel, string Coun
     public int Width { get; init; } = Channel <= 14 ? 20 : 80;
     /// <summary>Set by a chip module that narrowed the start: awdld must not advertise HE80.</summary>
     public bool AwdlHe80Off { get; init; }
+    /// <summary>Specific PnP device instance ID to bind end-to-end when launching the radio daemon.</summary>
+    public string? InstanceId { get; init; }
 
     /// <summary>A country the firmware can use: two letters, not "ZZ" (unknown) or "00" (world).</summary>
     public string? FirmwareCountry => Country is { Length: 2 } c && c != "ZZ" && c != "00" ? c : null;

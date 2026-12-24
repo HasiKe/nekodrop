@@ -52,6 +52,14 @@ pub fn assess(id: &str, plan: bool) -> Result<Value, &'static str> {
     let routes = &db["routes"];
     let mut result = if let Some(mi) = row["mi"].as_str().filter(|mi| *mi != board) {
         json!({"level":"interface-mismatch","next":format!("Select Wi-Fi MI_{mi} only. Do not bind this interface.")})
+    } else if let Some(verified) = row["verifiedBoards"].as_object() {
+        if board.is_empty() {
+            json!({"level":"need-board","next":"Provide the full PCI SUBSYS. Automatic takeover is restricted to verified board(s)."})
+        } else if let Some(family) = verified.get(board) {
+            json!({"level":"listed","backend":row["backend"],"family":family,"next":"Verify service profile and firmware. A listed ID is not a hardware test."})
+        } else {
+            json!({"level":"unsupported-board","next":format!("Unverified OEM board ({board}). Keep the native driver in place; automatic takeover is restricted to verified board(s).")})
+        }
     } else if row["boards"].is_object() && board.is_empty() {
         json!({"level":"need-board","next":"Provide the full PCI SUBSYS for this shared device ID."})
     } else if row.is_object() {

@@ -1089,7 +1089,13 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
     return res;
   }
   if (!select_bdf(fw.board2, cfg.subven, cfg.subdev, res.chip_id, res.board_id, bdf)) {
-    res.error = "matching BDF not found in board-2.bin";
+    char berr[224];
+    std::snprintf(berr, sizeof(berr),
+                  "unsupported board subsys=%04X:%04X (chip_id=%u board_id=%u): "
+                  "no exact BDF in board-2.bin (refusing generic fallback)",
+                  static_cast<unsigned>(cfg.subven), static_cast<unsigned>(cfg.subdev),
+                  res.chip_id, res.board_id);
+    res.error = berr;
     return res;
   }
   res.regdb_name = regdb.matched_name;

@@ -70,7 +70,7 @@ void read_service_stdin() {
     }
   }
   if (!pending.empty() && pending.back() == '\r') pending.pop_back();
-  if (pending == "quit") g_stop_serve.store(true);
+  g_stop_serve.store(true);
 }
 
 int decimal_arg(const char *text) {
@@ -266,15 +266,24 @@ int run_probe_dma() {
   return 0;
 }
 
-int run_hw_probe(bool full_bringup, const std::string &fw_dir, bool stop_after_fw_ready,
-                 qca::AlignPolicy mem_align, bool skip_caldb, bool keep_bhie, bool skip_regdb,
-                 bool send_phy_cap, uint32_t bdf_chunk, bool run_wmi_init, bool run_rx_probe_flag,
-                 const qca::RxProbeConfig &rx_cfg, bool run_serve_flag,
-                 const qca::PipeDaemonConfig &serve_cfg) {
+int run_hw_probe(bool full_bringup, const std::string &fw_dir, const std::string &instance_id,
+                 bool stop_after_fw_ready, qca::AlignPolicy mem_align, bool skip_caldb,
+                 bool keep_bhie, bool skip_regdb, bool send_phy_cap, uint32_t bdf_chunk,
+                 bool run_wmi_init, bool run_rx_probe_flag, const qca::RxProbeConfig &rx_cfg,
+                 bool run_serve_flag, const qca::PipeDaemonConfig &serve_cfg) {
   RegProxy proxy;
   std::string err;
-  if (!proxy.open(err, qca::kVendorQualcomm, qca::kDeviceWcn7850)) {
+  if (!proxy.open(err, qca::kVendorQualcomm, qca::kDeviceWcn7850, instance_id)) {
     std::fprintf(stderr, "radio: bring-up failed: open regproxy for 17CB:1107: %s\n", err.c_str());
+    return 1;
+  }
+  if (!qca::is_verified_board(proxy.subsystem_vendor(), proxy.subsystem())) {
+    std::fprintf(stderr,
+                 "radio: bring-up refused: unsupported WCN7850 board subsys=%04X:%04X "
+                 "(instance=%s); automatic takeover is restricted to verified SUBSYS_E0F7105B "
+                 "(exact BDF: %s)\n",
+                 proxy.subsystem_vendor(), proxy.subsystem(), proxy.instance_id().c_str(),
+                 qca::kVerifiedBdfName);
     return 1;
   }
   qca::RegProxyBus bus(proxy);
@@ -283,10 +292,10 @@ int run_hw_probe(bool full_bringup, const std::string &fw_dir, bool stop_after_f
     std::fprintf(stderr, "radio: bring-up failed: probe_identity: %s\n", err.c_str());
     return 2;
   }
-  std::printf("radio: checkpoint 1 (bus): bar_len=0x%X subsys=%04X:%04X bhi_off=0x%X "
+  std::printf("radio: checkpoint 1 (bus): instance=%s bar_len=0x%X subsys=%04X:%04X bhi_off=0x%X "
               "soc_hw_version=0x%08X (major=%u minor=%u)\n",
-              proxy.bar_len(), proxy.subsystem_vendor(), proxy.subsystem(), bhi_off, hw_ver,
-              (hw_ver >> 8) & 0xFu, (hw_ver >> 4) & 0xFu);
+              proxy.instance_id().c_str(), proxy.bar_len(), proxy.subsystem_vendor(),
+              proxy.subsystem(), bhi_off, hw_ver, (hw_ver >> 8) & 0xFu, (hw_ver >> 4) & 0xFu);
   if (!bus.arm_close_ops()) {
     std::fprintf(stderr, "radio: bring-up failed: arm_close_ops\n");
     return 3;
@@ -396,6 +405,7 @@ int main(int argc, char **argv) {
   uint32_t bdf_chunk = 0;
   qca::AlignPolicy mem_align = qca::AlignPolicy::Align64K;
   std::string fw_dir;
+  std::string instance_id;
   int start_idx = 1;
   bool service_daemon_mode = false;
   int width_arg = 80;
@@ -552,14 +562,20 @@ int main(int argc, char **argv) {
       else if (std::strcmp(m, "64k") == 0) mem_align = qca::AlignPolicy::Align64K;
       else if (std::strcmp(m, "pow2") == 0) mem_align = qca::AlignPolicy::AlignPow2;
       else { std::fprintf(stderr, "invalid --mem-align: %s\n", m); return 2; }
+    } else if (std::strcmp(argv[i], "--instance") == 0 && i + 1 < argc) {
+      instance_id = argv[++i];
+      if (instance_id.empty()) {
+        std::fprintf(stderr, "nekodrop-radio-qca: invalid empty --instance\n");
+        return 2;
+      }
     } else if (std::strcmp(argv[i], "--fw-dir") == 0 && i + 1 < argc) {
       fw_dir = argv[++i];
     } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
       std::printf("Usage: nekodrop-radio-qca <channel> [--width 20|40|80] [--country XX] "
-                  "[--fw-dir <dir>]\n"
+                  "[--instance <pnp_instance_id>] [--fw-dir <dir>]\n"
                   "       nekodrop-radio-qca [--status] [--probe-dma] [--probe-hw|--bringup "
-                  "--allow-hw-probe [--fw-dir <dir>] [--stop-after-fw-ready] "
-                  "[--mem-align 4k|64k|pow2] [--skip-caldb]]\n");
+                  "--allow-hw-probe [--instance <pnp_instance_id>] [--fw-dir <dir>] "
+                  "[--stop-after-fw-ready] [--mem-align 4k|64k|pow2] [--skip-caldb]]\n");
       return 0;
     } else {
       std::fprintf(stderr, "unknown option: %s\n", argv[i]);
@@ -582,8 +598,8 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "refusing hardware access without explicit --allow-hw-probe\n");
       return 2;
     }
-    return run_hw_probe(want_bringup, resolved_fw_dir, stop_fw_ready, mem_align, skip_caldb,
-                        keep_bhie, skip_regdb, send_phy_cap, bdf_chunk, run_wmi_init,
+    return run_hw_probe(want_bringup, resolved_fw_dir, instance_id, stop_fw_ready, mem_align,
+                        skip_caldb, keep_bhie, skip_regdb, send_phy_cap, bdf_chunk, run_wmi_init,
                         run_rx_probe_flag, rx_cfg, run_serve_flag, serve_cfg);
   }
 

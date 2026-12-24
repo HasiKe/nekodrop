@@ -117,12 +117,24 @@ impl WindowsHardwareBackend {
         })
         .map_err(|e| format!("{}: {e}", exe.display()))
     }
+    fn bind_key(c: &CardInfo) -> &str {
+        if c.profile.chip == crate::card_catalog::ChipKind::QcaWcn7850 {
+            &c.instance_id
+        } else {
+            &c.hardware_id
+        }
+    }
     fn bind(&self, c: &CardInfo, inf: &Path, proxy: bool) -> Result<()> {
-        if card::pending_bind(&c.hardware_id).is_some() {
+        let key = Self::bind_key(c);
+        if card::pending_bind(key).is_some() {
             return Err("driver bind pending".into());
         }
         let path = inf.to_str().ok_or("invalid INF")?;
-        card::bind(&c.hardware_id, path, None).map_err(|e| e.to_string())?;
+        if c.profile.chip == crate::card_catalog::ChipKind::QcaWcn7850 {
+            card::bind_instance(&c.instance_id, path, None).map_err(|e| e.to_string())?;
+        } else {
+            card::bind(&c.hardware_id, path, None).map_err(|e| e.to_string())?;
+        }
         for _ in 0..if proxy { 300 } else { 50 } {
             let observed = self.find(Some(&c.instance_id));
             if if proxy {
@@ -145,7 +157,7 @@ impl WindowsHardwareBackend {
 }
 impl HardwareBackend for WindowsHardwareBackend {
     fn bind_pending(&self, c: &CardInfo) -> bool {
-        card::pending_bind(&c.hardware_id).is_some()
+        card::pending_bind(Self::bind_key(c)).is_some()
     }
     fn background(&self, job: Box<dyn FnOnce() + Send>) -> Option<std::thread::JoinHandle<()>> {
         Some(std::thread::spawn(job))
@@ -297,7 +309,7 @@ impl HardwareBackend for WindowsHardwareBackend {
         false
     }
     fn restart(&self, c: &CardInfo) -> bool {
-        card::pending_bind(&c.hardware_id).is_none()
+        card::pending_bind(Self::bind_key(c)).is_none()
             && card::restart(&c.instance_id).unwrap_or(false)
     }
     fn restore(

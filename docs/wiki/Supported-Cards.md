@@ -57,8 +57,8 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | 按需 · USB | Silver | 仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
 | Realtek RTL8811CU · USB | 0BDA:C811 | 按需 · USB | Silver | 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
 | Intel AC 9560 · Jefferson Peak | 8086:A370 | 按需 | Silver | 实验性按需，社区有双向记录，仅 A370。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
-| Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | 按需 | Silver | 仅 E0F7105B 单机按需双向实测（收 20.1 / 发 13.9 MiB/s）及 qcwlan 归还；其他子系统待测。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
-| Qualcomm WCN7850 · other boards | 17CB:1107 | 按需 | Bronze | 已内置按需后端（不含 E0F7105B），其他 OEM 子系统 BDF 与归还待实机验证。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
+| Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | 按需 | Silver | 仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
+| Qualcomm WCN7850 · other boards | 17CB:1107 | 按需 | 适配中 | 未验证的 OEM 子系统不会自动接管（保持原厂 qcwlan，拒绝通用 BDF 回退）；需补充精确 BDF 与归还实测。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
 | Intel BE213 | 8086:E340 · 03148086 | 同时 / 按需 🧪 | 适配中 | 仅 03148086 社区分支验证；尚未合入。 [#654](https://github.com/zheznanohana/nekodrop/issues/654) |
 | Realtek ASUS USB-AC58 / RTL8812BU | 0B05:19AA | 按需 · USB | 适配中 | 草稿，待编译及实机验证。 [#574](https://github.com/zheznanohana/nekodrop/issues/574) |
 | AIC AIC8800D80 · USB | A69C:8D81 · MI_02 | 按需 · USB | 适配中 | 已观测收帧，待对端确认空口发送。 [#630](https://github.com/zheznanohana/nekodrop/issues/630) |

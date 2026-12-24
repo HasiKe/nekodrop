@@ -9,6 +9,7 @@
 #include "qca_mon.h"
 #include "qca_dptx.h"
 #include "qca_regs.h"
+#include "proxy.h"
 
 extern "C" {
 #include "bhie.h"
@@ -855,6 +856,71 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
   assert(res.chip_id == 2u && res.board_id == 255u && res.cmem_base == 0x100000u);
   assert(res.htt_ep == 1u && res.wmi_ep == 2u && res.htc_credits == 4u);
   pass("end-to-end Stage 3 bring-up simulation (checkpoints 1..9 + delayed 0x36 retry)");
+
+  /* Verified-board guard, strict BDF (no silent generic fallback), and failed bring-up
+   * on an unknown OEM board (e.g. 1028:1234) even when generic 17cb:1107/255 exists. */
+  assert(qca::is_verified_board(0x105Bu, 0xE0F7u));
+  assert(!qca::is_verified_board(0x1028u, 0x1234u));
+  assert(!qca::is_verified_board(0x17CBu, 0x1107u));
+  assert(!qca::is_verified_board(0x0000u, 0x0000u));
+  assert(qca::format_board_name(0x105Bu, 0xE0F7u, 2u, 255u) == qca::kVerifiedBdfName);
+
+  qca::FirmwareBundle fw_with_generic = fw;
+  {
+    auto append_u32 = [](std::vector<uint8_t> &v, uint32_t x) {
+      v.push_back(static_cast<uint8_t>(x & 0xFFu));
+      v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+      v.push_back(static_cast<uint8_t>((x >> 16) & 0xFFu));
+      v.push_back(static_cast<uint8_t>((x >> 24) & 0xFFu));
+    };
+    const std::string ref_name = qca::format_board_name(0x17CBu, 0x1107u, 2u, 255u);
+    std::vector<uint8_t> blob(64u, 0u);
+    blob[0] = 0x7Fu; blob[1] = 'E'; blob[2] = 'L'; blob[3] = 'F';
+    std::vector<uint8_t> sub;
+    append_u32(sub, 0u);
+    append_u32(sub, static_cast<uint32_t>(ref_name.size()));
+    sub.insert(sub.end(), ref_name.begin(), ref_name.end());
+    while ((sub.size() & 3u) != 0u) sub.push_back(0u);
+    append_u32(sub, 1u);
+    append_u32(sub, static_cast<uint32_t>(blob.size()));
+    sub.insert(sub.end(), blob.begin(), blob.end());
+    while ((sub.size() & 3u) != 0u) sub.push_back(0u);
+    append_u32(fw_with_generic.board2, 0u);
+    append_u32(fw_with_generic.board2, static_cast<uint32_t>(sub.size()));
+    fw_with_generic.board2.insert(fw_with_generic.board2.end(), sub.begin(), sub.end());
+  }
+  qca::BoardEntry bdf_unknown{};
+  assert(!qca::select_bdf(fw_with_generic.board2, 0x1028u, 0x1234u, 2u, 255u, bdf_unknown));
+  assert(!qca::select_bdf(fw_with_generic.board2, 0x0000u, 0x0000u, 2u, 255u, bdf_unknown));
+
+  SimMappedHost dma_unk;
+  SimWcn7850 sim_unk(dma_unk);
+  FakeContigAlloc alloc_unk;
+  alloc_unk.max_chunk = qca::kDelayedMemChunkLimit;
+  qca::BringupConfig cfg_unk;
+  cfg_unk.subven = 0x1028u;
+  cfg_unk.subdev = 0x1234u;
+  cfg_unk.timeout_ms = 2000u;
+  const auto res_unk = qca::run_stage3_bringup(sim_unk, dma_unk, alloc_unk, fw_with_generic, cfg_unk);
+  assert(!res_unk.ok && res_unk.error.find("unsupported board") != std::string::npos);
+
+  /* Two identical WCN7850 cards: reversed enumeration, ambiguity fail-closed, missing target. */
+  const std::string inst_a = R"(PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1111&0&00E0)";
+  const std::string inst_b = R"(PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&2222&0&00E1)";
+  const ProxyCandidate cands_rev[] = {
+      {inst_b, R"(\\?\pci#b)", qca::kVendorQualcomm, qca::kDeviceWcn7850, 0xE0F7105Bu},
+      {inst_a, R"(\\?\pci#a)", qca::kVendorQualcomm, qca::kDeviceWcn7850, 0xE0F7105Bu},
+  };
+  size_t sel = 999u;
+  std::string sel_err;
+  assert(select_proxy_candidate(cands_rev, qca::kVendorQualcomm, qca::kDeviceWcn7850, inst_a, sel, sel_err));
+  assert(sel == 1u && cands_rev[sel].instance_id == inst_a);
+  assert(!select_proxy_candidate(cands_rev, qca::kVendorQualcomm, qca::kDeviceWcn7850, "", sel, sel_err));
+  assert(sel_err.find("multiple") != std::string::npos);
+  const ProxyCandidate only_a[] = {cands_rev[1]};
+  assert(!select_proxy_candidate(only_a, qca::kVendorQualcomm, qca::kDeviceWcn7850, inst_b, sel, sel_err));
+  assert(sel_err.find("not found") != std::string::npos);
+  pass("WCN7850 verified-board guard, strict BDF (no generic fallback), and multi-adapter instance binding");
 }
 
 void test_mon_protocol_helpers() {
@@ -1184,6 +1250,233 @@ void test_dptx_wire_helpers() {
   pass("Stage 4 DP TX wire helpers (PEER_MAP2, PEER_ASSOC HT20/11A/VHT80, ADDBA, REO, TCL/WBM)");
 }
 
+void test_dptx_multipeer_session() {
+  auto p32 = [](uint8_t *dst, uint32_t v) { std::memcpy(dst, &v, 4u); };
+  auto g32 = [](const uint8_t *src) -> uint32_t {
+    uint32_t v = 0;
+    std::memcpy(&v, src, 4u);
+    return v;
+  };
+  MockQcaBus bus;
+  SimMappedHost dma;
+  qca::DpRuntime dp{};
+  assert(dma.alloc(1024u, 4096u, 1ULL << 32, dp.rdp_buf));
+  std::memset(dp.rdp_buf.cpu, 0, 1024u);
+  auto add_ring = [&](const char *name, uint32_t id, uint32_t dw, uint32_t nent, uint32_t shadow,
+                      bool is_dst) {
+    qca::DpRing &r = dp.rings[dp.ring_count++];
+    r.name = name;
+    r.ring_id = id;
+    r.entry_dw = dw;
+    r.nent = nent;
+    r.shadow = shadow;
+    r.is_dst = is_dst;
+    assert(dma.alloc(static_cast<size_t>(dw) * nent * 4u, 4096u, 1ULL << 32, r.buf));
+    std::memset(r.buf.cpu, 0, r.buf.bytes);
+  };
+  add_ring("TCL_DATA", qca::QcaDpTxSession::kTclRingId, 8u, 64u, 12u, false);
+  add_ring("WBM2SW_TXCOMP", qca::QcaDpTxSession::kTxCompRingId, 8u, 64u, 21u, true);
+  add_ring("REO_CMD", qca::QcaDpTxSession::kReoCmdRingId, 12u, 32u, 8u, false);
+
+  WcnWmi wmi{};
+  struct SentWmi {
+    uint32_t id = 0;
+    std::vector<uint8_t> body;
+  };
+  std::vector<SentWmi> wmi_cmds;
+  uint32_t credits = 32u;
+  qca::PostReadyContext ctx{bus, dma, dp, wmi};
+  ctx.wmi_credits = [&]() -> uint32_t { return credits; };
+  ctx.is_fw_crashed = []() { return false; };
+  ctx.poll_ce = [](const std::function<void(uint32_t, std::span<const uint8_t>)> &) {};
+  ctx.send_wmi = [&](uint32_t id, const void *body, size_t len, const char *) -> bool {
+    if (credits == 0u) return false;
+    --credits;
+    SentWmi s{};
+    s.id = id;
+    const auto *b = static_cast<const uint8_t *>(body);
+    s.body.assign(b, b + len);
+    wmi_cmds.push_back(std::move(s));
+    return true;
+  };
+
+  qca::QcaDpTxSession dptx;
+  qca::DpTxConfig dcfg{};
+  dcfg.encrypt_open = true;
+  dcfg.use_vht80 = true;
+  dcfg.peer_type = 2u; /* TDLS */
+  std::string err;
+  assert(dptx.init(ctx, 0u, 0u, dcfg, err));
+
+  auto send_peer_map = [&](const std::array<uint8_t, 6> &mac, uint16_t pid, uint16_t hash) {
+    uint8_t pmap[16] = {};
+    p32(pmap + 0u, 0x1Eu | (0u << 8) | (static_cast<uint32_t>(pid) << 16));
+    uint32_t ml = static_cast<uint32_t>(mac[0]) | (static_cast<uint32_t>(mac[1]) << 8) |
+                  (static_cast<uint32_t>(mac[2]) << 16) | (static_cast<uint32_t>(mac[3]) << 24);
+    uint32_t mh = static_cast<uint32_t>(mac[4]) | (static_cast<uint32_t>(mac[5]) << 8) |
+                  (static_cast<uint32_t>(pid + 10u) << 16);
+    p32(pmap + 4u, ml);
+    p32(pmap + 8u, mh);
+    p32(pmap + 12u, hash);
+    dptx.on_htt_event(pmap);
+  };
+  auto send_peer_unmap = [&](uint16_t pid) {
+    uint8_t pum[4] = {};
+    p32(pum, 0x1Fu | (static_cast<uint32_t>(pid) << 16));
+    dptx.on_htt_event(pum);
+  };
+  auto send_assoc_conf = [&](const std::array<uint8_t, 6> &mac) {
+    uint8_t ac[16] = {};
+    p32(ac + 0u, (0x1B2u << 16) | 12u);
+    p32(ac + 4u, 0u);
+    std::memcpy(ac + 8u, mac.data(), 6u);
+    dptx.on_wmi_event(0x6006u, ac);
+  };
+
+  const std::array<uint8_t, 6> macA = {0x4A, 0xC8, 0xEA, 0x3B, 0xDA, 0x2C};
+  const std::array<uint8_t, 6> macB = {0xBA, 0xD4, 0xB7, 0x5D, 0xE2, 0x34};
+  const std::array<uint8_t, 6> macC = {0x42, 0x35, 0x8E, 0xEE, 0xD2, 0xD4};
+  const std::array<uint8_t, 6> macD = {0xDE, 0x5B, 0xCE, 0x86, 0x4D, 0x94};
+  const std::array<uint8_t, 6> macE = {0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33};
+
+  /* Bring up 2 peers concurrently and verify fast batched setup + distinct AIDs. */
+  bus.clock_ms = 100u;
+  assert(!dptx.ensure_peer(macA, bus.clock_ms));
+  assert(!dptx.ensure_peer(macB, bus.clock_ms));
+  dptx.tick(ctx, bus.clock_ms, true);
+  assert(wmi_cmds.size() == 2u && wmi_cmds[0].id == 0x6001u && wmi_cmds[1].id == 0x6001u);
+
+  send_peer_map(macA, 11u, 0x15u);
+  send_peer_map(macB, 12u, 0x16u);
+  wmi_cmds.clear();
+  credits = 32u;
+  dptx.tick(ctx, bus.clock_ms, true);
+  /* Fast setup batches 16 WMI cmds in a single tick instead of 1 per tick. */
+  assert(wmi_cmds.size() == 16u);
+  for (int t = 0; t < 3; ++t) {
+    credits = 32u;
+    dptx.tick(ctx, bus.clock_ms, true);
+  }
+  uint32_t aidA = 0u, aidB = 0u;
+  for (const auto &c : wmi_cmds) {
+    if (c.id == 0x6005u && c.body.size() >= 24u) {
+      if (std::memcmp(c.body.data() + 4u, macA.data(), 6u) == 0) aidA = g32(c.body.data() + 20u);
+      if (std::memcmp(c.body.data() + 4u, macB.data(), 6u) == 0) aidB = g32(c.body.data() + 20u);
+    }
+  }
+  assert(aidA == 2u && aidB == 3u);
+
+  send_assoc_conf(macA);
+  send_assoc_conf(macB);
+  wmi_cmds.clear();
+  credits = 32u;
+  /* Single tick chains WaitAssocConf -> WaitAuthorize -> Ready -> TDLS_CONNECTED for both peers. */
+  dptx.tick(ctx, bus.clock_ms, true);
+  assert(dptx.ready_for(macA) && dptx.ready_for(macB) && dptx.ready_peer_count() == 2u);
+  assert(wmi_cmds.size() == 4u);
+
+  /* Distinct REO queue descriptor addresses per peer in setup_rx_ba_tid. */
+  wmi_cmds.clear();
+  credits = 32u;
+  assert(dptx.setup_rx_ba_tid(ctx, macA, 0u, 64u, 100u));
+  assert(dptx.setup_rx_ba_tid(ctx, macB, 0u, 64u, 200u));
+  assert(wmi_cmds.size() == 2u && wmi_cmds[0].id == 0x6013u && wmi_cmds[1].id == 0x6013u);
+  const uint64_t qpaA = static_cast<uint64_t>(g32(wmi_cmds[0].body.data() + 20u)) |
+                        (static_cast<uint64_t>(g32(wmi_cmds[0].body.data() + 24u)) << 32);
+  const uint64_t qpaB = static_cast<uint64_t>(g32(wmi_cmds[1].body.data() + 20u)) |
+                        (static_cast<uint64_t>(g32(wmi_cmds[1].body.data() + 24u)) << 32);
+  assert(qpaB > qpaA && (qpaB - qpaA) == 8320u);
+
+  /* Multi-peer zero-alloc submit + WBM completion callback via std::span. */
+  std::vector<uint8_t> frA(48u, 0x5Au), frB(52u, 0xA5u);
+  frA[0] = 0x08u; frA[1] = 0x00u; std::memcpy(frA.data() + 4u, macA.data(), 6u);
+  frB[0] = 0x08u; frB[1] = 0x00u; std::memcpy(frB.data() + 4u, macB.data(), 6u);
+  assert(dptx.submit(ctx, frA, 0u, 100u, 100u, err));
+  assert(dptx.submit(ctx, frB, 1u, 100u, 100u, err));
+  dptx.flush_doorbell(ctx);
+  assert(dptx.stats().inflight == 2u);
+
+  qca::DpRing *comp = dp.find_ring(qca::QcaDpTxSession::kTxCompRingId);
+  assert(comp != nullptr);
+  auto push_comp = [&](uint32_t msdu_id, uint32_t tqm_reason) {
+    uint8_t *ent = comp->buf.cpu + static_cast<size_t>(comp->hp) * 4u;
+    std::memset(ent, 0, 32u);
+    p32(ent + 4u, (5u << 8) | ((msdu_id << 2) << 12));
+    p32(ent + 8u, (tqm_reason << 13));
+    p32(ent + 20u, 0x9435u);
+    comp->hp = (comp->hp + comp->entry_dw) % (comp->entry_dw * comp->nent);
+    *dp.rdp_slot(comp->ring_id) = comp->hp;
+  };
+  push_comp(0u, 0u); /* ACKed */
+  push_comp(1u, 2u); /* NOACK */
+  uint32_t cb_ack = 0u, cb_noack = 0u;
+  std::vector<uint8_t> got_noack;
+  const uint32_t ncomp = dptx.poll_completions(
+      ctx, [&](bool acked, uint32_t, uint8_t, uint32_t, uint8_t, uint64_t,
+               std::span<const uint8_t> orig) {
+        if (acked) {
+          ++cb_ack;
+          assert(orig.size() == frA.size() && std::memcmp(orig.data(), frA.data(), frA.size()) == 0);
+        } else {
+          ++cb_noack;
+          got_noack.assign(orig.begin(), orig.end());
+        }
+      });
+  assert(ncomp == 2u && cb_ack == 1u && cb_noack == 1u && got_noack == frB);
+  assert(dptx.stats().inflight == 0u && dptx.stats().acked == 1u && dptx.stats().noack == 1u);
+
+  /* Fill slots 2 and 3, then verify 5th peer evicts only LRU idle peer (macA). */
+  auto bring_up = [&](const std::array<uint8_t, 6> &mac, uint16_t pid) {
+    assert(!dptx.ensure_peer(mac, bus.clock_ms));
+    credits = 32u;
+    dptx.tick(ctx, bus.clock_ms, true);
+    send_peer_map(mac, pid, static_cast<uint16_t>(pid));
+    for (int t = 0; t < 3; ++t) {
+      credits = 32u;
+      dptx.tick(ctx, bus.clock_ms, true);
+    }
+    send_assoc_conf(mac);
+    credits = 32u;
+    dptx.tick(ctx, bus.clock_ms, true);
+    assert(dptx.ready_for(mac));
+  };
+  bus.clock_ms = 200u;
+  bring_up(macC, 13u);
+  bring_up(macD, 14u);
+  assert(dptx.ready_peer_count() == 4u);
+
+  /* Refresh macB/macC/macD at t=5000 so macA (last_tx=100) is LRU idle > 2s. */
+  bus.clock_ms = 5000u;
+  assert(dptx.ensure_peer(macB, bus.clock_ms));
+  assert(dptx.ensure_peer(macC, bus.clock_ms));
+  assert(dptx.ensure_peer(macD, bus.clock_ms));
+  assert(!dptx.ensure_peer(macE, bus.clock_ms));
+  credits = 32u;
+  dptx.tick(ctx, bus.clock_ms, true);
+  assert(!dptx.ready_for(macA) && dptx.ready_for(macB) && dptx.ready_for(macC) &&
+         dptx.ready_for(macD) && dptx.ready_peer_count() == 3u);
+  send_peer_unmap(11u);
+  bring_up(macE, 15u);
+  assert(dptx.ready_for(macE) && dptx.ready_peer_count() == 4u);
+
+  /* WMI_PEER_STA_KICKOUT (0x6001) carries peer_macaddr at offset +4 (no vdev_id). */
+  uint8_t kick[20] = {};
+  p32(kick + 0u, (0x1B3u << 16) | 16u);
+  std::memcpy(kick + 4u, macC.data(), 6u);
+  p32(kick + 12u, 4u); /* reason */
+  p32(kick + 16u, static_cast<uint32_t>(-128)); /* rssi */
+  dptx.on_wmi_event(0x6001u, kick);
+  credits = 32u;
+  dptx.tick(ctx, bus.clock_ms, true);
+  assert(!dptx.ready_for(macC) && dptx.ready_for(macB) && dptx.ready_for(macD) &&
+         dptx.ready_for(macE) && dptx.ready_peer_count() == 3u);
+  send_peer_unmap(13u);
+
+  dptx.teardown(ctx);
+  assert(dptx.ready_peer_count() == 0u);
+  pass("Stage 4 DP TX multi-peer session (4 TDLS peers, fast setup, per-peer RX BA, LRU eviction, kickout)");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1198,6 +1491,7 @@ int main(int argc, char **argv) {
   test_awdl_classifier_and_radio_link();
   test_mon_protocol_helpers();
   test_dptx_wire_helpers();
+  test_dptx_multipeer_session();
   test_stage3_e2e_simulation(fw_dir);
   std::printf("qcaradio_selftest: %d suites passed\n", g_passed);
   return 0;

@@ -362,6 +362,22 @@ pub fn bind(hardware_id: &str, inf: &str, timeout: Option<Duration>) -> Result<(
     })
 }
 
+/// Binds `inf` to a single PnP device instance (`DiInstallDevice` on `SetupDiOpenDeviceInfoW`),
+/// leaving any other adapter sharing the same PCI hardware ID untouched and failing closed if
+/// the target instance is missing or unplugged.
+pub fn bind_instance(
+    instance_id: &str,
+    inf: &str,
+    timeout: Option<Duration>,
+) -> Result<(), CardError> {
+    let inst = instance_id.to_string();
+    let inf_owned = inf.to_string();
+    let wait = timeout.unwrap_or_else(|| Duration::from_secs(45));
+    global_bindings().run(instance_id, inf, wait, move || {
+        bind_driver_instance_platform(&inst, &inf_owned)
+    })
+}
+
 /// Restarts the card through `pnputil.exe /restart-device <instance_id>`.
 pub fn restart(instance_id: &str) -> Result<bool, CardError> {
     restart_platform(instance_id)
@@ -502,10 +518,14 @@ mod platform {
     use std::process::{Command, Stdio};
     use windows_sys::core::GUID;
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
-        SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
-        DIGCF_ALLCLASSES, DIGCF_PRESENT, DN_STARTED, HDEVINFO, SPDRP_CLASS, SPDRP_DEVICEDESC,
-        SPDRP_FRIENDLYNAME, SPDRP_SERVICE, SP_DEVINFO_DATA,
+        CM_Get_DevNode_Status, SetupDiBuildDriverInfoList, SetupDiCreateDeviceInfoList,
+        SetupDiDestroyDeviceInfoList, SetupDiDestroyDriverInfoList, SetupDiEnumDeviceInfo,
+        SetupDiEnumDriverInfoW, SetupDiGetClassDevsW, SetupDiGetDeviceInstallParamsW,
+        SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDeviceInfoW,
+        SetupDiSetDeviceInstallParamsW, DIGCF_ALLCLASSES, DIGCF_PRESENT, DI_ENUMSINGLEINF,
+        DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_QUIETINSTALL, DN_STARTED, HDEVINFO,
+        SPDIT_COMPATDRIVER, SPDRP_CLASS, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SPDRP_SERVICE,
+        SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
     };
     use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Registry::{
@@ -514,6 +534,7 @@ mod platform {
     };
 
     const INSTALLFLAG_FORCE: u32 = 0x1;
+    const DIIDFLAG_NOFINISHINSTALLUI: u32 = 0x2;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     /// `{4d36e972-e325-11ce-bfc1-08002be10318}` — Windows Net device setup class GUID.
@@ -539,6 +560,14 @@ mod platform {
             fullinfpath: *const u16,
             installflags: u32,
             brebootrequired: *mut i32,
+        ) -> i32;
+        fn DiInstallDevice(
+            hwndparent: isize,
+            deviceinfoset: HDEVINFO,
+            deviceinfodata: *mut SP_DEVINFO_DATA,
+            driverinfodata: *mut SP_DRVINFO_DATA_V2_W,
+            flags: u32,
+            needreboot: *mut i32,
         ) -> i32;
     }
 
@@ -827,12 +856,16 @@ mod platform {
     }
 
     /// The hardware ID a driver binds to: a USB interface function's own ID
-    /// (USB\\VID_0BDA&PID_C820&MI_02), otherwise the profile's ID.
+    /// (USB\\VID_0BDA&PID_C820&MI_02), the verified subsystem ID for WCN7850,
+    /// otherwise the profile's ID.
     fn binding_hardware_id(instance_id: &str, profile: &AdapterProfile) -> String {
         if instance_id.len() > 4 && instance_id[..4].eq_ignore_ascii_case("USB\\") {
             if let Some(pos) = instance_id[4..].find('\\') {
                 return instance_id[..4 + pos].to_ascii_uppercase();
             }
+        }
+        if profile.chip == card_catalog::ChipKind::QcaWcn7850 {
+            return card_catalog::WCN7850_VERIFIED_SUBSYS_ID.to_string();
         }
         profile.hardware_id()
     }
@@ -1142,6 +1175,138 @@ mod platform {
         Ok(())
     }
 
+    /// Binds `inf` to a single device instance (`instance_id`) via `DiInstallDevice`,
+    /// never touching any sibling adapter sharing the same hardware ID.
+    pub fn bind_driver_instance(instance_id: &str, inf: &str) -> Result<(), CardError> {
+        struct DevSetGuard(HDEVINFO);
+        impl Drop for DevSetGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    SetupDiDestroyDeviceInfoList(self.0);
+                }
+            }
+        }
+
+        let set = unsafe { SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()) };
+        if set == 0 || set == INVALID_HANDLE_VALUE as isize {
+            let err = unsafe { GetLastError() };
+            return Err(CardError::Bind {
+                message: format!("SetupDiCreateDeviceInfoList failed: 0x{err:08x}"),
+                code: Some(err),
+            });
+        }
+        let _set_guard = DevSetGuard(set);
+
+        let inst_w = to_wide(instance_id);
+        let mut devinfo = SP_DEVINFO_DATA {
+            cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+            ClassGuid: ZERO_GUID,
+            DevInst: 0,
+            Reserved: 0,
+        };
+        if unsafe {
+            SetupDiOpenDeviceInfoW(set, inst_w.as_ptr(), std::ptr::null_mut(), 0, &mut devinfo)
+        } == 0
+        {
+            let err = unsafe { GetLastError() };
+            let io_err = std::io::Error::from_raw_os_error(err as i32);
+            return Err(CardError::Bind {
+                message: format!(
+                    "device instance {instance_id} not found for {}: 0x{err:08x} {io_err}",
+                    file_name_str(inf)
+                ),
+                code: Some(err),
+            });
+        }
+
+        let mut params: SP_DEVINSTALL_PARAMS_W = unsafe { std::mem::zeroed() };
+        params.cbSize = std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32;
+        if unsafe { SetupDiGetDeviceInstallParamsW(set, &devinfo, &mut params) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(CardError::Bind {
+                message: format!("SetupDiGetDeviceInstallParamsW failed: 0x{err:08x}"),
+                code: Some(err),
+            });
+        }
+
+        let inf_w = to_wide(inf);
+        if inf_w.len() > params.DriverPath.len() {
+            return Err(CardError::Bind {
+                message: format!("INF path too long for SetupAPI: {}", file_name_str(inf)),
+                code: None,
+            });
+        }
+        params.DriverPath.fill(0);
+        params.DriverPath[..inf_w.len()].copy_from_slice(&inf_w);
+        params.Flags |= DI_ENUMSINGLEINF | DI_QUIETINSTALL;
+        params.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
+        if unsafe { SetupDiSetDeviceInstallParamsW(set, &devinfo, &params) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(CardError::Bind {
+                message: format!("SetupDiSetDeviceInstallParamsW failed: 0x{err:08x}"),
+                code: Some(err),
+            });
+        }
+
+        if unsafe { SetupDiBuildDriverInfoList(set, &mut devinfo, SPDIT_COMPATDRIVER) } == 0 {
+            let err = unsafe { GetLastError() };
+            let io_err = std::io::Error::from_raw_os_error(err as i32);
+            return Err(CardError::Bind {
+                message: format!(
+                    "no matching driver in {} for {instance_id}: 0x{err:08x} {io_err}",
+                    file_name_str(inf)
+                ),
+                code: Some(err),
+            });
+        }
+
+        let mut drvinfo: SP_DRVINFO_DATA_V2_W = unsafe { std::mem::zeroed() };
+        drvinfo.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
+        let has_drv =
+            unsafe { SetupDiEnumDriverInfoW(set, &devinfo, SPDIT_COMPATDRIVER, 0, &mut drvinfo) }
+                != 0;
+        let result = if !has_drv {
+            let err = unsafe { GetLastError() };
+            let io_err = std::io::Error::from_raw_os_error(err as i32);
+            Err(CardError::Bind {
+                message: format!(
+                    "INF {} has no compatible entry for {instance_id}: 0x{err:08x} {io_err}",
+                    file_name_str(inf)
+                ),
+                code: Some(err),
+            })
+        } else {
+            let mut reboot = 0i32;
+            let ok = unsafe {
+                DiInstallDevice(
+                    0,
+                    set,
+                    &mut devinfo,
+                    &mut drvinfo,
+                    DIIDFLAG_NOFINISHINSTALLUI,
+                    &mut reboot,
+                )
+            };
+            if ok == 0 {
+                let err = unsafe { GetLastError() };
+                let io_err = std::io::Error::from_raw_os_error(err as i32);
+                Err(CardError::Bind {
+                    message: format!(
+                        "binding {} to {instance_id} failed: 0x{err:08x} {io_err}",
+                        file_name_str(inf)
+                    ),
+                    code: Some(err),
+                })
+            } else {
+                Ok(())
+            }
+        };
+        unsafe {
+            SetupDiDestroyDriverInfoList(set, &devinfo, SPDIT_COMPATDRIVER);
+        }
+        result
+    }
+
     fn run_pnputil(args: &[&str], timeout: Duration) -> Result<std::process::Output, CardError> {
         let pnputil = Path::new(&windows_dir())
             .join("System32")
@@ -1234,6 +1399,11 @@ fn bind_driver_platform(hardware_id: &str, inf: &str) -> Result<(), CardError> {
 }
 
 #[cfg(windows)]
+fn bind_driver_instance_platform(instance_id: &str, inf: &str) -> Result<(), CardError> {
+    platform::bind_driver_instance(instance_id, inf)
+}
+
+#[cfg(windows)]
 fn restart_platform(instance_id: &str) -> Result<bool, CardError> {
     platform::restart(instance_id)
 }
@@ -1260,6 +1430,14 @@ fn candidates_platform() -> Vec<CardCandidate> {
 
 #[cfg(not(windows))]
 fn bind_driver_platform(_hardware_id: &str, _inf: &str) -> Result<(), CardError> {
+    Err(CardError::Bind {
+        message: "driver binding is only supported on Windows".to_string(),
+        code: None,
+    })
+}
+
+#[cfg(not(windows))]
+fn bind_driver_instance_platform(_instance_id: &str, _inf: &str) -> Result<(), CardError> {
     Err(CardError::Bind {
         message: "driver binding is only supported on Windows".to_string(),
         code: None,

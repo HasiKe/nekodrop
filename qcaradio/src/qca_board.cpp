@@ -146,21 +146,16 @@ bool select_regdb(std::span<const uint8_t> board2, uint16_t subven, uint16_t sub
 
 bool select_bdf(std::span<const uint8_t> board2, uint16_t subven, uint16_t subdev,
                 uint32_t chip_id, uint32_t board_id, BoardEntry &out) {
+  if (subven == 0u || subdev == 0u) return false;
   const std::string exact = format_board_name(subven, subdev, chip_id, board_id);
   const std::string exact_v = exact + ",variant=";
   std::span<const uint8_t> data;
-  if (find_board_entry(board2, 0u, exact, data)) {
-    if (data.size() > kMaxBdfBytes) return false;
-    out = {exact, data, is_elf(data), false};
-    return true;
-  }
-  /* linux-firmware WCN7850/hw2.0 often tags subsystem entries with empty ",variant=". */
-  const std::string ref_bid = format_board_name(kVendorQualcomm, kDeviceWcn7850, chip_id, board_id);
-  const std::string ref_255 = format_board_name(kVendorQualcomm, kDeviceWcn7850, chip_id, 255u);
-  for (const auto &cand : {exact_v, ref_bid, ref_255}) {
+  /* linux-firmware WCN7850/hw2.0 matches either exact name or exact name with empty ",variant=".
+   * Never silently fall back to generic reference boards or mismatched board IDs. */
+  for (const auto &cand : {exact, exact_v}) {
     if (find_board_entry(board2, 0u, cand, data)) {
       if (data.size() > kMaxBdfBytes) return false;
-      out = {cand, data, is_elf(data), cand != exact};
+      out = {cand, data, is_elf(data), false};
       return true;
     }
   }

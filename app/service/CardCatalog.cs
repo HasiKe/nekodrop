@@ -316,6 +316,10 @@ public static class CardCatalog
 
     const string Ax201SofHrId = @"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
     const string Ax201SofHr7A70Id = @"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
+    internal const string Wcn7850VerifiedSubsysId = @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B";
+    internal static readonly AdapterProfile Wcn7850Unverified = new("17CB", "1107", "Qualcomm",
+        "WCN7850 (unsupported OEM board; keep qcwlan)", ChipKind.QcaWcn7850, QcaWcn7850Caps,
+        ProxyInf, ProxyService, ProxyProvider, ["Qualcomm"], Active: false);
     internal static readonly AdapterProfile Ax201SofHr = Intel("7AF0", "AX201 (SoF/HR2)");
     internal static readonly AdapterProfile Ax201SofHr7A70 = Intel("7A70", "AX201 (SoF/HR2)");
 
@@ -380,6 +384,12 @@ public static class CardCatalog
              * GF radio (AX211) on subsystem 0094. Both are taken now: the WH radio's Sc
              * port is in this build, so the card no longer has to be refused here. */
             if (MatchesPrefixId(instanceId, @"PCI\VEN_8086&DEV_E440&SUBSYS_00948086")) return Ax211Sc;
+            if (bus == PciBus && vendor == "17CB" && device == "1107")
+            {
+                return MatchesPrefixId(instanceId, Wcn7850VerifiedSubsysId)
+                    ? AllProfiles.First(profile => profile.Chip == ChipKind.QcaWcn7850)
+                    : Wcn7850Unverified;
+            }
             if (AllProfiles.FirstOrDefault(profile => profile.Bus == bus && profile.VendorId == vendor && profile.DeviceId == device) is { } builtin)
                 return builtin;
         }
@@ -405,11 +415,15 @@ public static class CardCatalog
     public static RadioLaunch BuildRadioLaunch(
         AdapterProfile profile, int channel,
         string country, string? staConf, bool aggregate, bool fastUnlock, bool coexPlan = false,
-        bool btCoexBalanced = false, bool highThroughput = false, bool ax201SofChannel149Test20MHz = false)
+        bool btCoexBalanced = false, bool highThroughput = false, bool ax201SofChannel149Test20MHz = false,
+        string? instanceId = null)
     {
         var chip = profile.Module();
         var start = chip.Adapt(new RadioStart(profile, channel, country, staConf, aggregate, fastUnlock, coexPlan,
-                                              btCoexBalanced, highThroughput, ax201SofChannel149Test20MHz));
+                                              btCoexBalanced, highThroughput, ax201SofChannel149Test20MHz)
+        {
+            InstanceId = instanceId,
+        });
         IReadOnlyList<string> args;
         string? exePath = null;
         if (profile.PluginModule is { } plugin)
@@ -484,7 +498,7 @@ public static class CardCatalog
         if (m is null || m.Bus != bus || m.VendorId != v || (m.Key == "mt7925" && d is not ("7925" or "0717"))) return null;
         if (m.Key == "mt7927" && d is not ("7927" or "6639" or "0738")) return null;
         if (m.Chip == ChipKind.Rtw89 && d is not ("8922" or "892B")) return null;
-        if (m.Chip == ChipKind.QcaWcn7850 && d != "1107") return null;
+        if (m.Chip == ChipKind.QcaWcn7850 && (d != "1107" || !MatchesPrefixId(instanceOrHardwareId, Wcn7850VerifiedSubsysId))) return null;
         // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (same daemon, --mt7925 / --mt7927).
         var chip = m.Chip == ChipKind.Mt7902 && d is "7925" or "0717" ? ChipKind.Mt7925
                  : m.Chip == ChipKind.Mt7902 && d is "7927" or "6639" or "0738" ? ChipKind.Mt7927 : m.Chip;
@@ -872,13 +886,26 @@ public static class CardCatalog
             Check(SameLaunch(BuildRadioLaunch(qca, 44, "ZZ", null, false, false),
                              "nekodrop-radio-qca.exe", "44", "--width", "80"),
                   "QcaWcn7850 ch 44 ZZ omits country");
+            Check(SameLaunch(BuildRadioLaunch(qca, 44, "US", null, false, false, instanceId: qcaId),
+                             "nekodrop-radio-qca.exe", "44", "--width", "80", "--country", "US", "--instance", qcaId),
+                  "QcaWcn7850 forwards explicit --instance ID");
             Check(BuildRadioLaunch(qca, 44, "US", null, true, false, highThroughput: true).AwdlHe80Override is false,
                   "QcaWcn7850 must not advertise HE80");
         }
-        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107", "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
-              "manual wcn7850 profile");
-        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1103", "wcn7850") is null,
+        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B", "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
+              "manual wcn7850 verified board profile");
+        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107", "wcn7850") is null,
+              "manual wcn7850 rejects bare 17CB:1107 without verified subsystem");
+        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028", "wcn7850") is null,
+              "manual wcn7850 rejects unknown OEM subsystem");
+        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1103&SUBSYS_E0F7105B", "wcn7850") is null,
               "manual wcn7850 rejects other Qualcomm device IDs");
+        foreach (var unknownQca in new[] { @"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&1", @"PCI\VEN_17CB&DEV_1107" })
+        {
+            var diag = Classify(unknownQca);
+            Check(diag is { Active: false, Chip: ChipKind.QcaWcn7850 }, $"unknown WCN7850 {unknownQca} must classify inactive");
+            Check(MatchActive(unknownQca) is null, $"unknown WCN7850 {unknownQca} must not be taken automatically");
+        }
 
         // Built-in TP-Link RTL8832CU (USB 2357:0150): active, the devourer radio over WinUSB,
         // on demand only, no register BAR, and --usb vid:pid on every launch.

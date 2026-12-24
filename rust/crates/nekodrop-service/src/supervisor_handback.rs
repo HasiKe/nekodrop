@@ -18,7 +18,7 @@ impl Supervisor {
     }
     pub(super) fn hand_back(&self, epoch: u64, now: Instant) -> Result<()> {
         self.wait_restore();
-        let (card, traits, cfg, before, preferred, reconnect, taken) = {
+        let (card, traits, cfg, before, preferred, reconnect, claimed) = {
             let mut s = self.lock();
             s.rt.generation += 1;
             s.rt.station = false;
@@ -44,7 +44,7 @@ impl Supervisor {
                 s.rt.radio_before,
                 preferred,
                 !s.rt.user_off,
-                s.rt.card.is_some(),
+                s.rt.bind_attempted || s.rt.proxy_ready,
             )
         };
         let stopped = self.hw.stop(traits, false);
@@ -66,11 +66,15 @@ impl Supervisor {
                 Err(e) => self.log(&e),
             }
         }
+        let selected_card = card.is_some();
         if let Some(c) = card.or_else(|| self.hw.find(None)) {
             let current = self.hw.find(Some(&c.instance_id));
             let ours = card::bound_to_proxy(&c)
                 || current.as_ref().is_some_and(card::bound_to_proxy)
-                || taken;
+                || claimed;
+            if selected_card && current.is_none() && !cfg.card_off_bus {
+                self.log("claimed Wi-Fi adapter is no longer present; skipping hand-back without touching other adapters");
+            } else {
             if ours && !c.profile.proxy_inf_name.is_empty() {
                 if cfg.card_off_bus {
                     if self.hw.still_off_bus(&c) {
@@ -146,9 +150,11 @@ impl Supervisor {
                 }
             }));
             *self.reconnect.lock().unwrap_or_else(|e| e.into_inner()) = task;
+            }
         }
         let mut s = self.lock();
         s.rt.proxy_ready = false;
+        s.rt.bind_attempted = false;
         s.rt.card = None;
         s.rt.radio_before = None;
         s.rt.vendor_returned = true;

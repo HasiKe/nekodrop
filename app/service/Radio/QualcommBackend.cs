@@ -37,5 +37,17 @@ public sealed class QcaWcn7850Chip : IChipModule
     public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
     public int ChannelFor(int channel, string? country) => Mt7925Chip.SocialChannelFor(channel, country);
     public RadioStart Adapt(RadioStart s) => s with { Channel = ChannelFor(s.Channel, s.Country), Width = 80 };
-    public IEnumerable<string> ChipArgs(RadioStart s) => s.FirmwareCountry is { } c ? ["--country", c] : [];
+    public IEnumerable<string> ChipArgs(RadioStart s)
+    {
+        if (s.FirmwareCountry is { } c)
+        {
+            yield return "--country";
+            yield return c;
+        }
+        if (!string.IsNullOrEmpty(s.InstanceId))
+        {
+            yield return "--instance";
+            yield return s.InstanceId;
+        }
+    }
 }

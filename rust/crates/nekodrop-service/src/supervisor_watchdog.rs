@@ -228,6 +228,12 @@ impl SupervisorInner {
         let startup_timed_out = self.state == RadioState::Starting
             && age(now, self.started_at) > if slow_start { seconds(180) } else { seconds(60) };
         if !radio || self.state == RadioState::On && !awdl || startup_timed_out {
+            if self.state == RadioState::Starting
+                && (!radio || startup_timed_out)
+                && self.traits().restore_driver_on_failed_start
+            {
+                self.rt.hold = true;
+            }
             self.fault(
                 if !radio {
                     "radio exited"

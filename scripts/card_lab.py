@@ -53,17 +53,29 @@ def table():
     for directory in BUILDS:
         if directory == "devourer":
             continue
-        for item in json.loads(read(directory+"/radio.json"))["adapters"]:
+        adapters = json.loads(read(directory+"/radio.json"))["adapters"]
+        for item in adapters:
             key = "PCI:"+item["vendorId"]+":"+item["deviceId"]
             if "subsystemPattern" not in item:
                 rows[key] = {"backend":directory, "family":item["familyName"]}
+        for item in adapters:
+            key = "PCI:"+item["vendorId"]+":"+item["deviceId"]
+            if "subsystemPattern" in item and key not in rows:
+                match = re.search(r"SUBSYS_([0-9A-F]{8})", item["subsystemPattern"], re.IGNORECASE)
+                if not match:
+                    raise ValueError("Missing SUBSYS_XXXXXXXX in subsystemPattern for "+key)
+                row = rows.setdefault(key, {"backend":directory, "family":item["familyName"], "verifiedBoards":{}})
+                row["verifiedBoards"][match[1].upper()] = item["familyName"]
     install = read("installer/install.ps1")
     pci_ids = set()
+    pci_boards = {}
     for source in [PCI, USB]:
         for hw in re.findall(r"(?im)^[^;\r\n]+=\s*(?:RegProxy|WinUSB_Install),\s*((?:PCI|USB)\\[^\s;]+)",read(source)):
             key, suffix, _ = parse_id(hw)
             if source == PCI:
                 pci_ids.add(key)
+                if suffix:
+                    pci_boards.setdefault(key, set()).add(suffix)
             if key in rows:
                 continue
             match = re.search(r"'"+key[4:]+r"' = @\('supported-rtl(?:-usb)?', '([^']+)'",install)
@@ -74,6 +86,10 @@ def table():
                 rows[key]["mi"] = suffix
     if {k for k in rows if k.startswith("PCI:")} != pci_ids:
         raise ValueError("PCI manifest and regproxy INF disagree")
+    for key, row in rows.items():
+        if key.startswith("PCI:") and row.get("verifiedBoards"):
+            if pci_boards.get(key, set()) != set(row["verifiedBoards"]):
+                raise ValueError("PCI manifest verifiedBoards and regproxy INF SUBSYS disagree for "+key)
     # The service owns Intel board-level exceptions. Do not infer RF from DEV alone.
     service = read(SVC+"card_catalog.rs")
     families = {"A840":"AX211 (Bz/GF)", "7740":"BE201 (FM)", "E440":"AX211 (Sc/GF)",
@@ -94,11 +110,16 @@ def assess(raw, data):
     if row:
         if row.get("mi") and suffix != row["mi"]:
             result.update(level="interface-mismatch",next="Select Wi-Fi MI_"+row["mi"]+" only. Do not bind this interface.")
+        elif row.get("verifiedBoards") and not suffix:
+            result.update(level="need-board",next="Provide the full PCI SUBSYS. Automatic takeover is restricted to verified board(s): "+", ".join(sorted(row["verifiedBoards"]))+".")
+        elif row.get("verifiedBoards") and suffix not in row["verifiedBoards"]:
+            result.update(level="unsupported-board",next="Unverified OEM board ("+suffix+"). Keep the native driver in place; only verified board(s) "+", ".join(sorted(row["verifiedBoards"]))+" are enabled.")
         elif row.get("boards") and not suffix:
             result.update(level="need-board",next="Provide the full PCI SUBSYS for this shared device ID.")
         else:
+            family = row.get("verifiedBoards", row.get("boards", {})).get(suffix, row["family"])
             result.update(level="listed",backend=row["backend"],
-                          family=row.get("boards",{}).get(suffix,row["family"]),
+                          family=family,
                           next="Check actual service profile and firmware. A listed ID is not a hardware test.")
     else:
         result.update(route or {"level":"research","next":"Collect upstream chip, bus, RF and firmware evidence. No confirmed backend."})

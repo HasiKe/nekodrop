@@ -226,6 +226,8 @@ pub struct RadioStart {
     pub width: i32,
     /// Set by chip adaptation when the start was narrowed so `awdld` must not advertise HE80.
     pub awdl_he80_off: bool,
+    /// Specific PnP device instance ID to bind end-to-end when launching the radio daemon.
+    pub instance_id: Option<String>,
 }
 
 impl RadioStart {
@@ -244,6 +246,7 @@ impl RadioStart {
             ax201_sof_narrow_149: false,
             width: if channel <= 14 { 20 } else { 80 },
             awdl_he80_off: false,
+            instance_id: None,
         }
     }
 
@@ -644,10 +647,20 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
                 );
             }
         }
-        ChipKind::Rtw89 | ChipKind::QcaWcn7850 => {
+        ChipKind::Rtw89 => {
             if let Some(c) = adapted.firmware_country() {
                 args.push("--country".to_string());
                 args.push(c.to_string());
+            }
+        }
+        ChipKind::QcaWcn7850 => {
+            if let Some(c) = adapted.firmware_country() {
+                args.push("--country".to_string());
+                args.push(c.to_string());
+            }
+            if let Some(inst) = adapted.instance_id.as_deref().filter(|s| !s.is_empty()) {
+                args.push("--instance".to_string());
+                args.push(inst.to_string());
             }
         }
         ChipKind::Plugin => {
