@@ -6,6 +6,24 @@
 
 ---
 
+## v3.6.8 (Preview / 预览版)
+
+### 中文
+
+- **互传联盟 v1**（#735、#739）：在「按需」模式下，电脑向手机发送文件时会创建带密码的 Wi-Fi Direct 组，通过蓝牙下发真实的热点名、密码和组接口地址，不再发送空凭据或临时预热请求。改进魅族等设备的蓝牙识别，补齐逐文件清单、任务标识和收齐检查。感谢 [@TongWei-TV](https://github.com/TongWei-TV) 提供 [MTA-rs](https://github.com/TongWei-TV/MTA-rs) 的协议资料与真机经验。欢迎荣耀、iQOO、魅族和红米用户反馈双向收发结果。
+- **小米互传和 Lyra**（#733、#734）：电脑同时接入有线和无线网络时，可在设置文件中用 `XiaomiInterface` 指定接口名。地址变化后跟随该网卡，断开时等待它恢复。留空仍为自动选择。[配置方法](https://github.com/zheznanohana/nekodrop/blob/v3.6.8/docs/XIAOMI-NETWORK-INTERFACE.md)
+- **仅 AirDrop 模式**（#738）：有线联网或有第二张无线网卡时，可以将一张网卡专门留给 AirDrop，免去每次投送前的驱动切换。该网卡不再连接普通 Wi-Fi。使用互传联盟 v1 时请切回「按需」。
+- **高通 WCN7850**（#737）：在已验证的 `17CB:1107 / E0F7105B` 板卡上，持续投送期间保持蓝牙信标开启，避免暂停信标引发的传输停顿。其他板卡沿用原策略。
+
+### English
+
+- **MTA v1** (#735, #739): In On-Demand mode, PC-to-phone transfers now advertise real Wi-Fi Direct group credentials and the active group address over Bluetooth. This replaces empty credentials and dummy warm-up requests. Updated BLE identity matching, file manifests, task IDs and batch checks. Thanks to [@TongWei-TV](https://github.com/TongWei-TV) for the [MTA-rs](https://github.com/TongWei-TV/MTA-rs) protocol notes and device observations. Feedback on both transfer directions with Honor, iQOO, Meizu and Redmi is welcome.
+- **Xiaomi Share and Lyra** (#733, #734): Pin both workers to the desired adapter with `XiaomiInterface`. They follow address changes and wait if the adapter goes offline. Leave it empty for automatic selection. [Configuration](https://github.com/zheznanohana/nekodrop/blob/v3.6.8/docs/XIAOMI-NETWORK-INTERFACE.md)
+- **Dedicated AirDrop mode** (#738): Keep one Wi-Fi card ready for AirDrop without driver switches. Use Ethernet or a second adapter for internet access. Switch back to On-Demand for MTA v1.
+- **Qualcomm WCN7850** (#737): Keep the BLE beacon active during sustained transfers on the verified `17CB:1107 / E0F7105B` board to avoid coexistence stalls. Other boards retain their existing policy.
+
+---
+
 ## v3.6.7 (Preview / 预览版)
 
 ### 中文
