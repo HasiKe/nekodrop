@@ -9,7 +9,7 @@ use crate::mdns::{Browser, QUERY_PERIOD};
 use crate::netif;
 use crate::receiver::SERVICE_TYPE;
 use crate::sender::{self, DeliverError, Outcome, OutgoingFile, ProbeError, SendWatch};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,7 @@ pub const BEACON_REPULSE_COOLDOWN: Duration = Duration::from_secs(15);
 pub const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(8);
 pub const WAKE_RETRIES: u8 = 2;
 const PEER_CHANGE_COOLDOWN: Duration = Duration::from_secs(60);
+const MAX_LOST_CERTS: usize = 32;
 pub const POST_SEND_HOLD: Duration = Duration::from_secs(8);
 pub const BEACON_YIELD_AFTER: Duration = Duration::from_secs(3);
 pub const BEACON_RESUME_AFTER: Duration = Duration::from_secs(5);
@@ -94,17 +95,23 @@ impl Peer {
         visible
     }
 
-    fn refresh(&mut self, address: Ipv6Addr, port: u16, heard: Instant) -> bool {
+    fn refresh(
+        &mut self,
+        address: Ipv6Addr,
+        port: u16,
+        heard: Instant,
+    ) -> (bool, Option<CertificateDer<'static>>) {
         let changed = (self.address, self.port) != (address, port);
         let returned = self.superseded && heard > self.heard;
         self.heard = heard;
         if !changed && !returned {
-            return false;
+            return (false, None);
         }
         // Invalidate the old handle before probing, even if the old probe is in flight.
         self.address = address;
         self.port = port;
-        self.invalidate(heard)
+        let cert = self.certificate.take();
+        (self.invalidate(heard), cert)
     }
 }
 
@@ -134,7 +141,7 @@ struct Inner {
     wake_answered: bool,
     wake_after_loss: bool,
     wake_retries: u8,
-    post_send_repulse_at: Option<Instant>,
+    lost_certs: HashSet<Vec<u8>>,
     /// This computer's address on the link, and a count of its rotations.
     own: Option<Ipv6Addr>,
     addr_gen: u64,
@@ -159,11 +166,22 @@ impl Inner {
             wake_answered: false,
             wake_after_loss: false,
             wake_retries: 0,
-            post_send_repulse_at: None,
+            lost_certs: HashSet::new(),
             own: None,
             addr_gen: 0,
             transfers: HashMap::new(),
             pulse_gen: 0,
+        }
+    }
+
+    fn want_beacon_held(&mut self, now: Instant, receiving_for: Option<Duration>) -> bool {
+        if receiving_for.is_some() {
+            self.last_receiving = now;
+        }
+        if self.beacon_held {
+            receiving_for.is_some() || now.duration_since(self.last_receiving) < BEACON_RESUME_AFTER
+        } else {
+            receiving_for.is_some_and(|d| d >= BEACON_YIELD_AFTER)
         }
     }
 
@@ -208,6 +226,12 @@ impl Inner {
             p.certificate = None;
             events.say("peer_gone", serde_json::json!({"id": old, "superseded": true}));
         }
+        let cleared_loss = !self.lost_certs.is_empty()
+            && self.lost_certs.remove(identity.certificate.as_ref())
+            && self.lost_certs.is_empty();
+        if cleared_loss {
+            self.wake_after_loss = false;
+        }
         let p = self.peers.get_mut(key).unwrap();
         p.certificate = Some(identity.certificate);
         p.name = Some(identity.name);
@@ -222,6 +246,72 @@ impl Inner {
             "id": key, "targetId": p.target_id, "name": p.name,
             "model": p.model, "address": p.address.to_string(),
         }));
+    }
+
+    fn has_pending_peer(&self) -> bool {
+        self.peers.values().any(|p| !p.superseded && p.name.is_none())
+    }
+
+    fn record_lost_cert(&mut self, cert: Option<CertificateDer<'static>>) {
+        if self.beacon.as_ref().is_some_and(|b| !b.on) || self.lost_certs.len() >= MAX_LOST_CERTS {
+            return;
+        }
+        if let Some(cert) = cert {
+            self.lost_certs.insert(cert.as_ref().to_vec());
+        }
+    }
+
+    fn remove_peer(&mut self, key: &str) -> bool {
+        let Some(p) = self.peers.remove(key).filter(|p| p.name.is_some()) else {
+            return false;
+        };
+        self.record_lost_cert(p.certificate);
+        true
+    }
+
+    fn probe_is_current(
+        &self,
+        addr_gen: u64,
+        key: &str,
+        target_id: &str,
+        address: Ipv6Addr,
+        port: u16,
+    ) -> bool {
+        self.addr_gen == addr_gen
+            && self.peers.get(key).is_some_and(|p| {
+                p.target_id == target_id && p.address == address && p.port == port && !p.superseded
+            })
+    }
+
+    fn observe_epoch(&mut self, seen: &mut Option<u64>, epoch: u64, now: Instant) -> bool {
+        if seen.replace(epoch).is_some_and(|old| old != epoch) {
+            self.note_external_repulse(now);
+            return true;
+        }
+        false
+    }
+
+    fn note_external_repulse(&mut self, now: Instant) {
+        self.last_repulse = Some(now);
+        self.lost_certs.clear();
+        if self.wake_after_loss
+            || (self.wake_retries == 1
+                && self.peers.values().any(|p| p.name.is_some())
+                && !self.has_pending_peer())
+        {
+            self.wake_after_loss = false;
+            self.wake_retries = 0;
+            self.wake_check_at = None;
+        }
+    }
+
+    fn take_external_repulse(&mut self, now: Instant) -> Option<Arc<Beacon>> {
+        if self.beacon_held || self.last_repulse.is_some_and(|t| now.duration_since(t) < BEACON_REPULSE_COOLDOWN) {
+            return None;
+        }
+        let b = self.beacon.clone().filter(|b| b.on)?;
+        self.note_external_repulse(now);
+        Some(b)
     }
 
     // Existing clients pass a peer id (usually an AWDL address). Callers
@@ -250,28 +340,44 @@ impl Inner {
             && self.began.is_some_and(|t| now.duration_since(t) >= BEACON_REPULSE_COOLDOWN)
     }
 
+    fn set_beacon(&mut self, beacon: Arc<Beacon>) -> Option<u64> {
+        let epoch = beacon.on.then(|| beacon.epoch());
+        if epoch.is_some() {
+            self.expect_answer(Instant::now());
+        } else {
+            self.lost_certs.clear();
+        }
+        self.beacon = Some(beacon);
+        epoch
+    }
+
     /// The user opened a window, or came back to one, and a wake signal went out.
     fn expect_answer(&mut self, now: Instant) {
         self.wake_check_at = Some(now + WAKE_ANSWER_WAIT);
         self.wake_answered = false;
         self.wake_retries = WAKE_RETRIES;
         self.wake_after_loss = false;
+        self.lost_certs.clear();
     }
 
     // An expired phone or a newly seen address can need a fresh edge long
     // after the window opened. Coalesce address churn and never poll forever.
-    fn peer_change(&mut self, now: Instant, lost: bool) {
-        if !self.peers.values().any(|p| p.name.is_some()) {
+    fn peer_change(&mut self, now: Instant, lost_named: bool) {
+        let has_named = self.peers.values().any(|p| p.name.is_some());
+        if !has_named && !lost_named {
             return;
         }
-        if self.wake_retries != 0 {
-            self.wake_after_loss |= lost;
+        if has_named && self.wake_retries != 0 {
+            self.wake_after_loss |= lost_named;
             return;
         }
         let due = now + BEACON_REPULSE_COOLDOWN;
-        self.wake_check_at = Some(self.last_repulse.map_or(due, |t| due.max(t + PEER_CHANGE_COOLDOWN)));
+        self.wake_check_at = Some(
+            self.last_repulse
+                .map_or(due, |t| due.max(t + PEER_CHANGE_COOLDOWN)),
+        );
         self.wake_retries = 1;
-        self.wake_after_loss = lost;
+        self.wake_after_loss = lost_named;
     }
 
     /// One named receiver can be an always-on Mac. Allow one extra edge
@@ -282,10 +388,16 @@ impl Inner {
             return false;
         }
         let busy = self.beacon_held || self.hold_until.values().any(|&t| now < t);
+        if busy {
+            if !self.wake_after_loss {
+                self.wake_retries = 0;
+            }
+            return false;
+        }
         let answered = self.peers.values().any(|p| p.name.is_some());
-        let pending = self.peers.values().any(|p| !p.superseded && p.name.is_none());
+        let pending = self.has_pending_peer();
         let resolved = self.wake_answered || self.wake_retries < WAKE_RETRIES;
-        if busy || (answered && !pending && !self.wake_after_loss && resolved) {
+        if answered && !pending && !self.wake_after_loss && resolved {
             self.wake_retries = 0;
             return false;
         }
@@ -299,6 +411,7 @@ impl Inner {
         }
         self.wake_retries -= 1;
         self.wake_after_loss = false;
+        self.lost_certs.clear();
         // Keep the proven first wake delay. Give a silent room longer on
         // the second attempt; a receiver already seen keeps the short delay.
         let multiplier = if self.peers.is_empty() { 2 } else { 1 };
@@ -410,43 +523,21 @@ impl Looking {
         gone
     }
 
-    pub fn repulse_beacon(&self, reason: Option<&str>) -> bool {
+    pub fn repulse_beacon(&self, reason: &str) -> bool {
         if self.incoming.busy() { return false; }
-        let now = Instant::now();
-        let (beacon, label) = {
+        let beacon = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(b) = g.beacon.clone().filter(|b| b.on) else {
-                return false;
-            };
-            if reason == Some("post_send") {
-                g.post_send_repulse_at = Some(now + POST_SEND_HOLD);
+            if g.transfer_since().is_some() {
                 return false;
             }
-            let lbl = match reason {
-                Some(r) => r,
-                None => {
-                    let Some(at) = g.post_send_repulse_at else {
-                        return false;
-                    };
-                    if now < at {
-                        return false;
-                    }
-                    g.post_send_repulse_at = None;
-                    "post_send"
-                }
-            };
-            if g.beacon_held || g.transfer_since().is_some()
-                || g.last_repulse
-                    .is_some_and(|t| now.duration_since(t) < BEACON_REPULSE_COOLDOWN)
-            {
+            let Some(b) = g.take_external_repulse(Instant::now()) else {
                 return false;
-            }
-            g.last_repulse = Some(now);
-            (b, lbl.to_string())
+            };
+            b
         };
         if beacon.repulse() {
             forget_failures(&self.inner);
-            log::info!("Bluetooth beacon re-pulsed ({label})");
+            log::info!("Bluetooth beacon re-pulsed ({reason})");
             true
         } else {
             false
@@ -465,10 +556,9 @@ impl Looking {
         if on == self.wanted.load(Ordering::Acquire) {
             if on
                 && self.inner.lock().unwrap_or_else(|e| e.into_inner()).may_wake_again(Instant::now())
+                && self.repulse_beacon("look_again")
             {
-                if self.repulse_beacon(Some("look_again")) {
-                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).expect_answer(Instant::now());
-                }
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).expect_answer(Instant::now());
             }
             return;
         }
@@ -550,25 +640,9 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
     let since = incoming.receiving_for();
     let (beacon, want) = {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
-        let outbound = g.transfer_since();
-        let sending = g.hold_until.values().any(|&t| now < t);
-        if since.is_some() || outbound.is_some() {
-            g.last_receiving = now;
-        }
-        let held = g.beacon_held;
-        // Suppress advertising only in the sustained data phase. A stalled
-        // write is not completion, and a queued offer is not a bulk transfer.
-        let want = if let Some(start) = outbound {
-            held || now.saturating_duration_since(start) >= BEACON_YIELD_AFTER
-        } else if sending {
-            false
-        } else if held {
-            now.duration_since(g.last_receiving) < BEACON_RESUME_AFTER
-        } else {
-            since.is_some_and(|d| d >= BEACON_YIELD_AFTER)
-        };
+        let want = g.want_beacon_held(now, since);
         let Some(b) = g.beacon.clone() else { return };
-        if want == held {
+        if want == g.beacon_held {
             return;
         }
         (b, want)
@@ -579,29 +653,6 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
             "Bluetooth beacon {}",
             if want { "paused while receiving" } else { "resumed" }
         );
-    }
-}
-
-fn repulse_pending(inner: &Arc<Mutex<Inner>>) {
-    let now = Instant::now();
-    let beacon = {
-        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(b) = g.beacon.clone().filter(|b| b.on) else { return };
-        let Some(at) = g.post_send_repulse_at else { return };
-        if now < at
-            || g.beacon_held
-            || g.last_repulse
-                .is_some_and(|t| now.duration_since(t) < BEACON_REPULSE_COOLDOWN)
-        {
-            return;
-        }
-        g.post_send_repulse_at = None;
-        g.last_repulse = Some(now);
-        b
-    };
-    if beacon.repulse() {
-        forget_failures(inner);
-        log::info!("Bluetooth beacon re-pulsed (post_send)");
     }
 }
 
@@ -659,6 +710,7 @@ async fn run_looking(
     }).await else { return };
 
     let mut awaiting_beacon = true;
+    let mut seen_beacon_epoch: Option<u64> = None;
     let mut retry_beacon = None::<Instant>;
     let mut beacon_failures = 0u32;
     let mut seen_pulse = 0;
@@ -690,8 +742,7 @@ async fn run_looking(
                     Ok(beacon) => {
                         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
                         let status = (beacon.on, beacon.said.clone());
-                        if beacon.on { g.expect_answer(Instant::now()); }
-                        g.beacon = Some(beacon);
+                        seen_beacon_epoch = g.set_beacon(beacon);
                         status
                     }
                     Err(_) => (false, "beacon unavailable".to_string()),
@@ -710,6 +761,15 @@ async fn run_looking(
         }
         if *stop_rx.borrow() {
             break;
+        }
+        let restarted = {
+            let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+            let epoch = g.beacon.as_ref().filter(|b| b.on).map(|b| b.epoch());
+            epoch.is_some_and(|e| g.observe_epoch(&mut seen_beacon_epoch, e, Instant::now()))
+        };
+        if restarted {
+            seen_pulse = forget_failures(&inner);
+            browser.reset_pacing();
         }
         // #431: an interface that stopped working lists nobody; its old peers
         // go away instead of being probed over a dead link.
@@ -738,7 +798,6 @@ async fn run_looking(
         reconcile(&located, &incoming, scope, &stop_rx, &events, &tls, &inner);
         yield_beacon(&inner, &incoming);
         if !uploading && !incoming.busy() {
-            repulse_pending(&inner);
             wake_again_unanswered(&inner);
         }
     }
@@ -750,7 +809,7 @@ async fn release_search_beacon(inner: &Arc<Mutex<Inner>>) {
     let (held, beacon) = {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let held = std::mem::take(&mut g.beacon_held);
-        g.post_send_repulse_at = None;
+        g.lost_certs.clear();
         g.wake_retries = 0;
         g.wake_after_loss = false;
         g.wake_answered = false;
@@ -797,7 +856,7 @@ fn reconcile(
             .collect();
         let mut gone = Vec::new();
         for k in gone_keys {
-            if g.peers.remove(&k).is_some_and(|p| p.name.is_some()) {
+            if g.remove_peer(&k) {
                 gone.push(k);
             }
         }
@@ -823,11 +882,13 @@ fn reconcile(
                     fail_count: 0,
                 }
             });
-            if p.refresh(address, port, heard) {
-                gone.push(key.clone());
-            }
+            let (lost_named, cert) = p.refresh(address, port, heard);
             if budget > 0 && !p.superseded && p.name.is_none() && !p.probing && now >= p.next_probe {
                 probes.push((key.clone(), p.target_id.clone(), address, port));
+            }
+            if lost_named {
+                g.record_lost_cert(cert);
+                gone.push(key.clone());
             }
         }
         // Oldest due first within each class. Do not mark an unscheduled
@@ -891,7 +952,7 @@ fn probe_pause(p: &mut Peer, found: bool, shy: bool, pulsed: bool) -> Duration {
 }
 
 /// A fresh Bluetooth pulse wakes every receiver: probe unnamed peers soon again.
-fn forget_failures(inner: &Arc<Mutex<Inner>>) {
+fn forget_failures(inner: &Arc<Mutex<Inner>>) -> u64 {
     let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
     g.pulse_gen = g.pulse_gen.wrapping_add(1);
     let due = Instant::now() + REPULSE_PROBE_WAIT;
@@ -901,6 +962,7 @@ fn forget_failures(inner: &Arc<Mutex<Inner>>) {
             p.next_probe = p.next_probe.min(due);
         }
     }
+    g.pulse_gen
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -938,9 +1000,9 @@ async fn probe_peer(
                 _ = tokio::time::sleep(wait) => false,
                 _ = stop.wait_for(|s| *s) => true,
             };
-            addr_gen = gen_of(&inner);
             let quiet = inner.lock().unwrap_or_else(|e| e.into_inner()).uploading(Instant::now());
             if !stopped && !incoming.busy() && !quiet {
+                addr_gen = gen_of(&inner);
                 res = sender::receiver_identity(address, port, scope, tls).await;
             }
         }
@@ -955,28 +1017,25 @@ async fn probe_peer(
         }
         Err(ProbeError::Unreachable { kind, detail, .. }) => {
             log::info!("a receiver at {address} does not answer yet: {detail}");
-            let refused = !*stop_rx.borrow() && kind == std::io::ErrorKind::ConnectionRefused;
+            let refused = kind == std::io::ErrorKind::ConnectionRefused;
             (None, false, refused)
         }
     };
-    if should_repulse && !incoming.busy() {
-        let b = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon.clone();
-        if let Some(b) = b.filter(|b| b.on) {
-            let allow = {
-                let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
-                let now = Instant::now();
-                if !g.uploading(now) && !g.beacon_held && g.last_repulse.is_none_or(|t| now.duration_since(t) >= BEACON_REPULSE_COOLDOWN) {
-                    g.last_repulse = Some(now);
-                    true
-                } else {
-                    false
-                }
-            };
-            if allow && b.repulse() {
-                forget_failures(&inner);
-                pulsed = true;
-                log::info!("Bluetooth beacon re-pulsed (refused)");
+    if should_repulse && !incoming.busy() && !*stop_rx.borrow() {
+        let beacon = {
+            let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            let current = g.probe_is_current(addr_gen, &key, &target_id, address, port);
+            if current && !g.uploading(now) {
+                g.take_external_repulse(now)
+            } else {
+                None
             }
+        };
+        if beacon.is_some_and(|b| b.repulse()) {
+            forget_failures(&inner);
+            pulsed = true;
+            log::info!("Bluetooth beacon re-pulsed (refused)");
         }
     }
     {
@@ -1205,7 +1264,7 @@ async fn run_send(
             rotation_retries += 1;
             let pulsed = {
                 let l = looking.lock().await;
-                let pulsed = l.repulse_beacon(Some("send_rotated"));
+                let pulsed = l.repulse_beacon("send_rotated");
                 l.keep_alive(&peer_key, Duration::from_secs(15));
                 pulsed
             };
@@ -1227,9 +1286,6 @@ async fn run_send(
                 let done = (outcome == Outcome::Sent).then_some(watch.total());
                 watch.state(outcome.as_str(), done, None, None);
                 sent_ok = outcome == Outcome::Sent;
-                if sent_ok {
-                    looking.lock().await.repulse_beacon(Some("post_send"));
-                }
                 break;
             }
             Err(DeliverError::Unconfirmed(detail)) => {
@@ -1260,7 +1316,7 @@ async fn run_send(
                     log::info!("receiver closed connection before /Ask response ({detail}); retrying ({ask_drops}/3)");
                     {
                         let l = looking.lock().await;
-                        l.repulse_beacon(Some("send_refused"));
+                        l.repulse_beacon("send_refused");
                         l.keep_alive(&peer_key, Duration::from_secs(6));
                     }
                     watch.reached.store(false, Ordering::Release);
@@ -1277,7 +1333,7 @@ async fn run_send(
                 if refused && !reached && Instant::now() < retry_deadline {
                     {
                         let l = looking.lock().await;
-                        l.repulse_beacon(Some("send_refused"));
+                        l.repulse_beacon("send_refused");
                         l.keep_alive(&peer_key, Duration::from_secs(6));
                     }
                     wait_or_cancel(&watch, Duration::from_millis(1500)).await;
@@ -1473,10 +1529,14 @@ mod tests {
         let old = g.peers["a"].target_id.clone();
         let p = g.peers.get_mut("a").unwrap();
         p.probing = true;
-        assert!(p.refresh(p.address, 8999, Instant::now()));
+        let (lost_named, cert) = p.refresh(p.address, 8999, Instant::now());
+        assert!(lost_named);
         assert!(!p.probing && p.name.is_none() && p.certificate.is_none());
+        g.record_lost_cert(cert);
+        assert!(g.lost_certs.contains([1u8].as_slice()));
         assert!(g.selected(&old).is_none() && g.selected("a").is_none());
         g.publish("a", identity(2), &events);
+        assert!(g.lost_certs.contains([1u8].as_slice()));
         assert_eq!(g.selected("a").unwrap().certificate.as_ref(), &[2]);
         assert!(g.selected(&old).is_none());
         assert!(g.endpoint(&identity(1).certificate).is_none());
@@ -1562,14 +1622,255 @@ mod tests {
             g.expect_answer(Instant::now());
             g.beacon_held = true;
             g.wake_after_loss = true;
-            g.post_send_repulse_at = Some(Instant::now());
+            g.lost_certs.insert(vec![1]);
         }
         release_search_beacon(&inner).await;
         release_search_beacon(&inner).await;
         let g = inner.lock().unwrap();
         assert!(!g.beacon_held && !g.wake_after_loss);
-        assert!(g.wake_check_at.is_none() && g.post_send_repulse_at.is_none());
+        assert!(g.wake_check_at.is_none());
+        assert!(g.lost_certs.is_empty());
         assert_eq!(g.wake_retries, 0);
+    }
+
+    #[test]
+    fn yield_beacon_only_pauses_for_incoming_not_outbound() {
+        let mut g = Inner::new();
+        let watch = SendWatch::new(Events::stdout(), "a".into(), 99, CertificateDer::from(vec![1]), Box::new(|| {}));
+        g.transfers.insert("a".into(), Arc::downgrade(&watch));
+        watch.accepted();
+        let now = g.transfer_since().unwrap() + Duration::from_secs(12);
+        g.hold_until.insert("a".into(), now + Duration::from_secs(30));
+        let tick = Duration::from_millis(1);
+        assert!(!g.want_beacon_held(now, None));
+        assert!(!g.want_beacon_held(now, Some(BEACON_YIELD_AFTER - tick)));
+        assert!(g.want_beacon_held(now + tick, Some(BEACON_YIELD_AFTER)));
+        g.beacon_held = true;
+        let last = now + Duration::from_secs(10);
+        assert!(g.want_beacon_held(last, Some(Duration::ZERO)));
+        assert!(g.want_beacon_held(last + BEACON_RESUME_AFTER - tick, None));
+        assert!(!g.want_beacon_held(last + BEACON_RESUME_AFTER, None));
+    }
+
+    #[test]
+    fn stale_probe_cannot_request_a_repulse() {
+        let mut g = Inner::new();
+        let p = peer();
+        let id = p.target_id.clone();
+        let (addr, port) = (p.address, p.port);
+        g.peers.insert("a".into(), p);
+        assert!(g.probe_is_current(0, "a", &id, addr, port));
+        assert!(!g.probe_is_current(1, "a", &id, addr, port));
+        assert!(!g.probe_is_current(0, "a", "old", addr, port));
+        assert!(!g.probe_is_current(0, "a", &id, Ipv6Addr::UNSPECIFIED, port));
+        assert!(!g.probe_is_current(0, "a", &id, addr, port + 1));
+        g.peers.get_mut("a").unwrap().superseded = true;
+        assert!(!g.probe_is_current(0, "a", &id, addr, port));
+        g.peers.clear();
+        assert!(!g.probe_is_current(0, "a", &id, addr, port));
+    }
+
+    #[test]
+    fn only_a_new_beacon_epoch_consumes_recovery() {
+        let mut g = Inner::new();
+        let mut seen = None;
+        let now = Instant::now();
+        g.expect_answer(now);
+        assert!(!g.observe_epoch(&mut seen, 1, now));
+        assert!(g.last_repulse.is_none());
+        assert!(g.wake_unanswered(now + WAKE_ANSWER_WAIT));
+
+        let later = now + BEACON_REPULSE_COOLDOWN;
+        lose_phone(&mut g, later);
+        assert!(!g.observe_epoch(&mut seen, 1, later));
+        assert!(g.wake_after_loss);
+        assert!(g.observe_epoch(&mut seen, 2, later));
+        assert_eq!(g.last_repulse, Some(later));
+        assert!(!g.wake_after_loss && g.lost_certs.is_empty());
+        assert!(!g.observe_epoch(&mut seen, 2, later + WAKE_ANSWER_WAIT));
+        assert_eq!(g.last_repulse, Some(later));
+        assert!(!g.wake_unanswered(later + PEER_CHANGE_COOLDOWN));
+    }
+
+    fn lose_phone(g: &mut Inner, now: Instant) {
+        g.peers.insert("a".into(), peer());
+        g.publish("a", identity(1), &Events::stdout());
+        assert!(g.remove_peer("a"));
+        g.peer_change(now, true);
+        assert!(g.lost_certs.contains([1u8].as_slice()));
+        assert!(g.wake_after_loss);
+        assert_eq!(g.wake_retries, 1);
+    }
+
+    #[test]
+    fn lost_certs_are_bounded_and_discarded_when_offline() {
+        let mut g = Inner::new();
+        for byte in 0..=32 {
+            g.record_lost_cert(Some(identity(byte).certificate));
+        }
+        assert_eq!(g.lost_certs.len(), 32);
+        assert!(!g.lost_certs.contains([32u8].as_slice()));
+
+        assert_eq!(g.set_beacon(Arc::new(Beacon::offline())), None);
+        assert!(g.lost_certs.is_empty());
+        g.record_lost_cert(Some(identity(1).certificate));
+        assert!(g.lost_certs.is_empty());
+    }
+
+    #[test]
+    fn external_repulse_or_recovery_clears_stale_wake_after_loss() {
+        let events = Events::stdout();
+        let now = Instant::now();
+        for external in [true, false] {
+            let mut g = Inner::new();
+            g.peers.insert("b".into(), peer());
+            g.publish("b", identity(2), &events);
+            lose_phone(&mut g, now);
+            if external {
+                g.note_external_repulse(now);
+                assert_eq!(g.last_repulse, Some(now));
+                assert_eq!(g.wake_retries, 0);
+                assert!(g.wake_check_at.is_none());
+            } else {
+                assert!(g.remove_peer("b"));
+                g.peer_change(now, true);
+                g.peers.insert("new-a".into(), peer());
+                g.publish("new-a", identity(1), &events);
+                assert_eq!(g.lost_certs, HashSet::from([vec![2u8]]));
+                assert!(g.wake_after_loss);
+                g.peers.insert("new-b".into(), peer());
+                g.publish("new-b", identity(2), &events);
+            }
+            assert!(g.lost_certs.is_empty());
+            assert!(!g.wake_after_loss);
+            assert!(!g.wake_unanswered(now + PEER_CHANGE_COOLDOWN));
+        }
+    }
+
+    #[test]
+    fn after_recovery_only_a_still_pending_peer_needs_a_retry() {
+        let events = Events::stdout();
+        let now = Instant::now();
+        let due = now + BEACON_REPULSE_COOLDOWN;
+        let recovered = || {
+            let mut g = Inner::new();
+            lose_phone(&mut g, now);
+            g.peers.insert("pending".into(), Peer { heard: now, ..peer() });
+            g.peers.insert("new-a".into(), peer());
+            g.publish("new-a", identity(1), &events);
+            assert!(g.lost_certs.is_empty() && !g.wake_after_loss);
+            assert!(g.has_pending_peer());
+            g
+        };
+        assert!(recovered().wake_unanswered(due));
+
+        let mut resolved = recovered();
+        resolved.publish("pending", identity(3), &events);
+        assert!(!resolved.wake_unanswered(due));
+
+        let mut expired = recovered();
+        assert!(!expired.remove_peer("pending"));
+        assert!(!expired.has_pending_peer());
+        assert!(!expired.wake_unanswered(due));
+
+        let mut duplicate = recovered();
+        duplicate.publish("pending", identity(1), &events);
+        assert!(duplicate.peers["pending"].superseded);
+        assert!(!duplicate.has_pending_peer());
+        assert!(!duplicate.wake_unanswered(due));
+    }
+
+    #[test]
+    fn unrelated_mac_cannot_cancel_phone_recovery() {
+        let events = Events::stdout();
+        let now = Instant::now();
+        for returns in [false, true] {
+            let mut g = Inner::new();
+            g.peers.insert("b".into(), peer());
+            g.publish("b", identity(2), &events);
+            lose_phone(&mut g, now);
+            let mut mac = identity(3);
+            mac.model = Some("MacBookPro18,1".into());
+            g.peers.insert("c".into(), peer());
+            g.peer_change(now, false);
+            g.publish("c", mac, &events);
+            assert!(g.wake_after_loss);
+            assert!(g.lost_certs.contains([1u8].as_slice()));
+            if returns {
+                g.peers.insert("new-a".into(), peer());
+                g.publish("new-a", identity(1), &events);
+                assert!(!g.wake_after_loss);
+            }
+            assert_eq!(g.wake_unanswered(now + BEACON_REPULSE_COOLDOWN), !returns);
+            assert!(g.lost_certs.is_empty());
+        }
+    }
+
+    #[test]
+    fn external_repulse_consumes_last_peer_recovery() {
+        let now = Instant::now();
+        for pending in [false, true] {
+            let mut g = Inner::new();
+            g.expect_answer(now);
+            lose_phone(&mut g, now);
+            if pending {
+                g.peers.insert("pending".into(), peer());
+                g.peer_change(now, false);
+            }
+            g.note_external_repulse(now);
+            assert!(!g.wake_after_loss && g.lost_certs.is_empty());
+            assert_eq!(g.wake_retries, 0);
+            assert!(g.wake_check_at.is_none());
+            for seconds in [8, 15, 60] {
+                assert!(!g.wake_unanswered(now + Duration::from_secs(seconds)));
+            }
+        }
+    }
+
+    #[test]
+    fn post_send_hold_defers_loss_recovery() {
+        let now = Instant::now();
+        let due = now + BEACON_REPULSE_COOLDOWN;
+        let mut g = Inner::new();
+        lose_phone(&mut g, now);
+        g.hold_until.insert("b".into(), due + POST_SEND_HOLD);
+        assert!(!g.wake_unanswered(due));
+        assert_eq!(g.wake_retries, 1);
+        assert!(g.wake_after_loss && !g.lost_certs.is_empty());
+        assert!(g.wake_unanswered(due + POST_SEND_HOLD));
+        assert_eq!(g.wake_retries, 0);
+        assert!(g.lost_certs.is_empty());
+    }
+
+    #[test]
+    fn last_named_peer_loss_schedules_one_bounded_recovery() {
+        let now = Instant::now();
+        let first_due = now + BEACON_REPULSE_COOLDOWN;
+        let cooldown_due = now + PEER_CHANGE_COOLDOWN;
+        let mut empty = Inner::new();
+        empty.peer_change(now, false);
+        assert!(empty.wake_check_at.is_none());
+        assert!(!empty.wake_unanswered(cooldown_due));
+
+        for initial_retry in [false, true] {
+            let mut g = Inner::new();
+            if initial_retry {
+                g.expect_answer(now);
+            }
+            lose_phone(&mut g, now);
+            assert!(!g.wake_unanswered(first_due - Duration::from_millis(1)));
+            assert!(g.wake_unanswered(first_due));
+            assert_eq!(g.wake_retries, 0);
+            assert!(!g.wake_unanswered(first_due + Duration::from_secs(300)));
+        }
+
+        // A recent repulse still enforces the full PEER_CHANGE_COOLDOWN.
+        let mut g = Inner::new();
+        g.last_repulse = Some(now);
+        lose_phone(&mut g, now + Duration::from_secs(5));
+        assert!(!g.wake_unanswered(cooldown_due - Duration::from_millis(1)));
+        assert!(g.wake_unanswered(cooldown_due));
+        assert!(!g.wake_unanswered(cooldown_due + Duration::from_secs(300)));
     }
 
     #[test]
