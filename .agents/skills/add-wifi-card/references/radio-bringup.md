@@ -25,11 +25,22 @@ Instrument the first failing stage. Put numbered checkpoints on the bring-up pat
 
 ## Lessons to apply when they match the device
 
+* For failures before ready such as `reading the NVM failed`, verify the hardware ID, firmware pairing, NVM access and required board PNVM. Compare API versions, TLVs and command layouts with upstream driver source and the shipped firmware before assigning fields. Keep firmware binaries out of Git.
 * Check firmware notification groups and command versions against upstream. AX210-family `INIT_COMPLETE` arrives under a group that iwxradio normalizes. When gating Intel code by `IWL_UCODE_TLV_ENABLED_CAPABILITIES`, read the parser in `iwxradio/src/fw.cpp` and inspect the firmware files actually shipped for old profiles.
 * Reserve DMA buffers before trimming the pool, and arm the proxy shutdown operations before the device can DMA. iwxradio's AX210-family ring sizing and PNVM allocation account for real machines with fragmented locked memory. Follow the device's documented lifecycle for shutdown and handback.
 * Keep per-device initialization and transport quirks scoped. AX210-family initialization omits `nic_config`. AX211 API 68 omits `LOW_LATENCY_CMD`. Verify frame formatting too. Some AX210-family firmware appends an FCS that the backend strips before handing the frame to awdld.
 * Preserve passive channel handling and the firmware's country/source semantics. Report peer channel changes so the service can coordinate 2.4 GHz discovery and 5 GHz transfers.
 * Single-channel Concurrent backends need coordination between station Wi-Fi and AWDL. `mtradio/` implements channel time sharing for MT7902 and limits station Wi-Fi to the applicable band. [MT7902 backend notes](../../../../mtradio/README.md)
+
+## Virtual stations and Block Ack
+
+Some MLD firmware refuses TX A-MPDU on a pure `LISTENER` or monitor MAC. If confirmed, test a virtual `BSS_STA` with a placeholder peer and `assoc=1`. Verify all three conditions before accepting the change.
+
+1. Explicitly configure the virtual MAC power table for continuously awake mode (CAM) with non-zero `keep_alive`. Device power saving can otherwise put that link into Doze and break cross-channel RX.
+2. Isolate the real AP and virtual listener in `MCAST_FILTER` and port routing. Check multicast delivery on both interfaces.
+3. Check actual firmware support for low latency and cross-channel quota commands such as `LOW_LATENCY_CMD` per API version. A family-wide skip can starve AWDL slots.
+
+Check the LMAC's TX rate-control (TLC) slot budget. It may fit only the AP and one active AWDL TX peer. Where switching peers or clearing stalled TLC requires `STA_REMOVE`, removal also destroys hardware RX Block Ack sessions. Snapshot each active TID's reorder state (current SSN, window and token) before removal. Immediately recreate an RX-only station and restore hardware RX BA. Send recipient DELBA only for sessions that could not be restored. Some iOS peers act on it late, leaving `stalled` or `no_answer` symptoms for roughly a minute.
 
 ## Bus, power and lifecycle
 

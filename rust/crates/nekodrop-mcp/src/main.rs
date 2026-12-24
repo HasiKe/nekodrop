@@ -29,6 +29,11 @@ const PROMPTS: &[(&str, &str, &str)] = &[
         include_str!("../../../../.claude/agents/wifi-card-adapter.md"),
     ),
     (
+        "radio-bringup",
+        "Bring up a radio daemon, firmware contract and lifecycle",
+        include_str!("../../../../.agents/skills/add-wifi-card/references/radio-bringup.md"),
+    ),
+    (
         "throughput",
         "Plan and compare throughput tests",
         include_str!("../../../../.agents/skills/add-wifi-card/references/throughput.md"),
@@ -439,6 +444,9 @@ mod tests {
         assert!(search("iPhone 搜不到电脑")
             .iter()
             .any(|v| v["section"] == "iPhone 搜不到电脑"));
+        assert!(workflow("radio-bringup")
+            .unwrap()
+            .starts_with("# Radio bring-up"));
         assert!(workflow("wifi-card-adapter")
             .unwrap()
             .contains("add-wifi-card"));
