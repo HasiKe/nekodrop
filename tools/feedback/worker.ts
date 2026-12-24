@@ -72,7 +72,7 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
       for(const [k,v] of Object.entries(headers)) out.headers.set(k,v)
       return out
     }
-    const photo = /^image\/([a-f0-9]{32})\/([0-2])$/.exec(op)
+    const photo = /^image\/([a-f0-9]{32})\/([0-3])$/.exec(op)
     check(req.method===(photo?'GET':'POST'),405)
     const isPublic = op==='submit'||op==='status'
     const user = isPublic ? null : await identity()
@@ -83,7 +83,7 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
     let body: any = {}
     if (!photo) {
       check(/^application\/json(?:;|$)/i.test(req.headers.get('Content-Type')||''),415)
-      const max = op==='submit'?5100000:8192
+      const max = op==='submit'?6300000:8192
       check(Number(req.headers.get('Content-Length'))<=max,413)
       const reader = req.body?.getReader()
       check(reader)
@@ -125,11 +125,19 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
         return reply({...record,history})
       }
       if (record) return reply({ok:true})
-      const {fields,logs,images} = body
-      check(Array.isArray(fields) && fields.length===3 && fields.every(s=>typeof s==='string'&&s.length<=1600) && fields[0].trim())
+      const {fields,logs,images,email=""} = body
+      check(Array.isArray(fields) && fields.length===1 && typeof fields[0]==='string')
+      const length = [...fields[0].trim()].length
+      check(length>=10 && length<=200 && fields[0]===fields[0].trim())
+      check(typeof email==='string' && email.length<=254 && (!email || /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email)))
+      // Require an actual captured window, even on an idle machine with zero anomalies.
+      check(Number.isSafeInteger(logs?.unix_ms) && logs.unix_ms>0 && !logs.snapshot_unavailable)
+      check(Array.isArray(logs.log_entries) && Array.isArray(logs.recent_diagnostics))
+      check(Number.isSafeInteger(logs.log_window?.events) && logs.log_window.events>=logs.log_entries.length)
+      check(logs.system?.windows && typeof logs.system.windows==='object')
       check(logs?.schema===1 && typeof logs.version==='string' && /^[0-9]{1,4}(\.[0-9]{1,4}){2}$/.test(logs.version))
       check(encode(JSON.stringify(logs)).length<=650000,413)
-      check(Array.isArray(images) && images.length<=3)
+      check(Array.isArray(images) && images.length<=4)
       const blobs = images.map(s=>{
         check(typeof s==='string' && s.length<=1398104 && /^[A-Za-z0-9+/]+={0,2}$/.test(s))
         let b: Uint8Array
@@ -140,7 +148,7 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
       await quota('all',day,500)
       await quota('create:'+ip,day,30)
       const folder = 'images/'+crypto.randomUUID()+'/'
-      const payload = await pack(id+':body',{fields,logs})
+      const payload = await pack(id+':body',{fields,logs,email})
       const label = await pack(id+':title',fields[0].slice(0,200))
       const written: string[] = []
       try {
@@ -234,7 +242,9 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
     const {payload,folder,...meta} = r
     const history = await rows('SELECT revision,stamp,state,message FROM progress WHERE report=? ORDER BY revision DESC LIMIT 100',id)
     for (const h of history) h.message = await unpack(id+':reply:'+h.revision,h.message)
-    return reply({...meta,...await unpack(id+':body',payload),history,expired})
+    const data = await unpack(id+':body',payload)
+    if(token) delete data.email
+    return reply({...meta,...data,history,expired})
   } catch(e) {
     const status = typeof e==='number'?e:503
     return reply({error:status},status)

@@ -135,6 +135,7 @@ async function admin() {
     const info=$('info')
     info.replaceChildren()
     r.fields.forEach((s,i)=>{if(s)info.append(node('h3',['问题描述','复现步骤 / 设备','预期结果 / 备注'][i]),node('p',s))})
+    if(r.email) info.append(node('h3','联系邮箱 · 仅维护者可见'),node('p',r.email))
     if(r.expired && r.images) info.append(node('p','截图已过期。'))
     else for(let i=0;i<r.images;i++){
       const a=node('a'), img=node('img')

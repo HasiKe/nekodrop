@@ -9,11 +9,11 @@
 ## v3.6.5 (Stable / 稳定版)
 
 ### 中文
-- **Bug 反馈**：在「关于与更新」的「诊断信息」上方打开独立窗口，预览随附的脱敏诊断记录并选择最多三张截图。仅确认后上传。
+- **Bug 反馈**：在「关于与更新」的「诊断信息」上方打开独立窗口，填写 10–200 字描述，选填邮箱和最多四张截图，预览必传的脱敏诊断记录。仅确认后上传。
 - **进度**：保存提交后的私密链接即可在官网查询处理状态和维护者回复，无需 GitHub 登录。
 
 ### English
-- **Bug reports**: Open a separate window above Diagnostics in About & Updates. Review attached diagnostic events, optionally add up to three screenshots, and explicitly submit.
+- **Bug reports**: Open a separate window above Diagnostics in About & Updates. Enter 10–200 characters, optionally add an email and up to four screenshots, review required diagnostic events, then submit.
 - **Tracking**: Keep the private receipt link to check progress and maintainer replies without a GitHub account.
 
 ---

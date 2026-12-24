@@ -13,7 +13,8 @@ fn tr(zh: &'static str, en: &'static str) -> &'static str {
 }
 
 struct Form {
-    fields: [Entity<Edit>; 3],
+    fields: [Entity<Edit>; 2],
+    live: live::Live,
     photos: Vec<Arc<Image>>,
     attachments: Vec<String>,
     diagnostics: Value,
@@ -63,23 +64,25 @@ pub(super) fn open(ui: &mut Ui, owner: &mut Window, cx: &mut Context<Ui>) {
         win.set_window_title(&L::t("about.bug"));
         cx.new(|cx| {
             cx.on_release(move |_: &mut Form, _| chrome::set_owner_enabled(handle, true)).detach();
-            let fields: [_; 3] = std::array::from_fn(|_| {
+            let fields: [_; 2] = std::array::from_fn(|i| {
                 let f = Edit::make(cx, String::new(), false);
-                f.update(cx, |e, _| e.limit = Some(800));
+                f.update(cx, |e, _| {
+                    e.limit = Some(if i==0 {200} else {254});
+                    if i==0 {
+                        e.multiline = Some((point(px(20.),px(80.)),452.));
+                        e.hint = Some(tr("请用至少 10 个字描述操作步骤和遇到的问题。","Describe the issue and steps to reproduce (10+ characters)."));
+                    } else {
+                        e.hint = Some(tr("便于维护者联系你","For follow-up by maintainers"));
+                    }
+                });
                 f
             });
+            cx.observe(&fields[0], |_: &mut Form, _, cx| cx.notify()).detach();
             fields[0].read(cx).focus.as_ref().unwrap().focus(win);
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            live.send(live::Action::Feedback(tx));
-            background(cx, move || {
-                let mut data = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_|
-                    json!({"schema":1,"version":nekodrop_core::APP_VERSION,"snapshot_unavailable":true}));
-                data["system"] = live::mcp::feedback_system();
-                data
-            }, |s, data| s.diagnostics = data);
+            collect(&live,cx);
             let random = || uuid::Uuid::new_v4().simple().to_string();
             Form {
-                fields, attachments: vec![], photos: vec![], diagnostics: Value::Null,
+                fields, live, attachments: vec![], photos: vec![], diagnostics: Value::Null,
                 preview: false, busy: true, receipt: None, pending: None,
                 message: tr("正在整理诊断记录…","Collecting diagnostics…").into(),
                 id: random(), key: random() + &random(),
@@ -88,6 +91,32 @@ pub(super) fn open(ui: &mut Ui, owner: &mut Window, cx: &mut Context<Ui>) {
     });
     if result.is_ok() { chrome::set_owner_enabled(handle, false); }
     else { ui.prefs.message = L::t("about.failed"); }
+}
+
+fn collect(live: &live::Live, cx: &mut Context<Form>) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    live.send(live::Action::Feedback(tx));
+    background(cx, move || {
+        let mut data = rx.recv_timeout(Duration::from_secs(8)).ok()?;
+        if !data["log_entries"].is_array() || !data["log_window"]["events"].is_number() { return None; }
+        data["system"] = live::mcp::feedback_system();
+        if !data["system"]["windows"].is_object() { return None; }
+        Some(data)
+    }, |s, data| {
+        if let Some(logs) = data {
+            s.diagnostics = logs;
+        } else {
+            s.message = tr("日志采集失败，请重新采集","Capture failed. Retry to submit.").into();
+        }
+    });
+}
+
+fn valid_email(value: &str) -> bool {
+    if value.is_empty() { return true; }
+    let Some((local, host)) = value.split_once('@') else {return false};
+    !local.is_empty() && !host.contains('@') && host.contains('.') &&
+        host.split('.').all(|part|!part.is_empty()) && !value.chars().any(char::is_whitespace) &&
+        value.encode_utf16().count()<=254
 }
 
 fn pick() -> Result<Option<Vec<u8>>, ()> {
@@ -150,13 +179,18 @@ impl Form {
         if self.busy || self.diagnostics.is_null() { return; }
         if self.pending.is_none() {
             let fields = self.fields.each_ref().map(|f| f.read(cx).text.trim().to_string());
-            if fields[0].is_empty() {
-                self.message = tr("请填写问题描述","Describe the problem first").into();
+            if !(10..=200).contains(&fields[0].chars().count()) {
+                self.message = tr("请输入 10–200 字的问题描述","Enter 10–200 characters").into();
+                cx.notify();
+                return;
+            }
+            if !valid_email(&fields[1]) {
+                self.message = tr("请填写有效的邮箱，或留空","Enter a valid email or leave blank").into();
                 cx.notify();
                 return;
             }
             self.pending = serde_json::to_vec(&json!({
-                "id":self.id,"key":self.key,"fields":fields,
+                "id":self.id,"key":self.key,"fields":[fields[0]],"email":fields[1],
                 "logs":self.diagnostics,"images":self.attachments
             })).ok();
         }
@@ -214,47 +248,75 @@ impl Render for Form {
                     s.preview = false; cx.notify();
                 }));
         }
-        let labels = [tr("遇到了什么问题？ *","What went wrong? *"),tr("复现步骤 / 对端设备","Steps to reproduce / peer device"),tr("预期结果 / 其他信息","Expected result / extra details")];
-        for (i, label) in labels.into_iter().enumerate() {
-            let y = 63. + i as f32 * 68.;
-            d = d.child(txt(20.,y,484.,label,13.,INK))
-                .child(at(20.,y+13.,484.,36.).child(self.fields[i].clone()));
+        let count = self.fields[0].read(cx).text.chars().count();
+        d = d.child(strong(txt(20.,62.,375.,tr("问题描述","Issue description"),13.,INK)))
+            .child(txt(442.,62.,62.,format!("{count}/200"),12.,SUB))
+            .child(at(20.,80.,484.,122.).child(self.fields[0].clone()))
+            .child(strong(txt(20.,224.,390.,tr("问题截图（选填）","Screenshots (optional)"),13.,INK)))
+            .child(txt(472.,224.,32.,format!("{}/4",self.photos.len()),12.,SUB));
+        for (i,p) in self.photos.iter().enumerate() {
+            d = d.child(click(panel(20.+i as f32*123.,241.,114.,66.,7.,CARD)
+                .child(img(p.clone()).size_full())
+                .child(at(90.,3.,20.,20.).rounded(px(10.)).bg(rgb(CARD)).child(icon(10.,10.,"\u{e8bb}",10.,INK))),
+                10+i,cx,move |s,_,cx|{s.photos.remove(i);s.attachments.remove(i);cx.notify();}));
         }
-        d = d.child(click(button(20.,263.,164.,38.,format!("{}  {}/3",tr("添加截图","Screenshot"),self.photos.len()),false),6,cx,|s,_,cx|{
-            if s.photos.len() >= 3 { return; }
-            s.busy = true; cx.notify();
-            background(cx, pick, |s, result| match result {
-                Ok(Some(bytes)) => {
-                    s.attachments.push(STANDARD.encode(&bytes));
-                    s.photos.push(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)));
-                }
-                Ok(None) => (),
-                Err(_) => s.message = tr("请选用较小的 PNG/JPG/WebP","Choose a smaller PNG/JPG/WebP").into(),
-            });
-        }));
-        for (i, p) in self.photos.iter().enumerate() {
-            d = d.child(click(at(201.+i as f32*98.,254.,88.,54.).child(img(p.clone()).size_full())
-                .child(at(68.,0.,20.,20.).rounded(px(10.)).bg(rgb(CARD)).child(icon(10.,10.,"\u{e8bb}",10.,INK))),
-                10+i,cx,move |s,_,cx|{ s.photos.remove(i); s.attachments.remove(i); cx.notify(); }));
+        if self.photos.len()<4 {
+            d = d.child(click(panel(20.+self.photos.len() as f32*123.,241.,114.,66.,7.,CARD)
+                .child(icon(57.,22.,"\u{e710}",15.,TEAL))
+                .child(center(57.,45.,106.,tr("添加截图","Add image"),12.,INK)),6,cx,|s,_,cx|{
+                    if s.busy || s.photos.len()>=4 {return;}
+                    s.busy=true;
+                    s.message=tr("正在添加截图…","Adding screenshot…").into();
+                    cx.notify();
+                    background(cx,pick,|s,result| match result {
+                        Ok(Some(bytes)) => {
+                            s.attachments.push(STANDARD.encode(&bytes));
+                            s.photos.push(Arc::new(Image::from_bytes(ImageFormat::Jpeg,bytes)));
+                        }
+                        Ok(None) => (),
+                        Err(_) => s.message=tr("请选用较小的 PNG/JPG/WebP","Choose a smaller PNG/JPG/WebP").into(),
+                    });
+                }));
         }
-        d = d.child(at(20.,321.,484.,1.).bg(rgb(EDGE)))
-            .child(txt(20.,351.,280.,tr("已附带脱敏诊断日志","Diagnostic logs attached"),13.,INK))
-            .child(click(button(326.,333.,178.,34.,tr("预览诊断日志","Review logs"),false),7,cx,|s,_,cx|{
-                s.preview = true; cx.notify();
-            }))
-            .child(at(20.,379.,484.,56.).text_color(rgb(SUB)).text_size(px(12.)).line_height(px(17.)).child(tr(
-                "提交将把描述、诊断记录和截图发送至 NekoDrop 官网（Cloudflare），供授权维护者排查。记录保留 90 天，截图 30 天。请先遮挡个人信息。",
-                "Send text, logs and screenshots via Cloudflare to NekoDrop maintainers. Reports: 90 days; images: 30 days. Hide personal details first.")))
-            .child(txt(20.,457.,484.,tr("请保存提交后显示的私密查询链接。","Save the private tracking link after submission."),12.,SUB));
+        let ready = !self.diagnostics.is_null();
+        d = d.child(strong(txt(20.,328.,472.,tr("联系邮箱（选填）","Contact email (optional)"),13.,INK)))
+            .child(at(20.,345.,484.,36.).child(self.fields[1].clone()))
+            .child(panel(20.,396.,484.,98.,8.,CARD)
+                .child(icon(22.,24.,"\u{e9d9}",14.,TEAL))
+                .child(strong(txt(39.,24.,263.,if ready {tr("诊断日志 · 已附带（必传）","Diagnostics attached · Required")} else {tr("诊断日志 · 必传","Diagnostics required")},13.,INK)))
+                .child(at(15.,47.,452.,46.).text_color(rgb(SUB)).text_size(px(12.)).line_height(px(16.)).child(tr(
+                    "提交时将描述、邮箱、截图和脱敏日志发至官网，供授权维护者排查。记录保留 90 天，截图 30 天。请先遮挡敏感信息。",
+                    "Text, email, screenshots and redacted logs go to maintainers via Cloudflare. Reports: 90 days; images: 30 days. Hide sensitive details.")))
+                .child(click(button(322.,9.,147.,30.,if ready {tr("预览日志","Review logs")} else {tr("重新采集","Retry capture")},false),7,cx,|s,_,cx|{
+                    if s.busy {return;}
+                    if s.diagnostics.is_null() {
+                        s.busy=true;
+                        s.message=tr("正在整理诊断记录…","Collecting diagnostics…").into();
+                        collect(&s.live,cx);
+                    } else {s.preview=true;}
+                    cx.notify();
+                })));
         if self.busy || self.pending.is_some() {
             d = d.child(at(0.,43.,524.,450.).bg(rgb(BG)).occlude()
                 .child(txt(20.,190.,484.,self.message.clone(),14.,INK)));
         }
-        d = d.child(txt(20.,532.,310.,self.message.clone(),12.,SUB));
-        if !self.busy {
+        d = d.child(txt(20.,532.,310.,if self.message.is_empty() {
+            tr("提交后请保存私密查询链接","Save the private link after submission").to_owned()
+        } else {self.message.clone()},12.,SUB));
+        if !self.busy && ready {
             d = d.child(click(button(340.,513.,164.,38.,if self.pending.is_some() {tr("重试","Retry")} else {tr("确认提交","Submit report")},true),9,cx,|s,_,cx|s.submit(cx)));
         }
         d
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::valid_email;
+    #[test]
+    fn optional_contact() {
+        for s in ["","a+b@example.org","a@b.co.uk"] { assert!(valid_email(s)); }
+        for s in ["a","a@","@b.co","a@@b.co","a@.co","a@b..com","a b@example.org"] { assert!(!valid_email(s)); }
+    }
+}
