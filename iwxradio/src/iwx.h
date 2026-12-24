@@ -18,6 +18,7 @@
  * inside synchronous firmware commands. */
 #pragma once
 #include "iwx_listener.h"
+#include "be201_tx_agg.h"
 
 #include <array>
 #include <cstdint>
@@ -63,6 +64,9 @@ public:
   bool set_channel(uint8_t channel, unsigned width_mhz);
   bool set_address(const uint8_t address[6]);
   bool uses_mld_listener() const { return use_mld(); }
+  /* The firmware receive buffers are 8 KiB (--he80 found contiguous runs), so
+   * RX A-MSDU above 4 KiB can be advertised to peers without overrunning. */
+  bool rx_amsdu_capable() const { return be201::rx_amsdu_supported(_opt.he80, _rx_buf_bytes); }
   /* BE201: the listener's MAC 0/link 0/station 2/queue must not exist when the
    * client link activates, so only PHY 0 is created at start-up and
    * listener_ensure() adds the rest after association. False everywhere else. */
@@ -80,10 +84,12 @@ public:
    * listener before start_monitor, and clears it again if that station cannot start. */
   void set_station_beside(bool beside) {
     _station_beside = beside;
-    _waiting_for_awdl_address = beside && _card.wait_for_awdl_address;
+    _waiting_for_awdl_address = _be201_txagg || (beside && _card.wait_for_awdl_address);
   }
   bool listener_pending() const { return _listener_pending; }
-  bool listener_waiting_after_association() const { return _waiting_for_awdl_address && _sta_assoc; }
+  bool listener_waiting_after_association() const {
+    return _waiting_for_awdl_address && (_sta_assoc || (_be201_txagg && !_station_beside));
+  }
   bool listener_restart_requested() const { return _listener_restart_requested; }
   /* Adds the late listener after association when a station runs beside it.
    * A no-op on other cards; a firmware scan defers the add to the main loop. */
@@ -98,6 +104,8 @@ public:
   bool retire_idle_rx_ba(uint64_t now_us, uint64_t idle_limit_us);
   bool any_peer_station_active(uint64_t now_us, uint64_t idle_limit_us, uint64_t last_tx_agg_us) const;
   bool take_closed_rx_ba(uint8_t peer_out[6], uint8_t &tid_out);
+  template<class Emit>
+  void drain_bz_rx_delba(Emit emit) { _bz_rx_delba.drain(_bz_peers, emit); }
   /* On Bz the listener is never promiscuous (the firmware then stops matching
    * ACKs to its own unicast), so set_promiscuous is a no-op there. */
   bool bz_card() const { return mld_path(); } /* Bz, or Ma on the MLD API */
@@ -114,15 +122,20 @@ public:
   bool keep_on_channel();
   /* Host-side Block Ack reordering counters (rx_reorder.h). */
   const RxReorder::Stats &reorder_stats() const { return _reorder.stats(); }
-  /* Experimental A-MPDU sending to one AWDL peer (ForbiddenItlwm's
-   * -itlawdlcoexbatx): the peer's firmware station (the one receive Block Ack
-   * uses), an aggregation queue on TID 0 and firmware rate control for it. */
-  bool agg_available() const { return _aggq.count != 0; }
+  /* Production BE201 c107 listener TX A-MPDU path: virtual BSS_STA
+   * association, host ADDBA probe/direct fallback and per-peer HE80/VHT80
+   * TLC. Enabled by --aggregate and only on that card/firmware. */
+  bool be201_txagg() const { return _be201_txagg; }
+  bool agg_available() const { return _aggq.count != 0 && (!_card.be201_tx_agg || _be201_txagg); }
   bool agg_ready() const { return _agg_queue_enabled; }
   bool agg_setup(const uint8_t peer[6], bool vht80, bool mimo);
-  /* Falls back from experimental HE80 TX TLC to VHT80 if the peer/firmware gives no Block Acks. */
+  /* True while the current TX-TLC configuration uses HE80. */
   bool agg_using_he80() const { return _agg_he80_active; }
-  void agg_fallback_vht() { _he80_fallback = true; _agg_he80_active = false; }
+  /* Drain and retire on no new BA. True only for an immediate VHT80 retry. */
+  bool agg_note_no_ba(const uint8_t peer[6], uint64_t kept_acked = 0);
+  /* Stall or drain timeout: closes the old queue, then drops the peer
+   * station (RX BAID REMOVE + STA_REMOVE) so its TLC context is released. */
+  bool agg_reset_peer();
   /* Lets the firmware aggregate TID 0 (after the peer's ADDBA answer), or stops it. */
   bool agg_enable(bool on);
   /* Holds the peer's frames in the firmware while it is away from our channel. */
@@ -325,6 +338,19 @@ private:
     std::vector<DmaBuf> cmd_slot; /* data ring: one page per slot for the TX command */
     unsigned count = 0, qid = 0, cur = 0, tail = 0, queued = 0;
   };
+  bool _be201_txagg = false;
+  be201::TlcCache _tlc_cache;
+  /* Virtual BSS_STA association used by the BE201 TX A-MPDU path. In
+   * Concurrent mode the placeholder peer is station 3 on its own queue so it
+   * never collides with the real Wi-Fi AP (station 0, _staq). */
+  bool _vsta_assoc = false, _vsta_added = false, _vsta_queue = false;
+  uint8_t _vsta_sta = 0;
+  TxRing _vstaq; // Concurrent placeholder queue, never used for host TX.
+  bool virtual_sta_concurrent() const;
+  unsigned virtual_sta_id() const;
+  int associate_virtual_ap();
+  void virtual_sta_protect();
+  int virtual_sta_associate(unsigned sta, const uint8_t *peer);
   struct CmdSlot {
     bool pending = false, want_resp = false, narrow = false;
     std::vector<uint8_t> resp;
@@ -391,7 +417,7 @@ private:
   int monitor_smart_fifo(uint32_t state);
   /* MCAST_FILTER_CMD, pass-all, for `bssid` (broadcast: no BSS); caller holds the NIC lock. */
   static constexpr uint8_t kNoBss[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-  int mcast_filter(const uint8_t bssid[6]);
+  int mcast_filter(const uint8_t bssid[6], unsigned port = 0, bool checked = false);
   /* MLD API (Bz / BE200) */
   int mld_mac_cmd(uint32_t action, const uint8_t *address = nullptr);
   int mld_link_add();
@@ -405,14 +431,19 @@ private:
   int mld_sta_power(uint16_t flags, uint32_t timeout, uint8_t skip_dtim = 0);
   int mld_sta_cfg_ap(bool assoc);
   int sta_he_context(); /* STA_HE_CTXT_CMD (pre-Bz firmware), experimental Wi-Fi 6 */
+  int mld_sta_remove_baid(unsigned tid);
+  iwx_listener::StationMulticast _sta_multicast;
   int mld_sec_key_remove(uint32_t key_id, uint32_t key_flags);
   int disable_queue(uint8_t sta_id, uint8_t tid);
   /* Bz receive Block Ack: one firmware station per AWDL peer (stations
    * IWX_BZ_PEER_STA_ID..), and the firmware's BAID allocation/release. */
   int bz_peer_station(const uint8_t peer[6], bool tx_agg = false);
   int bz_peer_sta_cfg(unsigned sta, const uint8_t peer[6], bool tx_agg);
-  int bz_peer_tlc(unsigned sta, bool vht, bool two);
+  int bz_peer_tlc(unsigned sta, bool vht, bool two, bool he = false);
+  bool bz_retire_stale_tlc(int keep_slot);
   bool bz_peer_drop(unsigned slot);
+  bool bz_peer_remove(unsigned slot, bool notify_rx);
+  bool bz_peer_recycle_tlc(unsigned slot);
   /* Takes the A-MPDU queue off the peer station it is bound to (MLD listener). */
   bool bz_agg_queue_drop();
   void bz_recount_ba_tids();
@@ -521,7 +552,6 @@ private:
   bool _agg_tlc_vht = false;
   bool _agg_tlc_two = false;
   bool _agg_he80_active = false;
-  bool _he80_fallback = false;
   uint16_t _agg_seq = 0;
   uint32_t _ba_epoch = 0;
   AggStats _agg_stats;
@@ -615,6 +645,7 @@ private:
     uint64_t last_us = 0;
     bool tx_agg = false; /* the station carries the transmit A-MPDU limits */
     bool tx_tlc = false; /* the station has a firmware rate table (TLC) */
+    bool tlc_active = false; /* a TLC_MNG_CONFIG was sent; held until STA_REMOVE */
   };
   static constexpr unsigned kBzPeers = 4;
   /* Ma: peers from station 4, since 2 is the monitor (broadcast) station and
@@ -622,6 +653,7 @@ private:
    * to a station (hardware, 7E40, 2026-12-01). Bz keeps its numbering. */
   unsigned bz_peer_sta_id(unsigned slot) const;
   BzPeer _bz_peers[kBzPeers];
+  be201::PendingRxDelba _bz_rx_delba;
   unsigned _ba_logged = 0, _ba_rm_logged = 0;
   /* The listener link's session protection on Bz. */
   bool _session_on = false;

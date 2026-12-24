@@ -39,6 +39,13 @@ public:
     _pending.clear();
   }
   bool is_open(unsigned baid) const { return baid < kMaxBaid && _buf[baid] != nullptr; }
+  /* Current receive window, including sessions still awaiting their first MPDU. */
+  bool session_state(unsigned baid, uint16_t &ssn, uint16_t &window) const {
+    if (!is_open(baid)) return false;
+    ssn = _buf[baid]->head_sn & 0xfff;
+    window = _buf[baid]->size;
+    return true;
+  }
 
   /* One received MPDU with its descriptor's reorder data. False: no session
    * for its BAID, the caller delivers it. True: delivered (now or after the

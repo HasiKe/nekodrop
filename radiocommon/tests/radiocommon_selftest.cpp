@@ -9,9 +9,31 @@
 #include "dma_runs.h"
 #include "proxy.h"
 #include "radiocommon/radio_json.h"
+#include "rx_reorder.h"
 #include "wifi_scan_policy.h"
 
 namespace {
+
+void test_reorder_session_state() {
+  RxReorder r([](const RxFrame &) {});
+  uint16_t head = 0, window = 0;
+  assert(!r.session_state(RxReorder::kMaxBaid, head, window));
+  r.open(3, 0xfffe, 32);
+  assert(r.session_state(3, head, window) && head == 4094 && window == 32);
+  uint8_t bytes[26] = {0x88};
+  RxFrame f{};
+  f.data = bytes;
+  f.len = sizeof(bytes);
+  for (unsigned sn = 4094; sn <= 4095; ++sn) {
+    const unsigned next = (sn + 1) & 0xfff;
+    assert(r.frame(f, (3u << 24) | (sn << 12) | next, false, true, sn));
+    assert(r.session_state(3, head, window) && head == next && window == 32);
+  }
+  r.release(3, 12);
+  assert(r.session_state(3, head, window) && head == 12 && window == 32);
+  r.close(3);
+  assert(!r.session_state(3, head, window));
+}
 
 void test_radio_json_events() {
   using namespace radiocommon::npp;
@@ -143,11 +165,12 @@ void test_proxy_instance_selection() {
 } // namespace
 
 int main() {
+  test_reorder_session_state();
   test_wifi_scan_policy();
   test_radio_json_events();
   test_radio_json_commands();
   test_dma_runs_allocator();
   test_proxy_instance_selection();
-  std::printf("PASS: radiocommon_selftest (NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy + RegProxy instance selection)\n");
+  std::printf("PASS: radiocommon_selftest (RxReorder + NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy + RegProxy instance selection)\n");
   return 0;
 }

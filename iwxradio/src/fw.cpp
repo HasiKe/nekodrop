@@ -65,12 +65,10 @@ bool Firmware::load(const std::string &path, std::string &error) {
   size_t len = raw.size() - sizeof(*hdr);
 
   while (len >= sizeof(iwx_ucode_tlv)) {
-    iwx_ucode_tlv tlv;
-    std::memcpy(&tlv, data, sizeof(tlv));
-    const size_t tlv_len = le32toh(tlv.length);
-    const uint32_t type = le32toh(tlv.type);
-    len -= sizeof(tlv);
-    data += sizeof(tlv);
+    const size_t tlv_len = le32toh(u32_at(data + offsetof(iwx_ucode_tlv, length)));
+    const uint32_t type = le32toh(u32_at(data + offsetof(iwx_ucode_tlv, type)));
+    len -= sizeof(iwx_ucode_tlv);
+    data += sizeof(iwx_ucode_tlv);
     if (len < tlv_len) {
       error = "firmware truncated in TLV " + std::to_string(type);
       return false;

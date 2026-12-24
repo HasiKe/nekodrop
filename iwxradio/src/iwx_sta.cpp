@@ -173,7 +173,7 @@ int IwxDevice::mld_sta_mac_cmd(uint32_t action, bool assoc) {
     cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
     cmd.action = htole32(action);
     if (action == IWX_FW_CTXT_ACTION_REMOVE)
-      return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD), &cmd, sizeof(cmd), false, nullptr);
+      return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
     cmd.mac_type = htole32(IWX_FW_MAC_TYPE_BSS_STA);
     std::memcpy(cmd.local_mld_addr, _sta.addr, 6);
     cmd.filter_flags = htole32(IWX_MAC_CFG_FILTER_ACCEPT_GRP | (assoc ? 0u : IWX_MAC_CFG_FILTER_ACCEPT_BEACON));
@@ -199,7 +199,7 @@ int IwxDevice::mld_sta_link_add() {
   cmd.phy_id = htole32(IWX_FW_CTXT_INVALID);
   std::memcpy(cmd.local_link_addr, _sta.addr, 6);
   cmd.spec_link_id = 0;
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD), &cmd, sizeof(cmd), false, nullptr);
+  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
 }
 
 int IwxDevice::mld_sta_link_modify(bool active, uint32_t modify_mask) {
@@ -276,9 +276,10 @@ int IwxDevice::mld_sta_link_remove() {
   iwx_link_config_cmd cmd{};
   cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
   cmd.link_id = htole32(kStaLink);
+  if (_be201_txagg) cmd.mac_id = htole32(kStaMac);
   cmd.phy_id = htole32(IWX_FW_CTXT_INVALID);
   cmd.spec_link_id = 0;
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD), &cmd, sizeof(cmd), false, nullptr);
+  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
 }
 
 int IwxDevice::mld_sta_cfg_ap(bool assoc) {
@@ -305,7 +306,7 @@ int IwxDevice::mld_sta_cfg_ap(bool assoc) {
       cmd.htc_flags = htole32(sta_he::htc_flags(_sta.ap_he));
       if (_sta.ap_he.mac[2] & sta_he::kMac2AckEn) cmd.ack_enabled = htole32(1);
     }
-    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, size, false, nullptr);
+    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, size, _be201_txagg, nullptr);
   });
 }
 
@@ -315,12 +316,17 @@ int IwxDevice::mld_sec_key_remove(uint32_t key_id, uint32_t key_flags) {
   cmd.u.remove.sta_mask = htole32(1u << IWX_STATION_ID);
   cmd.u.remove.key_id = htole32(key_id);
   cmd.u.remove.key_flags = htole32(key_flags);
-  const int err = send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), false, nullptr);
+  const int err = send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
+  if (err && _be201_txagg) listener_require_reset();
   if (err) _log("station: MLD key remove refused (" + std::to_string(err) + ")");
   return err;
 }
 
 bool IwxDevice::sta_join(const StaParams &p) {
+  if (_be201_txagg && !virtual_sta_concurrent()) {
+    _log("station: virtual BSS association active, refusing concurrent STA join");
+    return false;
+  }
   if (use_mld()) {
     /* Normally the listener comes first. BE201 defers its MAC 0/link 0 until
      * after this station's link is active (docs/BE200.md §6). */
@@ -541,6 +547,11 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
       if (!err && late_listener()) _sta_assoc = true;
     }
     if (!err) err = mld_sta_cfg_ap(true);
+    if (!err && _be201_txagg) {
+      // The virtual BSS will occupy port 1. Program the associated AP first.
+      err = _sta_multicast.update(true, [&](unsigned port) { return mcast_filter(_sta.bssid, port, true); });
+      if (err) _log("station: MLD multicast filter refused (" + std::to_string(err) + ")");
+    }
     if (!err && (ax203_card() || late_listener() || _card.ma)) {
       /* AX203 / BE200 / BE201 / Ma: power save for the station: the firmware dozes
        * between the access point's beacons instead of dwelling on its channel,
@@ -550,9 +561,9 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
                                   IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK, 50000);
       iwx_device_power_cmd pw{};
       pw.flags = htole16(IWX_DEVICE_POWER_FLAGS_POWER_SAVE_ENA_MSK);
-      const int e2 = send_cmd(IWX_POWER_TABLE_CMD, &pw, sizeof(pw), false, nullptr);
-      _log(e || e2 ? "station: power save refused (MAC " + std::to_string(e) + ", device " +
-                         std::to_string(e2) + ")"
+      const int device_error = send_cmd(IWX_POWER_TABLE_CMD, &pw, sizeof(pw), false, nullptr);
+      _log(e || device_error ? "station: power save refused (MAC " + std::to_string(e) + ", device " +
+                         std::to_string(device_error) + ")"
                     : "station: power save on, the radio is free for AWDL");
     }
     if (err) {
@@ -743,7 +754,7 @@ bool IwxDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16
       _sta_gtk_mask &= static_cast<uint8_t>(~(1u << key_index));
     }
     const int err =
-        send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), false, nullptr);
+        send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
     nic_unlock();
     if (err) {
       _log("station: MLD key install refused (" + std::to_string(err) + ")");
@@ -834,7 +845,7 @@ bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rs
       _sta_igtk_id = 0;
     }
     const int err =
-        send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), false, nullptr);
+        send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
     nic_unlock();
     if (err) {
       _log("station: MLD integrity group key refused (" + std::to_string(err) + ")");
@@ -852,22 +863,27 @@ bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rs
 }
 
 /* A Block Ack session the AP ended (DELBA), or one about to be replaced. */
+// Called under the NIC lock. REMOVE needs no allocated BAID in its reply.
+int IwxDevice::mld_sta_remove_baid(unsigned tid) {
+  if (_be201_txagg) return bz_baid_remove(_sta_baid[tid], tid, IWX_STATION_ID);
+  const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD);
+  iwx_rx_baid_cfg_cmd cmd{};
+  cmd.action = htole32(IWX_RX_BAID_ACTION_REMOVE);
+  if (ver == 1) cmd.remove_v1.baid = htole32(_sta_baid[tid]);
+  else {
+    cmd.remove.sta_id_mask = htole32(1u << IWX_STATION_ID);
+    cmd.remove.tid = htole32(tid);
+  }
+  uint32_t baid = 0;
+  return send_cmd_status(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD),
+                         &cmd, sizeof(cmd), &baid);
+}
+
 bool IwxDevice::sta_remove_rx_ba(unsigned tid) {
   if (!_sta_sta_added || tid >= 8 || !((_sta_ba_tids >> tid) & 1)) return true;
   if (use_mld()) {
-    const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD);
-    iwx_rx_baid_cfg_cmd cmd{};
-    cmd.action = htole32(IWX_RX_BAID_ACTION_REMOVE);
-    if (ver == 1) {
-      cmd.remove_v1.baid = htole32(_sta_baid[tid]);
-    } else {
-      cmd.remove.sta_id_mask = htole32(1u << IWX_STATION_ID);
-      cmd.remove.tid = htole32(tid);
-    }
-    uint32_t baid = 0;
     if (!nic_lock()) return false;
-    const int err = send_cmd_status(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD),
-                                    &cmd, sizeof(cmd), &baid);
+    const int err = mld_sta_remove_baid(tid);
     nic_unlock();
     if (!err) {
       /* Buffered frames go up before the BAID can be reused. */
@@ -911,7 +927,7 @@ bool IwxDevice::sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window) {
    * number, and it dropped the AP's frames as stale before we ever saw them
    * (hardware, 2026-11-17: no internet after a while, "connected", every
    * counter clean). Replace it, as the AWDL side does. */
-  if ((_sta_ba_tids >> tid) & 1) sta_remove_rx_ba(tid);
+  if (((_sta_ba_tids >> tid) & 1) && !sta_remove_rx_ba(tid) && _be201_txagg) return false;
   if (use_mld()) {
     const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD);
     if (ver == IWX_FW_CMD_VER_UNKNOWN || ver < 1) return false;
@@ -1128,7 +1144,18 @@ bool IwxDevice::sta_rate_control() {
 void IwxDevice::sta_leave() {
   if (!_sta_phy_added && !_sta_mac_added && !_sta_binding_added && !_sta_link_added && !_sta_sta_added) return;
   if (use_mld()) {
+    if (_be201_txagg && virtual_sta_concurrent() && healthy() && !listener_suspend("station leave"))
+      return; // Only a firmware reset may reclaim uncertain listener resources.
     if (!_fw_error && nic_lock()) {
+      if (_be201_txagg) {
+        const int err = _sta_multicast.update(false, [&](unsigned port) { return mcast_filter(kNoBss, port, true); });
+        if (err) {
+          _log("station: MLD multicast clear refused (" + std::to_string(err) + ")");
+          listener_require_reset();
+          nic_unlock();
+          return;
+        }
+      }
       if (late_listener() && _sta_assoc) {
         /* Clear the MAC's association before removing its AP station, as in
          * iwlmld. BE201 FM can assert at STA_REMOVE while MAC 1 is associated. */
@@ -1154,21 +1181,13 @@ void IwxDevice::sta_leave() {
           _log("station: MLD could not cancel session protection (" + std::to_string(e) + ")");
       }
       if (_sta_sta_added && _sta_ba_tids && !_fw_error) {
-        const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD);
         for (unsigned tid = 0; tid < 8 && !_fw_error; tid++) {
           if (!((_sta_ba_tids >> tid) & 1)) continue;
-          iwx_rx_baid_cfg_cmd cmd{};
-          cmd.action = htole32(IWX_RX_BAID_ACTION_REMOVE);
-          if (ver == 1) cmd.remove_v1.baid = htole32(_sta_baid[tid]);
-          else {
-            cmd.remove.sta_id_mask = htole32(1u << IWX_STATION_ID);
-            cmd.remove.tid = htole32(tid);
-          }
-          uint32_t baid = 0;
-          if (const int e = send_cmd_status(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD),
-                                             &cmd, sizeof(cmd), &baid))
+          if (const int e = mld_sta_remove_baid(tid)) {
             _log("station: MLD could not remove Block Ack on TID " + std::to_string(tid) +
                  " (" + std::to_string(e) + ")");
+            if (_be201_txagg) listener_require_reset();
+          }
         }
       }
       /* Buffered frames go up before the firmware can reuse these BAIDs. */
@@ -1178,12 +1197,16 @@ void IwxDevice::sta_leave() {
         iwx_tx_path_flush_cmd f{};
         f.sta_id = htole32(IWX_STATION_ID);
         f.tid_mask = htole16(0xffff);
-        if (const int e = send_cmd(IWX_TXPATH_FLUSH, &f, sizeof(f), false, nullptr))
+        if (const int e = send_cmd(IWX_TXPATH_FLUSH, &f, sizeof(f), _be201_txagg, nullptr)) {
           _log("station: MLD could not flush before removing it (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       if (_sta_agg_queue_enabled && !_fw_error) {
-        if (const int e = disable_queue(IWX_STATION_ID, 0))
+        if (const int e = disable_queue(IWX_STATION_ID, 0)) {
           _log("station: MLD could not disable TX agg queue (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       if (_sta_sta_added && !_fw_error && (ax203_card() || late_listener() || _card.ma)) {
         /* Back to continuous awake before the station goes. */
@@ -1195,8 +1218,10 @@ void IwxDevice::sta_leave() {
           _log("station: MLD MAC power restore refused (" + std::to_string(e) + ")");
       }
       if (_sta_queue_enabled && !_fw_error) {
-        if (const int e = disable_queue(IWX_STATION_ID, IWX_MGMT_TID))
+        if (const int e = disable_queue(IWX_STATION_ID, IWX_MGMT_TID)) {
           _log("station: MLD could not disable queue (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       if (_sta_sta_added && !_fw_error) {
         if (_sta_ptk_flags) mld_sec_key_remove(0, _sta_ptk_flags);
@@ -1221,25 +1246,38 @@ void IwxDevice::sta_leave() {
         }
       }
       if (_sta_link_active && !_fw_error) {
-        if (const int e = mld_sta_link_modify(false, IWX_LINK_CONTEXT_MODIFY_ACTIVE))
+        if (const int e = mld_sta_link_modify(false, IWX_LINK_CONTEXT_MODIFY_ACTIVE)) {
           _log("station: MLD link deactivate refused (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       if (_sta_link_added && !_fw_error) {
-        if (const int e = mld_sta_link_remove())
+        if (const int e = mld_sta_link_remove()) {
           _log("station: MLD link remove refused (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       if (_sta_mac_added && !_fw_error) {
-        if (const int e = mld_sta_mac_cmd(IWX_FW_CTXT_ACTION_REMOVE, false))
+        if (const int e = mld_sta_mac_cmd(IWX_FW_CTXT_ACTION_REMOVE, false)) {
           _log("station: MLD MAC config remove refused (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       if (_sta_phy_added && !_fw_error) {
-        if (const int e = phy_cmd(kStaPhy, _sta.channel, 20, IWX_FW_CTXT_ACTION_REMOVE))
+        if (const int e = phy_cmd(kStaPhy, _sta.channel, 20, IWX_FW_CTXT_ACTION_REMOVE)) {
           _log("station: MLD PHY context remove refused (" + std::to_string(e) + ")");
+          if (_be201_txagg) listener_require_reset();
+        }
       }
       nic_unlock();
     } else if (late_listener()) {
       check_health();
       listener_require_reset();
+    }
+    if (_be201_txagg) {
+      if (!healthy()) return;
+      _sta_session_on = false;
+      _sta_session_sent_us = _sta_join_us = 0;
     }
     _sta_phy_added = _sta_mac_added = _sta_binding_added = _sta_link_added = _sta_link_active = false;
     _sta_sta_added = _sta_queue_enabled = _sta_agg_queue_enabled = _sta_agg_active = _sta_assoc = _sta_tlc = _sta_session_prot = _sta_mfp = false;

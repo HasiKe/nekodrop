@@ -5,11 +5,13 @@
  * (tests/radio_backend_test.h).
  * Usage: iwx_selftest <firmware dir> */
 #include <cstdio>
+#include <deque>
 #include <string>
 
 #include "../src/iwxreg.h"
 #include "../src/iwx_igtk_cmd.h"
 #include "../src/iwx_mld_cmd.h"
+#include "../src/be201_tx_agg.h"
 #include "../src/iwx_channel.h"
 #include "../src/iwx_pci.h"
 #include "../src/iwx_soc.h"
@@ -129,8 +131,8 @@ int main(int argc, char **argv) {
     // Windows negotiated GCMP-256. Only a mixed AP can offer us CCMP-128.
     WifiBeacon beacon;
     if (beacon.offers_ccmp128()) failures++;
-    for (uint8_t group : {4, 9}) {
-      for (uint8_t second : {4, 9}) {
+    for (uint8_t group : {uint8_t{4}, uint8_t{9}}) {
+      for (uint8_t second : {uint8_t{4}, uint8_t{9}}) {
         std::vector<uint8_t> frame(36);
         frame.insert(frame.end(), {48, 22, 1, 0, 0, 15, 172, group, 2, 0, 0, 15, 172, 9,
                                    0, 15, 172, second, 1, 0, 0, 15, 172, 2});
@@ -189,6 +191,20 @@ int main(int argc, char **argv) {
   EXPECT_SIZE(iwx_sec_key_cmd, 80);          /* SEC_KEY_CMD_API_S_VER_1 */
   EXPECT_SIZE(iwx_tlc_config_cmd_v4, 28);    /* TLC_MNG_CONFIG_CMD_API_S_VER_4 */
   EXPECT_SIZE(iwx_mac_config_cmd_v4, 56);
+  static_assert(offsetof(iwx_mac_config_cmd_v4, nic_not_ack_enabled) == 0x20);
+  static_assert(offsetof(iwx_mac_config_cmd_v4, client.is_assoc) == 0x24);
+  static_assert(offsetof(iwx_mac_config_cmd_v4, client.assoc_id) == 0x28);
+  static_assert(offsetof(iwx_link_config_cmd, modify_mask) == 0x18);
+  static_assert(offsetof(iwx_link_config_cmd, cck_rates) == 0x24);
+  static_assert(offsetof(iwx_link_config_cmd, ofdm_rates) == 0x28);
+  static_assert(offsetof(iwx_link_config_cmd, qos_flags) == 0x38);
+  static_assert(offsetof(iwx_link_config_cmd, ac) == 0x3c && sizeof(iwx_ac_qos) == 8);
+  static_assert(offsetof(iwx_sta_cfg_cmd_v3, ack_enabled) == 0x30);
+  static_assert(offsetof(iwx_sta_cfg_cmd_v3, tx_ampdu_spacing) == 0x38);
+  static_assert(offsetof(iwx_sta_cfg_cmd_v3, tx_ampdu_max_size) == 0x3c);
+  static_assert(offsetof(iwx_sta_cfg_cmd_v3, sp_length) == 0x40);
+  static_assert(offsetof(iwx_tlc_config_cmd_v6, ht_rates) == 0x10);
+  static_assert(offsetof(iwx_tlc_config_cmd_v6, max_mpdu_len) == 0x28);
   EXPECT_SIZE(iwx_sta_cfg_cmd_v3, 112);
   EXPECT_SIZE(iwx_tlc_config_cmd_v6, 44);
   EXPECT_SIZE(iwx_mac_power_cmd_v3, 20);
@@ -289,7 +305,7 @@ int main(int argc, char **argv) {
       failures++;
     }
     /* A-MPDU sending on the MLD listener: the BE211 (measured) and the BE200
-     * (experimental). The BE201, the E440 GF and AX203 keep single MPDUs. */
+     * (experimental). BE201 opts in only after the runtime ABI check. E440 GF and AX203 stay single. */
     if (!be211_card.mld_tx_agg || !be200_card.mld_tx_agg || late_card.mld_tx_agg || late_7740_card.mld_tx_agg ||
         e440_gf_card.mld_tx_agg || ax203_card.mld_tx_agg || qu_card.mld_tx_agg || so_card.mld_tx_agg) {
       std::printf("FAIL mld_tx_agg is BE211 WH and BE200 only\n");
@@ -363,7 +379,8 @@ int main(int argc, char **argv) {
   {
     const CardInfo c = cards::select(0x272B, 0x470, 0x00112000);
     if (!c.known || !c.ax210 || !c.bz || c.integrated || c.xtal_latency != 12000 ||
-        !c.low_latency_xtal || c.tested || cards::family_device("be200") != 0x272B) {
+        !c.low_latency_xtal || c.tested || c.be201_tx_agg ||
+        cards::family_device("be200") != 0x272B) {
       std::printf("FAIL BE200 transport parameters or family_device(\"be200\")\n");
       failures++;
     }
@@ -379,6 +396,7 @@ int main(int argc, char **argv) {
         be201_card.integrated != c.integrated || be201_card.xtal_latency != c.xtal_latency ||
         be201_card.ltr_delay != c.ltr_delay || be201_card.low_latency_xtal != c.low_latency_xtal ||
         be201_card.imr != c.imr || !be201_card.pnvm.empty() || be201_card.tested ||
+        !be201_card.be201_tx_agg || c.be201_tx_agg ||
         be201_card.name != "Intel(R) Wi-Fi 7 BE201 320MHz") {
       std::printf("FAIL BE201 (8086:A840) transport parameters, PNVM, tested flag or name\n");
       failures++;
@@ -390,6 +408,7 @@ int main(int argc, char **argv) {
       failures++;
     }
     if (!be201_7740.known || !be201_7740.late_listener || be201_7740.tested || !be201_7740.pnvm.empty() ||
+        !be201_7740.be201_tx_agg ||
         be201_7740.ax210 != be201_card.ax210 || be201_7740.bz != be201_card.bz ||
         be201_7740.integrated != be201_card.integrated || be201_7740.xtal_latency != be201_card.xtal_latency ||
         be201_7740.ltr_delay != be201_card.ltr_delay || be201_7740.low_latency_xtal != be201_card.low_latency_xtal ||
@@ -525,13 +544,25 @@ int main(int argc, char **argv) {
         std::memcpy(&link, reinterpret_cast<const uint8_t *>(&cmd) + 4, sizeof(link));
         return std::pair{size, link};
       };
-      const bool ok = mac == 4 && mld_cmd::mac(mac, mac_size) == 56 && mld_cmd::mac(3, mac_size) == 52 &&
+      const auto eligible = [&](uint16_t device, unsigned rev, bool aggregate) {
+        const auto card = cards::select(device, rev, 0x00112000);
+        return be201::eligible(card.bz && card.late_listener && card.be201_tx_agg, aggregate,
+                               device, card.firmware, be201.version, mac,
+                               be201.cmd_version(IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD), sta,
+                               be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_SCD_QUEUE_CONFIG_CMD),
+                               be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD));
+      };
+      const bool ok = eligible(0xa840, 0x460, true) && eligible(0xa840, 0x4b0, true) &&
+          eligible(0x7740, 0x460, true) && eligible(0x7740, 0x4b0, true) &&
+          !eligible(0xa840, 0x460, false) && !eligible(0x7740, 0x460, false) &&
+          mac == 4 && mld_cmd::mac(mac, mac_size) == 56 && mld_cmd::mac(3, mac_size) == 52 &&
           sta == 3 && mld_cmd::station(sta, 0, station) == std::pair{size_t(112), 1u} &&
           mld_cmd::station(sta, 1, station) == std::pair{size_t(112), 2u} &&
           mld_cmd::station(4, 1, station) == std::pair{size_t(104), 1u} &&
           mld_cmd::station(2, 1, station) == std::pair{size_t(104), 1u} &&
           mld_cmd::station(IWX_FW_CMD_VER_UNKNOWN, 0, station) == std::pair{size_t(96), 0u} &&
           be201.cmd_version(IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD) == 8 &&
+          be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_SCD_QUEUE_CONFIG_CMD) == 3 &&
           mld_cmd::station_tlc_v6(be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD), false) &&
           be201.cmd_version(IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3 &&
           be201.cmd_version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 18;
@@ -579,6 +610,436 @@ int main(int argc, char **argv) {
       failures++;                                                                           \
     }                                                                                       \
   } while (0)
+    {
+      CHECK(be201::probe_direct(4, true, false, false) && !be201::probe_direct(3, true, false, false) &&
+            !be201::probe_direct(4, false, false, false) && !be201::probe_direct(4, true, true, false) &&
+            !be201::probe_direct(4, true, false, true),
+            "BE201 direct probe requires four unanswered requests and the last response interval");
+      {
+        iwx_mac_config_cmd_v4 mac{};
+        mac.action = IWX_FW_CTXT_ACTION_ADD;
+        mac.filter_flags = 0x0f;
+        mac.nic_not_ack_enabled = 1;
+        mac.client.is_assoc = 1;
+        mac.client.assoc_id = 7;
+        mld_cmd::be201_virtual_mac(mac, false);
+        CHECK(mac.mac_type == IWX_FW_MAC_TYPE_BSS_STA && mac.filter_flags == 0x0e &&
+              mac.he_support == 1 && !mac.nic_not_ack_enabled && !mac.client.is_assoc &&
+              !mac.client.assoc_id,
+              "BE201 virtual BSS ADD is unassociated BSS_STA with 0x0e filter and HE support");
+        mac.action = IWX_FW_CTXT_ACTION_MODIFY;
+        mld_cmd::be201_virtual_mac(mac, true);
+        CHECK(mac.client.is_assoc == 1 && mac.client.assoc_id == 1,
+              "BE201 virtual BSS MODIFY associates with AID 1");
+        iwx_sta_cfg_cmd_v3 peer{};
+        mld_cmd::be201_virtual_peer(peer, false);
+        CHECK(!peer.assoc_id && !peer.mimo && peer.ack_enabled == 1 &&
+              peer.tx_ampdu_spacing == 4 && peer.tx_ampdu_max_size == 7 && !peer.mfp && !peer.sp_length,
+              "BE201 placeholder peer starts unassociated with A-MPDU limits");
+        peer = {};
+        mld_cmd::be201_virtual_peer(peer, true);
+        CHECK(peer.assoc_id == 1 && peer.mimo == 1 && peer.ack_enabled == 1 &&
+              peer.tx_ampdu_spacing == 4 && peer.tx_ampdu_max_size == 7 && !peer.mfp,
+              "BE201 associated peer uses AID 1, MIMO and A-MPDU limits");
+        iwx_link_config_cmd link{};
+        mld_cmd::listener_edca(link);
+        mld_cmd::virtual_link(link);
+        const iwx_ac_qos expected[] = {{15, 1023, 7, 2, 0}, {15, 1023, 3, 4, 0},
+                                       {7, 15, 2, 8, 3008}, {3, 7, 2, 16, 1504}};
+        CHECK(link.qos_flags == 3 && !std::memcmp(link.ac, expected, sizeof(expected)) &&
+              !std::memcmp(link.ibss_bssid_addr, "\0\0\0\0\0\0", 6),
+              "BE201 virtual link keeps the IBSS address clear and uses HT QoS/EDCA wire bytes");
+        iwx_link_config_cmd rate_link{};
+        rate_link.cck_rates = 0;
+        rate_link.ofdm_rates = 0x00ff;
+        rate_link.short_slot = 1;
+        rate_link.qos_flags = 3;
+        CHECK(!rate_link.cck_rates && rate_link.ofdm_rates == 0x00ff && rate_link.short_slot &&
+              rate_link.qos_flags == 3, "BE201 5 GHz rate wire values");
+      }
+      {
+        iwx_tlc_config_cmd_v6 he6{};
+        he6.mode = 0;
+        he6.sgi_ch_width_supp = 7;
+        mld_cmd::tlc_he(he6, true);
+        iwx_tlc_config_cmd_v6 vht6{};
+        vht6.mode = 0;
+        vht6.sgi_ch_width_supp = 0;
+        mld_cmd::tlc_vht(vht6, true);
+        CHECK(he6.mode == IWX_TLC_MNG_MODE_HE && !he6.sgi_ch_width_supp &&
+              he6.ht_rates[0][IWX_TLC_MCS_PER_BW_80] == 0x0ff0 &&
+              he6.ht_rates[1][IWX_TLC_MCS_PER_BW_80] == 0x0ff0,
+              "BE201 HE80 TLC uses mode 3, sgi 0 and 2SS MCS 4..11");
+        CHECK(vht6.mode == IWX_TLC_MNG_MODE_VHT && vht6.sgi_ch_width_supp == 7 &&
+              vht6.ht_rates[0][IWX_TLC_MCS_PER_BW_80] == 0x03f0 &&
+              vht6.ht_rates[1][IWX_TLC_MCS_PER_BW_80] == 0x03f0,
+              "BE201 VHT80 TLC uses mode 2, sgi 7 and 2SS MCS 4..9");
+        iwx_tlc_config_cmd_v6 one{};
+        mld_cmd::tlc_he(one, false);
+        CHECK(one.ht_rates[0][IWX_TLC_MCS_PER_BW_80] == 0x0ff0 &&
+              !one.ht_rates[1][IWX_TLC_MCS_PER_BW_80],
+              "BE201 HE80 TLC leaves the second stream empty on a 1SS radio");
+      }
+      CHECK(be201::rx_amsdu_supported(true, 8192) && !be201::rx_amsdu_supported(true, 4096) &&
+            !be201::rx_amsdu_supported(false, 8192),
+            "RX A-MSDU is advertised only with --he80 and 8 KiB DMA buffers");
+      {
+        const uint8_t a[6] = {2, 1}, b[6] = {2, 2};
+        be201::TxDemand tx;
+        bool early = false;
+        for (unsigned i = 1; i <= 23; ++i) {
+          early |= tx.note(a, 1500, i);
+          early |= tx.note(b, 1500, i);
+          early |= tx.note(a, 90, i);
+        }
+        CHECK(!early && tx.note(a, 1200, 24) && !tx.note(b, 1500, 100002),
+              "BE201 TX requires 24 payloads within 100 ms for one MAC");
+        tx.failed(a, 100003);
+        bool blocked = true, other = false;
+        for (unsigned i = 0; i < 24; ++i) {
+          blocked &= !tx.note(a, 1500, 2600002);
+          other |= tx.note(b, 1500, 2600002);
+        }
+        for (unsigned i = 0; i < 23; ++i) blocked &= !tx.note(a, 1500, 2600003);
+        CHECK(blocked && other && tx.note(a, 1500, 2600003),
+              "BE201 TX cooldown is per MAC and requires fresh demand after 2.5 s");
+        CHECK(be201::can_switch(500000, 0, 0) && !be201::can_switch(499999, 0, 0) &&
+              !be201::can_switch(500000, 1, 0) && !be201::can_switch(500000, 0, 1),
+              "BE201 queue preemption requires 500 ms idle and both queues empty");
+        CHECK(!be201::can_setup(1, 1000000, 33) && be201::can_setup(1, 1000001, 33) &&
+              be201::can_setup(1, 2, 0), "BE201 queue drain has bounded wait before forced removal");
+      }
+      {
+        RadioAggStats stats{};
+        stats.frames = 163;
+        stats.singles = 130;
+        stats.singles_ok = 128;
+        stats.singles_fail = 2;
+        CHECK(!be201::begin_session(stats, 33) && stats.frames == 163 &&
+              be201::begin_session(stats, 0) && !stats.frames && !stats.singles &&
+              !stats.singles_ok && !stats.singles_fail,
+              "BE201 TX session counters reset only after drain");
+        CHECK(!be201::stalled(true, 63, 0) && be201::stalled(true, 64, 0) &&
+              !be201::stalled(true, 64, 1) && !be201::stalled(false, 127, 0) &&
+              be201::stalled(false, 128, 0) && !be201::stalled(false, 128, 1),
+              "BE201 zero acknowledgements stall after 64 HE or 128 VHT completions");
+        CHECK(be201::valid_progress(0, 2, 2) && !be201::valid_progress(1, 2, 2) &&
+              !be201::valid_progress(0, 0, 2) && !be201::valid_progress(0, 3, 2),
+              "BE201 ignores duplicate, wrong TID and out-of-window completions");
+        for (unsigned fail = 0; fail < 3; ++fail) {
+          std::string order;
+          const bool released = be201::release_queue(3,
+              [&] { order += 'F'; return fail != 1; },
+              [&] { order += 'R'; return fail != 2; });
+          CHECK(released == (fail == 0) && order == (fail == 1 ? "F" : "FR"),
+                "BE201 failed flush blocks REMOVE and failed REMOVE is never repeated");
+        }
+        CHECK(be201::release_queue(0, [] { return false; }, [] { return true; }),
+              "BE201 empty queue skips flush");
+        be201::CompletionWatch watch;
+        CHECK(!watch.expired(10, 64, 64) &&
+              !watch.expired(5000009, 64, 64) && watch.expired(5000010, 64, 64) &&
+              !watch.expired(5000011, 64, 63) && !watch.expired(1, 64, 63) &&
+              !watch.expired(6000000, 64, 0),
+              "BE201 lost completions time out, progress, clock rollback and idle reset the timer");
+        CHECK(!watch.expired(16000000, 65, 1) && !watch.expired(16500000, 65, 1) &&
+              !watch.expired(20500000, 66, 1) && !watch.expired(25000000, 67, 1) &&
+              !watch.expired(31000000, 67, 0),
+              "BE201 idle gap, channel visits and sparse completions do not trip the watchdog");
+        CHECK(!be201::unsent_delba_expired(1000099, 100, 0) &&
+              be201::unsent_delba_expired(1000100, 100, 0) &&
+              !be201::unsent_delba_expired(1000100, 100, 1) &&
+              !be201::unsent_delba_expired(99, 100, 0),
+              "BE201 DELBA expires even when its first submission never gets a ring slot");
+        const uint8_t ap[6] = {2, 1, 2, 3, 4, 5};
+        const uint8_t none[6] = {255, 255, 255, 255, 255, 255};
+        static_assert(IWX_MAX_PORT_ID_NUM == 2);
+        constexpr auto header = sizeof(iwx_rx_packet);
+        CHECK(mld_cmd::valid_reply(IWX_DATA_PATH_GROUP, header) &&
+              mld_cmd::valid_reply(IWX_DATA_PATH_GROUP, header + sizeof(iwx_rx_baid_cfg_resp)) &&
+              !mld_cmd::valid_reply(IWX_DATA_PATH_GROUP | IWX_CMD_FAILED_MSK, header) &&
+              !mld_cmd::valid_reply(IWX_DATA_PATH_GROUP, header - 1) &&
+              !mld_cmd::valid_reply(IWX_DATA_PATH_GROUP, IWX_CMD_RESP_MAX + 1),
+              "MLD key and BAID removal accept header-only success and reject failed or invalid replies");
+        alignas(4) uint8_t real_buf[sizeof(iwx_mcast_filter_cmd)]{}, virtual_buf[sizeof(iwx_mcast_filter_cmd)]{};
+        auto &real_filter = *reinterpret_cast<iwx_mcast_filter_cmd *>(real_buf);
+        auto &virtual_filter = *reinterpret_cast<iwx_mcast_filter_cmd *>(virtual_buf);
+        iwx_listener::StationMulticast station;
+        unsigned writes = 0;
+        auto clear = [&](unsigned port) {
+          ++writes;
+          mld_cmd::multicast_all(real_filter, none, port);
+          return 0;
+        };
+        CHECK(station.update(true, [](unsigned) { return 1; }) && !station.update(false, clear) && !writes,
+              "BE201 rejected AP filter needs no cleanup");
+        CHECK(!station.update(true, [&](unsigned port) {
+          mld_cmd::multicast_all(real_filter, ap, port);
+          return 0;
+        }) && station.installed, "BE201 installs AP filter before listener creation");
+        mld_cmd::multicast_all(virtual_filter, mld_cmd::kVirtualBssid, be201::filter_port(true));
+        CHECK(sizeof(real_filter) == 12 && virtual_filter.port_id == 1 && virtual_filter.filter_own &&
+              virtual_filter.pass_all && !virtual_filter.count && !std::memcmp(virtual_filter.bssid, mld_cmd::kVirtualBssid, 6),
+              "BE201 virtual multicast command selects a second pass-all BSS");
+        mld_cmd::multicast_all(virtual_filter, none, be201::filter_port(true));
+        CHECK(!real_filter.port_id && real_filter.pass_all && !std::memcmp(real_filter.bssid, ap, 6) &&
+              virtual_filter.port_id == 1 && !std::memcmp(virtual_filter.bssid, none, 6) && !be201::filter_port(false),
+              "BE201 Concurrent virtual BSS leaves the Wi-Fi multicast port intact");
+        auto uncertain = station;
+        CHECK(uncertain.update(false, [](unsigned) { return 1; }) && uncertain.installed,
+              "BE201 failed AP filter clear retains ownership until reset");
+        CHECK(!station.update(false, clear) && !station.installed && !station.update(false, clear) &&
+              writes == 1 && !real_filter.port_id && !std::memcmp(real_filter.bssid, none, 6),
+              "BE201 station leave clears port zero exactly once after virtual teardown");
+        constexpr auto fw = "iwlwifi-bz-b0-fm-c0-c107.ucode";
+        CHECK(be201::eligible(true, true, 0xa840, fw, "107.1", 4, 8, 3, 3, 6) &&
+              be201::eligible(true, true, 0x7740, fw, "107.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(false, true, 0xa840, fw, "107.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(true, false, 0xa840, fw, "107.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(true, true, 0x272b, fw, "107.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(true, true, 0xe440, fw, "107.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(true, true, 0xa840, fw, "100.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(true, true, 0xa840, fw, "107.1", 4, 8, 3, 3, 5),
+              "BE201 virtual BSS requires FM, aggregate, c107 and matching command ABI");
+      }
+      {
+        be201::TlcCache cache;
+        const uint8_t iphone[6] = {1, 2, 3, 4, 5, 6};
+        const uint8_t imac[6] = {6, 5, 4, 3, 2, 1};
+        const uint8_t locked[6] = {7, 7, 7, 7, 7, 7};
+        const uint8_t late_lock[6] = {8, 8, 8, 8, 8, 8};
+        const uint8_t vht_peer[6] = {9, 9, 9, 9, 9, 9};
+        uint64_t acked = 0;
+        unsigned retires = 0;
+        CHECK(!cache.finish_stall(imac, 1, true, acked, [&] { ++retires; return false; }) &&
+              !cache.vht_only(imac) &&
+              !cache.finish_stall(imac, 2, true, acked, [&] { ++retires; ++acked; return true; }) &&
+              cache.he_ok(imac) && !cache.vht_only(imac),
+              "BE201 retirement failure or BA during forced queue removal prevents downgrade");
+        acked = 0;
+        retires = 0;
+        const auto retire = [&] { ++retires; return true; };
+        CHECK(!cache.finish_stall(imac, 3, true, acked, retire) &&
+              retires == 1 && cache.he_ok(imac) && !cache.vht_only(imac),
+              "BE201 locked HE peer retires on a later stall without losing HE80");
+        CHECK(cache.prefer_he(iphone, 10) && cache.prefer_he(imac, 10) && !cache.vht_only(iphone),
+              "BE201 TLC cache allows HE80 for every new peer");
+        retires = 0;
+        CHECK(cache.finish_stall(iphone, 20, true, acked, retire) &&
+              retires == 1 && cache.vht_only(iphone) &&
+              !cache.prefer_he(iphone, 30) && cache.prefer_he(imac, 30),
+              "BE201 HE80 no-BA stall downgrades only that MAC to VHT80");
+        retires = 0;
+        CHECK(!cache.finish_stall(iphone, 31, false, acked, retire) &&
+              retires == 1 && cache.vht_only(iphone) && !cache.he_ok(iphone),
+              "BE201 VHT80 stall retires the station and preserves VHT-only mode");
+        acked = 1;
+        retires = 0;
+        CHECK(!cache.finish_stall(imac, 32, true, acked, retire) &&
+              !cache.finish_stall(iphone, 33, false, acked, retire) &&
+              !retires && cache.he_ok(imac) && cache.vht_only(iphone),
+              "BE201 late BA during drain preserves HE and VHT stations");
+        const uint64_t kept = 2614;
+        acked = kept;
+        CHECK(!cache.finish_stall(imac, 34, true, acked, retire, kept) &&
+              retires == 1 && cache.he_ok(imac) && !cache.vht_only(imac),
+              "BE201 historical BAs do not prevent retirement on a kept-session stall");
+        retires = 0;
+        CHECK(!cache.finish_stall(iphone, 35, false, acked, [&] { ++acked; return retire(); }, kept) &&
+              retires == 1 && acked > kept && cache.vht_only(iphone),
+              "BE201 kept-session BA during retirement remains visible for cooldown decisions");
+        retires = 0;
+        CHECK(!cache.finish_stall(imac, 36, true, acked, retire, kept) && !retires && cache.he_ok(imac),
+              "BE201 new BA during kept-session drain preserves the station");
+        CHECK(!cache.note_no_ba(iphone, 40, true, 0) && !cache.note_no_ba(iphone, 40, false, 0),
+              "BE201 a downgraded peer stays VHT80 and a VHT80 stall is not an HE downgrade");
+        CHECK(cache.prefer_he(locked, 50), "BE201 locked peer starts on HE80");
+        cache.note_ba(locked, 60, true);
+        CHECK(cache.he_ok(locked) && !cache.vht_only(locked) && cache.prefer_he(locked, 70) &&
+              !cache.note_no_ba(locked, 80, true, 0),
+              "BE201 a real Block Ack under HE80 locks the MAC to HE80");
+        CHECK(cache.prefer_he(late_lock, 90) && !cache.note_no_ba(late_lock, 95, true, 3) &&
+              cache.he_ok(late_lock),
+              "BE201 HE80 Block Ack observed at a stall check locks instead of downgrading");
+        CHECK(cache.prefer_he(vht_peer, 100) && !cache.note_no_ba(vht_peer, 110, false, 0) &&
+              !cache.vht_only(vht_peer) && cache.prefer_he(vht_peer, 120),
+              "BE201 VHT80 no-BA stall does not mark an HE80-capable peer as VHT-only");
+        be201::TlcCache lru;
+        uint8_t first[6] = {0xcc, 0, 0, 0, 0, 1};
+        CHECK(lru.prefer_he(first, 1), "BE201 TLC cache starts with an empty entry");
+        lru.note_no_ba(first, 1, true, 0);
+        uint8_t m2[6] = {0xcc, 0, 0, 0, 0, 2};
+        uint8_t m3[6] = {0xcc, 0, 0, 0, 0, 3};
+        for (unsigned i = 2; i <= 16; ++i) {
+          uint8_t m[6] = {0xcc, 0, 0, 0, 0, static_cast<uint8_t>(i)};
+          lru.prefer_he(m, i);
+        }
+        CHECK(lru.vht_only(first) && lru.prefer_he(m2, 50) && lru.prefer_he(m3, 51),
+              "BE201 TLC cache retains 16 peers and touches them for LRU order");
+        uint8_t m17[6] = {0xcc, 0, 0, 0, 0, 17};
+        lru.prefer_he(m17, 60);
+        CHECK(!lru.find(first) && lru.find(m17) && lru.find(m2) && lru.find(m3),
+              "BE201 TLC cache evicts the least recently used peer after 16 entries");
+        uint8_t m4[6] = {0xcc, 0, 0, 0, 0, 4};
+        uint8_t m18[6] = {0xcc, 0, 0, 0, 0, 18};
+        lru.prefer_he(m18, 70);
+        CHECK(lru.find(m2) && lru.find(m3) && lru.find(m17) && lru.find(m18) && !lru.find(m4),
+              "BE201 TLC cache keeps recently touched peers on eviction");
+      }
+      {
+        /* Zero-cooldown HE80 -> VHT80 retry, then normal exponential backoff. */
+        be201::TxDemand d;
+        const uint8_t a[6] = {1}, b[6] = {2};
+        bool ready = false;
+        for (unsigned i = 0; i < 24; ++i) ready = d.note(a, 1500, 1000 + i);
+        CHECK(ready && d.existing(a) && d.existing(a)->failures == 0,
+              "BE201 fresh burst starts with an HE80 attempt");
+        d.retry_now(a, 2000);
+        CHECK(d.existing(a)->retry == 2000 && d.existing(a)->failures == 0,
+              "BE201 HE80 downgrade uses zero cooldown and no failure count");
+        ready = false;
+        for (unsigned i = 0; i < 24; ++i) ready = d.note(a, 1500, 2000);
+        CHECK(ready, "BE201 fresh demand retries immediately after zero cooldown");
+        d.failed(a, 3000);
+        CHECK(d.existing(a)->retry == 3000 + 2500000, "BE201 VHT80 first stall waits 2.5 s");
+        bool burst = false;
+        for (unsigned i = 0; i < 24; ++i) burst = d.note(a, 1500, 3000 + 2500000);
+        CHECK(burst, "BE201 VHT80 retries after the first backoff");
+        d.failed(a, 10000000);
+        CHECK(d.existing(a)->retry == 10000000 + 10000000, "BE201 VHT80 second stall waits 10 s");
+        d.failed(a, 30000000);
+        CHECK(d.existing(a)->retry == 30000000 + 30000000, "BE201 VHT80 third stall waits 30 s");
+        bool early = false;
+        for (unsigned i = 0; i < 24; ++i) early |= d.note(a, 1500, 60000000 - 1);
+        CHECK(!early, "BE201 30 s backoff blocks fresh demand early");
+        ready = false;
+        for (unsigned i = 0; i < 24; ++i) ready = d.note(a, 1500, 60000000);
+        CHECK(ready, "BE201 backoff expires after 30 s");
+        bool other = false;
+        for (unsigned i = 0; i < 24; ++i) other = d.note(b, 1500, 100000000);
+        CHECK(other && d.existing(a)->failures == 3,
+              "BE201 independent MAC demand preserves another peer's backoff");
+        d.retry_now(a, 100000001);
+        CHECK(d.note(a, 1200, 100000002) && !d.existing(a)->failures,
+              "BE201 downgrade needs no second burst");
+        d.failed(a, UINT64_MAX - 10);
+        CHECK(!d.note(a, 1500, UINT64_MAX - 1) && !d.note(a, 1500, 1) &&
+              !d.existing(a)->retry && !be201::can_setup(100, 1, 1),
+              "BE201 cooldown saturates and clock rollback cannot force queue reuse");
+      }
+      {
+        /* Single AWDL TX-TLC slot: retire the previous TLC peer before
+         * configuring another, but reuse the same peer at zero cost. */
+        struct TlcPeer { bool used = false; bool tlc_active = false; };
+        TlcPeer peers[4]{};
+        unsigned retired[4]{};
+        peers[0].used = true;
+        peers[0].tlc_active = true;
+        CHECK(be201::tlc_slots_to_retire(peers, 0, retired, 4) == 0,
+              "BE201 TLC: same peer reuses its slot without STA_REMOVE");
+        CHECK(be201::tlc_slots_to_retire(peers, 1, retired, 4) == 1 && retired[0] == 0,
+              "BE201 TLC: previous TLC peer is retired before configuring another peer");
+        peers[1].used = true; /* RX-only peer: no TLC_MNG_CONFIG yet */
+        CHECK(be201::tlc_slots_to_retire(peers, 2, retired, 4) == 1 && retired[0] == 0,
+              "BE201 TLC: RX-only peer holds no TLC slot and is not retired");
+        peers[0] = {};
+        peers[1].tlc_active = true;
+        peers[2].used = true;
+        peers[2].tlc_active = true;
+        CHECK(be201::tlc_slots_to_retire(peers, 3, retired, 4) == 2 && retired[0] == 1 &&
+              retired[1] == 2, "BE201 TLC: every stale TLC peer is collected, never the new slot");
+        TlcPeer pool[4]{};
+        const auto activate = [&](unsigned slot) -> unsigned {
+          unsigned out[4]{};
+          const unsigned n = be201::tlc_slots_to_retire(pool, static_cast<int>(slot), out, 4);
+          for (unsigned i = 0; i < n; i++) pool[out[i]] = {};
+          pool[slot].used = true;
+          pool[slot].tlc_active = true;
+          return n;
+        };
+        CHECK(activate(0) == 0 && activate(0) == 0, "BE201 TLC: repeated same-peer TX does not retire");
+        CHECK(activate(1) == 1 && !pool[0].used && !pool[0].tlc_active && pool[1].tlc_active,
+              "BE201 TLC: switching 0 -> 1 retires 0");
+        CHECK(activate(2) == 1 && !pool[1].used && pool[2].tlc_active,
+              "BE201 TLC: switching 1 -> 2 retires 1");
+        CHECK(activate(3) == 1 && !pool[2].used && pool[3].tlc_active,
+              "BE201 TLC: switching 2 -> 3 retires 2");
+        CHECK(activate(0) == 1 && !pool[3].used && pool[0].tlc_active,
+              "BE201 TLC: switching back 3 -> 0 retires 3");
+      }
+      {
+        /* HE80 -> VHT80 downgrade keeps the same peer address: without an
+         * explicit retirement the old HE TLC slot survives the VHT80 retry. */
+        struct TlcPeer { bool used = false; bool tlc_active = false; };
+        TlcPeer peers[4]{};
+        peers[2].used = true;
+        peers[2].tlc_active = true;
+        unsigned retired[4]{};
+        CHECK(be201::tlc_slots_to_retire(peers, 2, retired, 4) == 0 &&
+              be201::downgrade_retire_slot(peers, 2, true) == 2,
+              "BE201 HE80 -> VHT80 downgrade retires the old peer TLC slot");
+        CHECK(be201::downgrade_retire_slot(peers, 2, false) == -1 &&
+              be201::downgrade_retire_slot(peers, -1, true) == -1,
+              "BE201 non-downgrade or idle peer retires no TLC slot");
+        /* bz_agg_queue_drop() + bz_peer_drop() clears the slot; the VHT80
+         * rebuild reuses the same slot with no stale HE TLC context. */
+        peers[2] = {};
+        peers[2].used = true;
+        peers[2].tlc_active = true;
+        CHECK(be201::tlc_slots_to_retire(peers, 2, retired, 4) == 0 &&
+              be201::downgrade_retire_slot(peers, 3, true) == -1,
+              "BE201 VHT80 rebuild starts clean on the retired peer slot");
+      }
+      {
+        struct Slot { bool used; uint64_t last_us; };
+        Slot slots[] = {{true, 1}, {true, 2}, {true, 9}, {true, 3}};
+        CHECK(be201::eviction_slot(slots, false, 1) == 0 &&
+              be201::eviction_slot(slots, false, 0) == 1 &&
+              be201::eviction_slot(slots, true, 1) == 3 &&
+              be201::eviction_slot(slots, false, -1) == 0,
+              "BE201 peer reuse protects the associated AP and SCD owner");
+      }
+      {
+        /* MLD RX activity refreshes an existing peer only, keeping it out of
+         * the 4-slot LRU eviction. */
+        struct RxPeer { bool used = false; uint8_t addr[6] = {}; uint64_t last_us = 0; };
+        RxPeer peers[4]{};
+        const uint8_t a[6] = {1}, b[6] = {2}, c[6] = {3};
+        peers[0].used = true;
+        std::memcpy(peers[0].addr, a, 6);
+        peers[0].last_us = 10;
+        peers[1].used = true;
+        std::memcpy(peers[1].addr, b, 6);
+        peers[1].last_us = 20;
+        CHECK(be201::note_rx_peer(peers, a, 500) && peers[0].last_us == 500,
+              "MLD RX note refreshes an existing peer's last_us");
+        CHECK(!be201::note_rx_peer(peers, c, 600) && !peers[2].used,
+              "MLD RX note does not create a peer for an unknown source");
+        CHECK(be201::eviction_slot(peers, false, -1) == 1,
+              "MLD RX refresh keeps the active peer out of LRU eviction");
+      }
+      for (int fail = 0; fail <= 3; ++fail) {
+        bool associated = true, queue = true, station = true;
+        std::string order;
+        const bool ok = iwx_listener::drop_dummy(associated, queue, station,
+            [&] { order += 'A'; return fail != 1; },
+            [&] { order += 'Q'; return fail != 2; },
+            [&] { order += 'S'; return fail != 3; });
+        CHECK(ok == !fail && order == std::string("AQS").substr(0, fail ? fail : 3) &&
+              associated == (fail == 1) && queue == (fail == 1 || fail == 2) && station == !!fail,
+              "BE201 virtual BSS teardown stops on error and preserves live objects");
+      }
+      CHECK(iwx_listener::suspend_action(true, true, true, iwx_listener::State::Up, true) ==
+                iwx_listener::SuspendAction::Teardown &&
+            iwx_listener::suspend_action(true, true, true, iwx_listener::State::PhyOnly, true) ==
+                iwx_listener::SuspendAction::RequestRestart &&
+            !iwx_listener::may_create(true, true, true) && iwx_listener::may_create(true, true, false),
+            "BE201 concurrent teardown precedes fresh firmware restore");
+      bool associated = true, queue = false, station = true;
+      CHECK(iwx_listener::drop_dummy(associated, queue, station, [] { return true; },
+                [] { return false; }, [] { return true; }) && !associated && !queue && !station,
+            "BE201 queue-less teardown allows restore");
+    }
     /* TLV 18 as an iPhone in Japan sent it on 2026-11-16, and TLV 12 "JP". */
     const uint8_t tlv18[] = {0x0f, 0x03, 0x00, 0x03, 0xff, 0xff, 0x2c, 0x80, 0x2c, 0x80, 0x2c, 0x80,
                              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x80, 0x06, 0x51,
@@ -654,20 +1115,20 @@ int main(int argc, char **argv) {
       for (int i = 0; i < 30; i++, t += 100000) busy = c.tick(t, n); /* 3 s later */
       CHECK(!busy, "the click is served and AWDL gets its bursts back");
       // Repeated small Windows packets, not one large page request (#695).
-      uint8_t f[300] = {};
-      f[12] = 8; f[14] = 0x45; f[17] = 40; f[23] = 6; f[46] = 0x50;
-      CHECK(!iwx_input::small_data(f, 60), "padded TCP ACK is not interactive");
-      f[17] = 48;
-      CHECK(iwx_input::small_data(f, 62), "small TCP data counts");
-      CHECK(!iwx_input::small_data(f, 54), "truncated TCP ignored");
-      CHECK(!iwx_input::small_data(f, 300), "large frames ignored");
-      f[0] = 1;
-      CHECK(!iwx_input::small_data(f, 62), "multicast ignored");
-      f[0] = 0; f[12] = 0x86; f[13] = 0xdd; f[14] = 0x60;
-      f[19] = 16; f[20] = 17; f[59] = 16;
-      CHECK(iwx_input::small_data(f, 70), "small IPv6 UDP data counts");
-      f[56] = 0x14; f[57] = 0xe9;
-      CHECK(!iwx_input::small_data(f, 70), "unicast mDNS ignored");
+      uint8_t packet[300] = {};
+      packet[12] = 8; packet[14] = 0x45; packet[17] = 40; packet[23] = 6; packet[46] = 0x50;
+      CHECK(!iwx_input::small_data(packet, 60), "padded TCP ACK is not interactive");
+      packet[17] = 48;
+      CHECK(iwx_input::small_data(packet, 62), "small TCP data counts");
+      CHECK(!iwx_input::small_data(packet, 54), "truncated TCP ignored");
+      CHECK(!iwx_input::small_data(packet, 300), "large frames ignored");
+      packet[0] = 1;
+      CHECK(!iwx_input::small_data(packet, 62), "multicast ignored");
+      packet[0] = 0; packet[12] = 0x86; packet[13] = 0xdd; packet[14] = 0x60;
+      packet[19] = 16; packet[20] = 17; packet[59] = 16;
+      CHECK(iwx_input::small_data(packet, 70), "small IPv6 UDP data counts");
+      packet[56] = 0x14; packet[57] = 0xe9;
+      CHECK(!iwx_input::small_data(packet, 70), "unicast mDNS ignored");
       sta_yield::ApWatch input(iwx_input::kFrames, sta_yield::kClickWindowUS, sta_yield::kClickHoldUS);
       n = 0;
       input.tick(t, n);
@@ -747,6 +1208,74 @@ int main(int argc, char **argv) {
       uint8_t tid = 9;
       CHECK(awdl::parse_delba(d, sizeof(d), phone, &sender, &tid) && sender && tid == 0,
             "DELBA reads back as the sender's, TID 0");
+      const be201::RxBaSnapshot rx{0x89, 0x89};
+      CHECK(rx.needs_station() && rx.lost_tids(0x89) == 0, "restored RX agreements need no DELBA");
+      CHECK(rx.lost_tids(0x09) == 0x80, "only the failed RX TID needs DELBA");
+      CHECK(rx.lost_tids(0) == 0x89, "station restore failure loses every RX TID");
+      const be201::RxBaSnapshot empty{};
+      CHECK(!empty.needs_station() && !empty.lost_tids(0), "TX-only peer skips RX station restore");
+      const be201::RxBaSnapshot missing{0x08};
+      CHECK(!missing.needs_station() && missing.lost_tids(0) == 0x08,
+            "missing reorder state falls back to DELBA without a station");
+      be201::PendingRxDelba pending;
+      struct Peer {
+        bool used;
+        uint8_t addr[6], valid;
+      } peers[] = {{false, {2, 1, 1, 1, 1, 1}, 0}};
+      unsigned emitted = 0;
+      bool valid_frames = true;
+      const auto receive = [&](const uint8_t *addr, uint8_t t) {
+        awdl::build_delba(d, addr, pc, bss, t, false, 8);
+        valid_frames &= !std::memcmp(d + 4, phone, 6) && d[26] == 0 && d[27] == (t << 4) &&
+                        d[28] == 39 && d[29] == 0 &&
+                        awdl::parse_delba(d, sizeof(d), phone, &sender, &tid) && !sender && tid == t;
+        emitted += 1u << t;
+      };
+      pending.record(phone, 0);
+      pending.drain(peers, receive);
+      CHECK(!emitted, "Bz drop without RX sessions sends no DELBA");
+      pending.record(peers[0].addr, 1);
+      pending.record(phone, 0x41);
+      peers[0].addr[5] = 2;
+      pending.drain(peers, receive);
+      pending.drain(peers, receive);
+      CHECK(valid_frames && emitted == 0x41,
+            "Bz slot reuse preserves recipient DELBA address, TIDs 0 and 6 once each, reason 39");
+      peers[0] = {true, {2, 1, 1, 1, 1, 1}, 1};
+      pending.record(phone, 0x41);
+      emitted = 0;
+      pending.drain(peers, receive);
+      CHECK(emitted == 0x40, "Bz recipient DELBA skips a reopened TID");
+      for (unsigned i = 0; i <= pending.capacity; ++i) {
+        uint8_t addr[6] = {2, 0, 0, 0, 0, static_cast<uint8_t>(i)};
+        pending.record(addr, 1);
+      }
+      unsigned notices = 0;
+      pending.drain(peers, [&](const uint8_t *, uint8_t) { ++notices; });
+      CHECK(notices == pending.capacity, "Bz pending recipient DELBA storage is bounded");
+      struct Queued {
+        std::vector<uint8_t> frame;
+        awdl::UnicastRetry tx{};
+        int rx_ba_tid = -1;
+        bool superseded = false, ends_ba = false;
+      };
+      std::deque<Queued> queued;
+      awdl::AddbaRequest request{};
+      std::memcpy(request.peer, phone, 6);
+      request.tid = 6;
+      uint8_t acceptance[awdl::kAddbaResponseLength];
+      awdl::build_addba_response(acceptance, request, pc, 8, false, 0);
+      be201::queue_rx_ba(queued, acceptance, sizeof(acceptance), 6);
+      queued.front().tx.slot = 7;
+      be201::queue_rx_ba(queued, acceptance, sizeof(acceptance), 6);
+      awdl::build_delba(d, pc, phone, bss, 6, false, 9);
+      be201::queue_rx_ba(queued, d, sizeof(d), 6);
+      awdl::build_delba(d, phone, pc, bss, 6, false, 10);
+      be201::queue_rx_ba(queued, d, sizeof(d), 6);
+      CHECK(!queued.front().ends_ba && queued.front().tx.ready(0) &&
+            !queued[1].superseded && queued[2].tx.abandon &&
+            queued[3].superseded && queued[3].tx.slot == 7 && !queued[3].tx.finished(),
+            "Bz recipient DELBA replaces stale retries, keeps in-flight slots and leaves other peers alone");
       CHECK(!awdl::ba_tx_session_idle(true, 0, 0, 1000000, 500000, 9000000), "BA session kept during a bulk send");
       CHECK(!awdl::ba_tx_session_idle(false, 3, 0, 1000000, 500000, 9000000), "BA session kept while frames wait");
       CHECK(!awdl::ba_tx_session_idle(false, 0, 1, 1000000, 500000, 9000000), "BA session kept while frames are queued");
@@ -844,8 +1373,8 @@ int main(int argc, char **argv) {
     std::memcpy(req + 10, peer, 6);
     req[24] = 3; req[25] = 0; req[26] = 7;
     const uint16_t params = uint16_t(2 | (5 << 2) | (64 << 6));
-    req[27] = uint8_t(params); req[28] = uint8_t(params >> 8);
-    req[31] = uint8_t(123 << 4); req[32] = uint8_t(123 >> 4);
+    req[27] = uint8_t(params & 0xff); req[28] = uint8_t(params >> 8);
+    req[31] = uint8_t((123 << 4) & 0xff); req[32] = uint8_t(123 >> 4);
     awdl::AddbaRequest r;
     CHECK(awdl::parse_addba_request(req, sizeof(req), own, &r) && r.tid == 5 && r.window == 64 &&
               r.ssn == 123 && r.token == 7 && r.immediate,

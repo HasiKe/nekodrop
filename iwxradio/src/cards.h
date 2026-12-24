@@ -53,6 +53,10 @@ struct CardInfo {
    * stayed fast. A peer that stops taking A-MPDUs is still caught by the stall
    * check, which ends the session. BE200 only; the BE211 keeps its 8 s. */
   bool mld_agg_keep_session = false;
+  /* BE201 FM on c107: production TX A-MPDU path (virtual BSS_STA association,
+   * ADDBA probe/direct QoS fallback, per-peer HE80/VHT80 TLC). Gated by
+   * --aggregate and validated against the c107 MLD command versions at open. */
+  bool be201_tx_agg = false;
 };
 
 namespace cards {
@@ -255,11 +259,13 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
         return c;
       }
       /* Embedded PNVM. A840/00E4 (#661), FM 4.5 s/0.5 s: cross-channel RX
-       * 15–25 MB/s with mixed WPA2/WPA3 Wi-Fi up. TX 1.5–3 MB/s, no BAs.
-       * Earlier prototype (30–40 MB/s on demand): see docs/BE200.md. */
+       * 15–25 MB/s with mixed WPA2/WPA3 Wi-Fi up. c107 Phase 2 adds TX
+       * A-MPDU on demand (~40 MB/s HE80, ~30 MB/s VHT80) and Concurrent
+       * (20+ MB/s both ways with Wi-Fi online); see docs/BE200.md. */
       c.firmware = "iwlwifi-bz-b0-fm-c0-c107.ucode";
       c.vht_1ss = true;
       c.disable_sta_tx_agg = true;
+      c.be201_tx_agg = true;
       c.name = "Intel(R) Wi-Fi 7 BE201 320MHz";
       c.be201_interactive_yield = true;
       c.tested = false;
