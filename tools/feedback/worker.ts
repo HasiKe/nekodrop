@@ -178,13 +178,18 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
     if(op==='grant'||op==='remove') {
       check(user.owner,403)
       if(op==='grant') {
-        check(typeof body.login==='string' && /^[a-z\d-]{1,39}$/i.test(body.login))
-        const gh = await fetch('https://api.github.com/users/'+body.login,{redirect:'error',headers:{'User-Agent':'nekodrop-feedback','Accept':'application/vnd.github+json'}})
-        check(gh.ok,404)
+        check(typeof body.login==='string',422)
+        const raw = body.login.trim()
+        const login = /^(?:@|(?:https:\/\/)?github\.com\/)?([a-z0-9-]{1,39})\/?$/i.exec(raw)?.[1]
+        check(login && !login.startsWith('-') && !login.endsWith('-') && !login.includes('--'),422)
+        const gh = await fetch('https://api.github.com/users/'+login,{redirect:'manual',
+          headers:{'User-Agent':'nekodrop-feedback','Accept':'application/vnd.github+json'}}).catch(()=>null)
+        if(gh?.status===404) throw 404
+        check(gh?.ok,502)
         const acct:any = await gh.json()
-        check(acct.type==='User' && Number.isSafeInteger(acct.id) && acct.login.toLowerCase()===body.login.toLowerCase())
+        check(acct.type==='User' && Number.isSafeInteger(acct.id) && acct.login.toLowerCase()===login.toLowerCase(),422)
         const uid = String(acct.id)
-        check(uid!==ownerId)
+        check(uid!==ownerId,409)
         await stmt('INSERT OR REPLACE INTO admins(player,github_id,login) VALUES(?,?,?)',await playerId(uid),uid,acct.login).run()
       } else {
         check(typeof body.uid==='string' && /^\d{1,18}$/.test(body.uid) && body.uid!==ownerId)

@@ -21,6 +21,9 @@ function action(el,fn) {
 const click=(id,fn)=>action($(id),fn)
 async function post(op,data={},group='feedback') {
   const res=await fetch('/api/'+group+'/'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),redirect:'error',cache:'no-store'})
+  if(!res.ok && op==='grant') {
+    throw Error(({403:'只有项目所有者可以添加成员，请检查登录账号。',404:'找不到这个 GitHub 用户。',409:'项目所有者已经有管理权限，无需添加。',422:'请输入 GitHub 个人用户名、@用户名或个人主页链接。',502:'GitHub 用户查询暂时不可用，请稍后重试。'})[res.status]||'添加失败，请检查网络连接并重新登录。')
+  }
   if(!res.ok) throw Error(({403:'此 GitHub 账号未获授权，或登录已过期。',404:'未找到记录，请核对链接或账号。',409:'信息已更新，请刷新后重试。',429:'请求过于频繁，请稍后再试。'})[res.status]||'请求未完成，请稍后重试。')
   return res.json()
 }
@@ -79,7 +82,9 @@ async function admin() {
       $('members').append(row)
     }
     click('grant',async()=>{
-      const login=$('username').value.trim()
+      const raw=$('username').value.trim()
+      const login=/^(?:@|(?:https:\/\/)?github\.com\/)?([a-z0-9-]{1,39})\/?$/i.exec(raw)?.[1]
+      if(!login || login.startsWith('-') || login.endsWith('-') || login.includes('--')) throw Error('请输入 GitHub 个人用户名、@用户名或个人主页链接。')
       if(login && confirm('允许 @'+login+' 查看全部用户反馈和附件？')){await post('grant',{login}); location.reload()}
     })
   }
