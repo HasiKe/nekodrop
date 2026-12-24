@@ -28,6 +28,43 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
   const states = ['new','working','waiting','resolved','closed']
   const validId = (id: unknown) => typeof id==='string' && /^[a-f0-9]{32}$/.test(id)
   const token = req.headers.get('Authorization')
+  // Resolve only public GitHub identity data. Both sources are server-side:
+  // a browser-provided numeric ID is never sufficient to grant access.
+  async function resolveAccount(login: string) {
+    const request = (url: string, accept: string) => fetch(url, {
+      redirect:'manual', signal:AbortSignal.timeout(6500),
+      headers:{'User-Agent':'NekoDrop-Website/1.0','Accept':accept}
+    }).catch(()=>null)
+    const api = await request('https://api.github.com/users/'+login,'application/vnd.github+json')
+    if (api?.status===404) throw 404
+    if (api?.ok) {
+      const u:any = await api.json().catch(()=>null)
+      if (u) {
+        check(u.type==='User' && Number.isSafeInteger(u.id) && u.id>0 && typeof u.login==='string' && u.login.toLowerCase()===login.toLowerCase(),422)
+        return {login:u.login,id:u.id}
+      }
+    }
+    // GitHub's anonymous REST quota is shared by requests from an egress IP.
+    // On failure require an exact, non-redirecting GitHub profile with matching
+    // canonical URL, account handle and numeric ID. Never read user bio markup.
+    const url = 'https://github.com/'+login
+    const page = await request(url,'text/html')
+    if(page?.status===404) throw 404
+    check(page?.ok && page.headers.get('content-type')?.toLowerCase().includes('text/html'),502)
+    const head = (await page.text()).split(/<\/head\s*>/i,1)[0]
+    const meta = new Map<string,string>()
+    for(const [tag] of head.matchAll(/<meta\s+[^>]*>/gi)) {
+      const name = /\s(?:property|name)=["']([^"']+)["']/i.exec(tag)?.[1]
+      const value = /\scontent=["']([^"']+)["']/i.exec(tag)?.[1]
+      if(name && value && !meta.has(name)) meta.set(name,value)
+    }
+    const canonical = meta.get('octolytics-dimension-user_login')
+    const uid = meta.get('octolytics-dimension-user_id')
+    check(meta.get('og:type')==='profile' && meta.get('og:url')?.toLowerCase()===url.toLowerCase(),502)
+    check(canonical?.toLowerCase()===login.toLowerCase() && meta.get('profile:username')?.toLowerCase()===login.toLowerCase(),502)
+    check(uid && /^[1-9]\d{0,15}$/.test(uid) && Number.isSafeInteger(Number(uid)),502)
+    return {login:canonical,id:Number(uid)}
+  }
   async function identity() {
     let player: string | undefined, login = ''
     if (token) {
@@ -182,12 +219,7 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
         const raw = body.login.trim()
         const login = /^(?:@|(?:https:\/\/)?github\.com\/)?([a-z0-9-]{1,39})\/?$/i.exec(raw)?.[1]
         check(login && !login.startsWith('-') && !login.endsWith('-') && !login.includes('--'),422)
-        const gh = await fetch('https://api.github.com/users/'+login,{redirect:'manual',
-          headers:{'User-Agent':'nekodrop-feedback','Accept':'application/vnd.github+json'}}).catch(()=>null)
-        if(gh?.status===404) throw 404
-        check(gh?.ok,502)
-        const acct:any = await gh.json()
-        check(acct.type==='User' && Number.isSafeInteger(acct.id) && acct.login.toLowerCase()===login.toLowerCase(),422)
+        const acct = await resolveAccount(login)
         const uid = String(acct.id)
         check(uid!==ownerId,409)
         await stmt('INSERT OR REPLACE INTO admins(player,github_id,login) VALUES(?,?,?)',await playerId(uid),uid,acct.login).run()
