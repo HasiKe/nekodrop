@@ -135,6 +135,7 @@ impl Lan {
                     last = e;
                     continue;
                 }
+                let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&socket, source);
             }
             match timeout(limit, socket.connect(to.into())).await {
                 Ok(Ok(tcp)) => return Ok(Stream::lan(tcp)),

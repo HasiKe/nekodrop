@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "dma_runs.h"
+#include "proxy.h"
 #include "radiocommon/radio_json.h"
 #include "wifi_scan_policy.h"
 
@@ -100,6 +101,45 @@ void test_wifi_scan_policy() {
   assert(!must_wait(false, false, 0, 0)); /* no network to join, or the join failed */
 }
 
+void test_proxy_instance_selection() {
+  const std::string inst_a = R"(PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1111&0&00E0)";
+  const std::string inst_b = R"(PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&2222&0&00E1)";
+  const std::string inst_missing = R"(PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&9999&0&00E2)";
+  const ProxyCandidate cand_a{inst_a, R"(\\?\pci#a)", 0x17CBu, 0x1107u, 0xE0F7105Bu};
+  const ProxyCandidate cand_b{inst_b, R"(\\?\pci#b)", 0x17CBu, 0x1107u, 0xE0F7105Bu};
+
+  size_t idx = 999u;
+  std::string err;
+
+  // Normal and reversed enumeration order with explicit instance binding.
+  const std::vector<ProxyCandidate> normal = {cand_a, cand_b};
+  const std::vector<ProxyCandidate> reversed = {cand_b, cand_a};
+  assert(select_proxy_candidate(normal, 0x17CBu, 0x1107u, inst_b, idx, err));
+  assert(idx == 1u && normal[idx].instance_id == inst_b);
+  assert(select_proxy_candidate(reversed, 0x17CBu, 0x1107u, inst_b, idx, err));
+  assert(idx == 0u && reversed[idx].instance_id == inst_b);
+  // Case-insensitive exact instance match.
+  assert(select_proxy_candidate(
+      reversed, 0x17CBu, 0x1107u, R"(pci\ven_17cb&dev_1107&subsys_e0f7105b&rev_01\4&1111&0&00e0)",
+      idx, err));
+  assert(idx == 1u && reversed[idx].instance_id == inst_a);
+
+  // Ambiguity without an explicit instance ID must fail closed.
+  assert(!select_proxy_candidate(normal, 0x17CBu, 0x1107u, "", idx, err));
+  assert(err.find("multiple") != std::string::npos);
+
+  // Missing or unplugged target must fail closed with zero fallback to the sibling adapter.
+  assert(!select_proxy_candidate(normal, 0x17CBu, 0x1107u, inst_missing, idx, err));
+  assert(err.find("not found") != std::string::npos);
+  const std::vector<ProxyCandidate> only_a = {cand_a};
+  assert(!select_proxy_candidate(only_a, 0x17CBu, 0x1107u, inst_b, idx, err));
+  assert(err.find("not found") != std::string::npos);
+
+  // Single matching adapter without explicit instance still works.
+  assert(select_proxy_candidate(only_a, 0x17CBu, 0x1107u, "", idx, err));
+  assert(idx == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -107,6 +147,7 @@ int main() {
   test_radio_json_events();
   test_radio_json_commands();
   test_dma_runs_allocator();
-  std::printf("PASS: radiocommon_selftest (NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy)\n");
+  test_proxy_instance_selection();
+  std::printf("PASS: radiocommon_selftest (NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy + RegProxy instance selection)\n");
   return 0;
 }

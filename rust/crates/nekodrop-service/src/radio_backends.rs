@@ -13,15 +13,17 @@ pub enum RadioVendor {
     Intel,
     MediaTek,
     Realtek,
+    Qualcomm,
 }
 
 impl RadioVendor {
-    /// PCI vendor ID ("8086", "14C3", "10EC").
+    /// PCI vendor ID ("8086", "14C3", "10EC", "17CB").
     pub const fn vendor_id(self) -> &'static str {
         match self {
             RadioVendor::Intel => "8086",
             RadioVendor::MediaTek => "14C3",
             RadioVendor::Realtek => "10EC",
+            RadioVendor::Qualcomm => "17CB",
         }
     }
 
@@ -31,6 +33,7 @@ impl RadioVendor {
             RadioVendor::Intel => &["8086"],
             RadioVendor::MediaTek => &["14C3", "0B48"],
             RadioVendor::Realtek => &["10EC"],
+            RadioVendor::Qualcomm => &["17CB"],
         }
     }
 
@@ -38,7 +41,7 @@ impl RadioVendor {
     pub const fn usb_vendor_ids(self) -> &'static [&'static str] {
         match self {
             RadioVendor::Realtek => &["2357", "0BDA"],
-            RadioVendor::Intel | RadioVendor::MediaTek => &[],
+            RadioVendor::Intel | RadioVendor::MediaTek | RadioVendor::Qualcomm => &[],
         }
     }
 }
@@ -54,6 +57,7 @@ pub const fn vendor_of(chip: ChipKind) -> Option<RadioVendor> {
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt792x | ChipKind::Mt7927 => {
             Some(RadioVendor::MediaTek)
         }
+        ChipKind::QcaWcn7850 => Some(RadioVendor::Qualcomm),
         ChipKind::Plugin => None,
     }
 }
@@ -222,6 +226,8 @@ pub struct RadioStart {
     pub width: i32,
     /// Set by chip adaptation when the start was narrowed so `awdld` must not advertise HE80.
     pub awdl_he80_off: bool,
+    /// Specific PnP device instance ID to bind end-to-end when launching the radio daemon.
+    pub instance_id: Option<String>,
 }
 
 impl RadioStart {
@@ -240,6 +246,7 @@ impl RadioStart {
             ax201_sof_narrow_149: false,
             width: if channel <= 14 { 20 } else { 80 },
             awdl_he80_off: false,
+            instance_id: None,
         }
     }
 
@@ -337,6 +344,12 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
             reports_firmware_mac: true,
             ..Default::default()
         },
+        ChipKind::QcaWcn7850 => ChipTraits {
+            stop: RadioStop::QuitCheckExit,
+            restore_driver_on_failed_start: true,
+            passive_channel_fallback: false,
+            ..Default::default()
+        },
         ChipKind::Plugin => ChipTraits::default(),
     }
 }
@@ -352,6 +365,7 @@ pub const fn chip_exe_name(chip: ChipKind) -> &'static str {
         ChipKind::Rtw89 => "nekodrop-radio-rtw89.exe",
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt7927 => "nekodrop-radio-mt.exe",
         ChipKind::Mt792x => "nekodrop-radio-mtk.exe",
+        ChipKind::QcaWcn7850 => "nekodrop-radio-qca.exe",
         ChipKind::Plugin => "",
     }
 }
@@ -385,7 +399,7 @@ fn system_two_letter_region() -> Option<String> {
     (cc.len() == 2 && cc.is_ascii()).then(|| cc.to_ascii_uppercase())
 }
 
-fn default_5ghz_social_channel(country: Option<&str>) -> i32 {
+pub(crate) fn default_5ghz_social_channel(country: Option<&str>) -> i32 {
     let owned_fallback;
     let cc = match country.and_then(firmware_country_str) {
         Some(c) => c,
@@ -407,7 +421,7 @@ fn default_5ghz_social_channel(country: Option<&str>) -> i32 {
 /// channels map to 149 in UNII-3 regions and 44 elsewhere.
 pub fn chip_channel_for(chip: ChipKind, channel: i32, country: Option<&str>) -> i32 {
     match chip {
-        ChipKind::Mt7925 | ChipKind::Mt7927 => {
+        ChipKind::Mt7925 | ChipKind::Mt7927 | ChipKind::QcaWcn7850 => {
             if channel == 44 || channel == 149 {
                 channel
             } else {
@@ -447,6 +461,8 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
         }
         ChipKind::Rtl8821 | ChipKind::Iwm => RadioOptions::NONE,
         ChipKind::Rtl8821Usb => RadioOptions::HIGH_THROUGHPUT,
+        // WCN7850 runs 2SS VHT80 A-MPDU natively without AWDL HE80 (-H).
+        ChipKind::QcaWcn7850 => RadioOptions::NONE,
         ChipKind::Plugin => {
             let mut opts = RadioOptions::NONE;
             if caps.supports_concurrent_wifi {
@@ -472,7 +488,7 @@ fn adapt_start(start: &RadioStart) -> RadioStart {
                 s.high_throughput = false;
                 s.awdl_he80_off = true;
             }
-        ChipKind::Mt7925 | ChipKind::Mt7927 => {
+        ChipKind::Mt7925 | ChipKind::Mt7927 | ChipKind::QcaWcn7850 => {
             s.channel = chip_channel_for(s.profile.chip, s.channel, Some(&s.country));
             s.width = 80;
         }
@@ -493,6 +509,7 @@ pub fn channel_widths(profile: &AdapterProfile, narrow_sof: bool) -> &'static [i
         ChipKind::Plugin => &[],
         ChipKind::Iwx if narrow_sof && is_ax201_sof_hr(profile) => &[],
         ChipKind::Rtl8821 | ChipKind::Rtl8821Usb => &[20, 40],
+        ChipKind::QcaWcn7850 => &[20, 80],
         ChipKind::Iwx | ChipKind::Iwm | ChipKind::Mt7902 | ChipKind::Mt792x | ChipKind::Mt7925
         | ChipKind::Mt7927 | ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtw89 => &[20, 40, 80],
     }
@@ -637,6 +654,16 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
             if let Some(c) = adapted.firmware_country() {
                 args.push("--country".to_string());
                 args.push(c.to_string());
+            }
+        }
+        ChipKind::QcaWcn7850 => {
+            if let Some(c) = adapted.firmware_country() {
+                args.push("--country".to_string());
+                args.push(c.to_string());
+            }
+            if let Some(inst) = adapted.instance_id.as_deref().filter(|s| !s.is_empty()) {
+                args.push("--instance".to_string());
+                args.push(inst.to_string());
             }
         }
         ChipKind::Plugin => {
@@ -861,6 +888,15 @@ mod tests {
                     ..Default::default()
                 },
             ),
+            (
+                ChipKind::QcaWcn7850,
+                ChipTraits {
+                    stop: RadioStop::QuitCheckExit,
+                    restore_driver_on_failed_start: true,
+                    passive_channel_fallback: false,
+                    ..Default::default()
+                },
+            ),
         ];
         for (chip, want) in cases {
             assert_eq!(chip_traits(chip), want, "traits mismatch for {chip:?}");
@@ -895,7 +931,7 @@ mod tests {
 
     #[test]
     fn mt7925_and_mt7927_select_5ghz_social_channel_by_country() {
-        for chip in [ChipKind::Mt7925, ChipKind::Mt7927] {
+        for chip in [ChipKind::Mt7925, ChipKind::Mt7927, ChipKind::QcaWcn7850] {
             assert_eq!(chip_channel_for(chip, 6, Some("TW")), 149);
             assert_eq!(chip_channel_for(chip, 6, Some("US")), 149);
             assert_eq!(chip_channel_for(chip, 6, Some("JP")), 44);

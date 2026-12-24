@@ -44,6 +44,7 @@ impl Supervisor {
             s.rt.joined = None;
             s.wifi.clear();
             s.rt.confirmed = false;
+            s.rt.auto_wifi_failures = 0;
             s.rt.probe = None;
             s.rt.passive = None;
             s.rt.awdl_data = None;
@@ -195,6 +196,7 @@ impl Supervisor {
         if !(self.lock().rt.proxy_ready || (c.started && card::taken_by_our_proxy(&c))) {
             let inf = c.inf_path.rsplit(['\\', '/']).next().unwrap_or_default();
             self.log(&format!("taking the card from {inf}"));
+            self.lock().rt.bind_attempted = true;
             if let Err(e) = self.hw.bind_proxy(&c) {
                 self.log(&format!("taking the card failed: {e}"));
                 let mut s = self.lock();
@@ -241,6 +243,7 @@ impl Supervisor {
             Some(&cfg.country),
         );
         let mut start = RadioStart::new(c.profile.clone(), ch);
+        start.instance_id = Some(c.instance_id.clone());
         start.country = cfg.country;
         start.sta_conf = sta;
         start.aggregate = true;

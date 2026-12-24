@@ -120,7 +120,7 @@ $WifiChips = @{
   # Qualcomm (Linux ath11k/ath12k) and Qualcomm Atheros (ath10k/ath9k).
   '17CB:1101' = @('qcom', 'Qualcomm QCA6390')
   '17CB:1103' = @('qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)')
-  '17CB:1107' = @('qcom', 'Qualcomm WCN7850 (FastConnect 7800)')
+  '17CB:1107' = @('qcom-unverified', 'Qualcomm WCN7850 (FastConnect 7800)')
   '168C:003E' = @('qcom', 'Qualcomm Atheros QCA6174')
   '168C:0042' = @('qcom', 'Qualcomm Atheros QCA9377')
   '168C:0036' = @('qcom', 'Qualcomm Atheros QCA9565')
@@ -153,6 +153,8 @@ $WifiKinds = @{
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in Realtek devourer backend: RTL8821CE/RTL8822CE/RTL8852BE/RTL8852CE)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
+  'supported-qca' = @('supported by nekodrop (on-demand AirDrop, built-in Qualcomm WCN7850 backend; verified board E0F7105B)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Uses exact BDF bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255.')
+  'qcom-unverified' = @('not supported: unverified Qualcomm WCN7850 OEM board (keeping qcwlan)', 'Automatic takeover is currently restricted to verified subsystem E0F7105B. Keep Qualcomm qcwlan in place on other OEM boards until an exact BDF and hand-back are verified.')
   'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
   'intel-old'     = @('not supported: an older Intel generation that needs a separate radio driver', 'Adding its ID is not enough, so nekodrop has no plan for it. An Intel AX200 or AX210 works if the laptop accepts another card.')
@@ -162,7 +164,7 @@ $WifiKinds = @{
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
   'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
-  'qcom'          = @('not supported: Qualcomm', 'No user-mode Windows driver exists for Qualcomm Wi-Fi yet.')
+  'qcom'          = @('not supported: Qualcomm', 'Among Qualcomm chips, nekodrop currently has built-in support for WCN7850 (17CB:1107) only.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
   'usb'           = @('not supported: USB adapter', 'nekodrop drives PCIe cards only.')
   'other'         = @('not supported: unrecognized wireless adapter', '')
@@ -210,6 +212,10 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     # A840 on these subsystems is an AX211 (GF radio), not a BE201 (#383).
     elseif ($id -match '^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Wi-Fi 6E, CNVi)' }
     elseif ($id -match '^PCI\\VEN_8086&DEV_E440&SUBSYS_00948086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Panther Lake GF)' }
+    elseif ($vendor -eq '17CB' -and $device -eq '1107') {
+      if ($id -match '^PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B(?=&|\\|$)') { $kind = 'supported-qca'; $chip = 'Qualcomm WCN7850 (FastConnect 7800, E0F7105B)' }
+      else { $kind = 'qcom-unverified'; $chip = 'Qualcomm WCN7850 (unverified OEM board)' }
+    }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
@@ -240,7 +246,7 @@ function Test-KnownWifiId([string]$InstanceId) {
 # The supported-card check: exact Intel, Realtek, MediaTek and TP-Link USB IDs,
 # with a 4-hex boundary so a 5-digit device ID (e.g. DEV_43F01, DEV_C8520 or
 # PID_01500) can never match.
-$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_8086&DEV_A370|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)'
+$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_8086&DEV_A370|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922|VEN_17CB&DEV_1107&SUBSYS_E0F7105B)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)'
 # 8086:7740 is the Arrow Lake CNVi slot. Which radio module sits on it (AX203
 # HR, AX211 GF, BE201/BE211 Wi-Fi 7) the radio only reads at bring-up, so the
 # card failed there with "unsupported card: Bz with RF type ..." (#30). Intel's
@@ -271,7 +277,7 @@ function Get-RadioPlan($Devices) {
   return [pscustomobject]@{ Cards = $cards; LanOnly = ($cards.Count -eq 0) }
 }
 $Be211UnsupportedMessage = 'This PC has an Intel BE211 (PCI\VEN_8086&DEV_A840). It uses a WH radio and different firmware from the BE201; nekodrop does not support it.'
-$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8821CE/RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
+$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8821CE/RTL8852BE/RTL8852CE/RTL8922AE, MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental), or Qualcomm WCN7850); nekodrop cannot run here.'
 $ReportUrl = 'https://github.com/zheznanohana/nekodrop/blob/main/installer/report.ps1'
 $IssuesUrl = 'https://github.com/zheznanohana/nekodrop/issues'
 # Adapter names that say wireless. As report.ps1: not bare "Killer" (its
@@ -778,7 +784,7 @@ if ($SelfTest) {
   function Ascii([string]$s) { return ("$s" -cmatch '^[\x09\x0A\x0D\x20-\x7E]*$') }
 
   # Exact supported IDs with a 4-hex boundary.
-  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_8086&DEV_A370|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)') {
+  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_8086&DEV_A370|VEN_10EC&DEV_(C852|C822|C821|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922|VEN_17CB&DEV_1107&SUBSYS_E0F7105B)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820|VID_0BDA&PID_C811))(?=&|\\|$)') {
     $fail += "supported-card pattern changed: $SupportedCardPattern"
   }
   foreach ($mtkDev in '7902', '7920', '7961', '0608', '7922', '0616') {
@@ -1115,6 +1121,20 @@ if ($SelfTest) {
   if (-not (Get-RadioPlan @()).LanOnly) { $fail += 'no wireless device: expected LAN mode' }
   $mixed = Get-RadioPlan @($unknown, $ax, $ac3165)
   if ($mixed.LanOnly -or $mixed.Cards.Count -ne 1 -or $mixed.Cards[0].InstanceId -ne $ax.InstanceId) { $fail += 'mixed adapter selection' }
+  $wcn7850 = Dev 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01' 'Qualcomm FastConnect 7800 Wi-Fi 7 High Band Simultaneous (HBS) Network Adapter'
+  $qcaPlan = Get-RadioPlan @($wcn7850)
+  if ($qcaPlan.LanOnly -or $qcaPlan.Cards.Count -ne 1 -or
+      (Classify-WifiCard $wcn7850.InstanceId $wcn7850.FriendlyName).Kind -ne 'supported-qca') {
+    $fail += 'Qualcomm WCN7850 E0F7105B must be AirDrop-supported (supported-qca)'
+  }
+  foreach ($qcaUnknown in (Dev 'PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01' 'Qualcomm FastConnect 7800'),
+                          (Dev 'PCI\VEN_17CB&DEV_1107' 'Qualcomm FastConnect 7800')) {
+    if (-not (Get-RadioPlan @($qcaUnknown)).LanOnly -or
+        (Classify-WifiCard $qcaUnknown.InstanceId $qcaUnknown.FriendlyName).Kind -ne 'qcom-unverified') {
+      $fail += "unverified WCN7850 board must stay on qcwlan: $($qcaUnknown.InstanceId)"
+    }
+  }
+  if ('PCI\VEN_17CB&DEV_11070&SUBSYS_E0F7105B' -match $SupportedCardPattern) { $fail += '5-digit DEV_11070 matched as WCN7850' }
   if (((Get-LanShareModules '' $true) -join ',') -ne 'quickshare,huaweishare,xiaomi,localsend,mta,mtav1,radar') { $fail += 'LAN-only defaults' }
   if (((Get-LanShareModules 'quickshare,grid' $false) -join ',') -ne 'quickshare,grid') { $fail += 'LAN-only upgrade changed selections' }
   # -Modules auto: an update never takes away what an install had.
@@ -1315,7 +1335,7 @@ function Stop-FromTarget {
   $root = [IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
   # Never by path under a drive root or a folder that is not nekodrop's.
   $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'nekodrop-engine.exe')) -or (Test-Path (Join-Path $root 'nekodrop-service-rs.exe')) -or (Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
-  $ours = @(Get-Process nekodrop, nekodrop-engine, nekodrop-airdrop, nekodrop-radio, nekodrop-radio-iwm, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, nekodrop-service-rs, NekoDropService -ErrorAction SilentlyContinue) +
+  $ours = @(Get-Process nekodrop, nekodrop-engine, nekodrop-airdrop, nekodrop-radio, nekodrop-radio-iwm, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-qca, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, nekodrop-service-rs, NekoDropService -ErrorAction SilentlyContinue) +
           @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
               try { $byPath -and $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
   # Processes started from elsewhere that name the folder on their command

@@ -178,6 +178,7 @@
 | **Realtek** | `devourer` | RTL8821CU · USB<br><sub>0BDA:C820 · MI_02</sub> | オンデマンド · USB | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599)</sub> |
 | **Realtek** | `devourer` | RTL8811CU · USB<br><sub>0BDA:C811</sub> | オンデマンド · USB | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#614](https://github.com/zheznanohana/nekodrop/issues/614)</sub> |
 | **Intel** | `iwmradio` | AC 9560 · Jefferson Peak<br><sub>8086:A370</sub> | オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659)</sub> |
+| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0F7105B</sub> | オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#670](https://github.com/zheznanohana/nekodrop/issues/670)</sub> |
 
 **[対応状況と実測記録 ↗](https://nekodrop.studiozhe.com/cards/?lang=ja)** · 対応済み / 対応中 / 未対応 · 2026-12-22
 <!-- cards:end -->

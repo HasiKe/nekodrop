@@ -27,10 +27,17 @@ $ErrorActionPreference = 'Continue'
 # driver/regproxy/winawdl_regproxy.inf, driver/winusb/nekodrop_winusb.inf,
 # installer/report.ps1 and install.ps1.
 $SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
-$KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '8086:A370', '10EC:C852', '10EC:C821', '10EC:B852', '10EC:B85B', '10EC:8922', '10EC:892B', '14C3:7902', '14C3:7920', '14C3:7961', '14C3:0608', '14C3:7922', '0B48:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738')
+$KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '8086:A370', '10EC:C852', '10EC:C821', '10EC:B852', '10EC:B85B', '10EC:8922', '10EC:892B', '14C3:7902', '14C3:7920', '14C3:7961', '14C3:0608', '14C3:7922', '0B48:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738', '17CB:1107')
 # The USB adapters the radio drives over WinUSB ('vendor:device'), kept in step
 # with driver/winusb/nekodrop_winusb.inf and the installer/report tables.
 $KnownUsbCatalogIds = @('2357:0150', '0BDA:C820', '0BDA:C811')
+# PCI IDs whose automatic takeover and fallback restore are restricted to
+# verified OEM subsystem boards (matching driver/regproxy/winawdl_regproxy.inf
+# and rust/crates/nekodrop-service/src/card_catalog.rs). Devices already bound
+# to nekodrop's proxy are always restored regardless of subsystem.
+$VerifiedSubsysCatalogIds = @{
+  '17CB:1107' = @('E0F7105B')
+}
 $ProxyInfNames = @('winawdl_regproxy.inf', 'nekodrop-wlan.inf', 'nekodrop_winusb.inf')
 $ProxyServices = @('WUDFRd', 'nekodrop-wlan', 'WinUSB')
 $ProxyProvider = 'winairdrop project'
@@ -50,14 +57,26 @@ function Get-PciVendorDevice([string]$InstanceId) {
   $id = "$InstanceId".Trim().ToUpper()
   if ($id -match '^PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})(?:&|\\|$)') {
     $v = $Matches[1]; $d = $Matches[2]
+    $sub = ''
+    if ($id -match '&SUBSYS_([0-9A-F]{8})(?:&|\\|$)') { $sub = $Matches[1] }
     return [pscustomobject]@{
-      VendorId   = $v
-      DeviceId   = $d
-      Key        = ($v + ':' + $d)
-      HardwareId = "PCI\VEN_$v&DEV_$d"
+      VendorId          = $v
+      DeviceId          = $d
+      Subsys            = $sub
+      Key               = ($v + ':' + $d)
+      HardwareId        = "PCI\VEN_$v&DEV_$d"
+      BindingHardwareId = $(if ($sub) { "PCI\VEN_$v&DEV_$d&SUBSYS_$sub" } else { "PCI\VEN_$v&DEV_$d" })
     }
   }
   return $null
+}
+
+function Test-RestoreBoardAllowed($PciInfo) {
+  if (-not $PciInfo) { return $false }
+  if ($VerifiedSubsysCatalogIds.ContainsKey($PciInfo.Key)) {
+    return ([bool]$PciInfo.Subsys -and ($VerifiedSubsysCatalogIds[$PciInfo.Key] -contains $PciInfo.Subsys))
+  }
+  return $true
 }
 
 # The USB counterpart: the generic VID/PID the WinUSB INF matches, with the
@@ -160,7 +179,7 @@ function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs 
   }
   foreach ($d in $pciDevs) {
     $pci = Get-PciVendorDevice $d.InstanceId
-    if ($KnownCatalogIds -contains $pci.Key) { return $d }
+    if (($KnownCatalogIds -contains $pci.Key) -and (Test-RestoreBoardAllowed $pci)) { return $d }
   }
   foreach ($d in $usbDevs) {
     $usb = Get-UsbVendorDevice $d.InstanceId
@@ -168,6 +187,189 @@ function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs 
   }
   return $null
 }
+
+# Plans how to hand a resolved device back to Windows:
+#   - devices bound to nekodrop are always rebound (even on legacy/unverified boards);
+#   - devices already healthy on a non-proxy vendor driver skip forced re-bind;
+#   - board-restricted PCI adapters (e.g. WCN7850 17CB:1107) use single-instance
+#     DiInstallDevice targeting the exact InstanceId so sibling adapters sharing
+#     the same PCI ID are never touched and a missing target fails closed.
+function Get-RestoreBindPlan($Device, [string[]]$NekodropPublishedInfs = @()) {
+  if (-not $Device) { return $null }
+  $busInfo = Get-BusVendorDevice $Device.InstanceId
+  if (-not $busInfo) { return $null }
+  $boundToUs = Test-DeviceBoundToNekodrop $Device $NekodropPublishedInfs
+  $svc = "$($Device.Service)".Trim()
+  $status = "$($Device.Status)".Trim()
+  $healthyVendor = (-not $boundToUs) -and [bool]$svc -and ($ProxyServices -notcontains $svc) -and
+                   (-not $status -or $status -eq 'OK')
+  $instanceScoped = $VerifiedSubsysCatalogIds.ContainsKey($busInfo.Key)
+  return [pscustomobject]@{
+    NeedsBind = (-not $healthyVendor)
+    BoundToUs = $boundToUs
+    Mode      = $(if ($instanceScoped) { 'instance' } else { 'hwid' })
+    Target    = $(if ($instanceScoped) { "$($Device.InstanceId)".Trim() } else { $busInfo.HardwareId })
+    InfMatch  = $busInfo.HardwareId
+  }
+}
+
+# Evaluates the post-restore driver state. Reports success ONLY when the target
+# device is still present, running a non-proxy vendor service, and Status is OK.
+function Get-RestoreOutcome($Device, [string]$Service, $Profile) {
+  $svc = "$Service".Trim()
+  $status = if ($Device) { "$($Device.Status)".Trim() } else { '' }
+  $vendorName = if ($Profile -and $Profile.Name) { $Profile.Name } else { 'the vendor' }
+  $hint = if ($Profile -and $Profile.DownloadHint) { $Profile.DownloadHint } else { 'your PC maker or Windows Update' }
+  if (-not $Device) {
+    return [pscustomobject]@{
+      Succeeded = $false
+      Reason    = 'missing'
+      Message   = 'The target Wi-Fi adapter is not present (unplugged or disabled), so Windows Wi-Fi driver recovery could not be confirmed.'
+    }
+  }
+  if ($svc -and ($ProxyServices -contains $svc)) {
+    $msg = if ($Profile -and $Profile.VendorId -eq '8086') {
+      'The card is still not on Intel''s driver. Restart the PC; if Wi-Fi is still missing, install Intel''s Wi-Fi driver from intel.com or Windows Update.'
+    } else {
+      "The card is still not on $vendorName's driver. Restart the PC; if Wi-Fi is still missing, install $vendorName's Wi-Fi driver from $hint."
+    }
+    return [pscustomobject]@{ Succeeded = $false; Reason = 'proxy'; Message = $msg }
+  }
+  if (-not $svc -or ($status -ne 'OK')) {
+    $svcLabel = if ($svc) { $svc } else { 'none' }
+    $stLabel = if ($status) { $status } else { 'unknown' }
+    return [pscustomobject]@{
+      Succeeded = $false
+      Reason    = 'driver-error'
+      Message   = "The Windows Wi-Fi driver did not start cleanly (service: $svcLabel, status: $stLabel). Restart the PC; if Wi-Fi is still missing, install $vendorName's Wi-Fi driver from $hint."
+    }
+  }
+  return [pscustomobject]@{
+    Succeeded = $true
+    Reason    = 'ok'
+    Message   = 'Done: the Windows Wi-Fi driver is running again (network connectivity is checked separately). A restart is not needed, but does no harm.'
+  }
+}
+
+$RestoreNativeCode = @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace NekoRestore {
+  public static class NewDev {
+    private const uint DI_ENUMSINGLEINF = 0x00010000;
+    private const uint DI_QUIETINSTALL = 0x00800000;
+    private const uint DI_FLAGSEX_ALLOWEXCLUDEDDRVS = 0x00000800;
+    private const uint SPDIT_COMPATDRIVER = 2;
+    private const uint DIIDFLAG_NOFINISHINSTALLUI = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SP_DEVINFO_DATA {
+      public uint cbSize;
+      public Guid ClassGuid;
+      public uint DevInst;
+      public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct SP_DEVINSTALL_PARAMS_W {
+      public uint cbSize;
+      public uint Flags;
+      public uint FlagsEx;
+      public IntPtr hwndParent;
+      public IntPtr InstallMsgHandler;
+      public IntPtr InstallMsgHandlerContext;
+      public IntPtr FileQueue;
+      public UIntPtr ClassInstallReserved;
+      public uint Reserved;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+      public string DriverPath;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct SP_DRVINFO_DATA_V2_W {
+      public uint cbSize;
+      public uint DriverType;
+      public UIntPtr Reserved;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+      public string Description;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+      public string MfgName;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+      public string ProviderName;
+      public long DriverDate;
+      public ulong DriverVersion;
+    }
+
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool UpdateDriverForPlugAndPlayDevicesW(IntPtr hwnd, string hardwareId, string infPath, uint flags, out bool reboot);
+
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool DiInstallDevice(IntPtr hwndParent, IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData, ref SP_DRVINFO_DATA_V2_W driverInfoData, uint flags, out bool needReboot);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr classGuid, IntPtr hwndParent);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiOpenDeviceInfoW(IntPtr deviceInfoSet, string deviceInstanceId, IntPtr hwndParent, uint openFlags, ref SP_DEVINFO_DATA deviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceInstallParamsW(IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData, ref SP_DEVINSTALL_PARAMS_W deviceInstallParams);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiSetDeviceInstallParamsW(IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData, ref SP_DEVINSTALL_PARAMS_W deviceInstallParams);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiBuildDriverInfoList(IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData, uint driverType);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiEnumDriverInfoW(IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData, uint driverType, uint memberIndex, ref SP_DRVINFO_DATA_V2_W driverInfoData);
+
+    public static bool BindInstance(string instanceId, string infPath) {
+      if (string.IsNullOrEmpty(instanceId) || string.IsNullOrEmpty(infPath) || infPath.Length >= 260) {
+        return false;
+      }
+      IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+      if (set == IntPtr.Zero || set == new IntPtr(-1)) {
+        return false;
+      }
+      try {
+        var dev = new SP_DEVINFO_DATA();
+        dev.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+        if (!SetupDiOpenDeviceInfoW(set, instanceId, IntPtr.Zero, 0, ref dev)) {
+          return false;
+        }
+        var p = new SP_DEVINSTALL_PARAMS_W();
+        p.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINSTALL_PARAMS_W));
+        if (!SetupDiGetDeviceInstallParamsW(set, ref dev, ref p)) {
+          return false;
+        }
+        p.DriverPath = infPath;
+        p.Flags |= DI_ENUMSINGLEINF | DI_QUIETINSTALL;
+        p.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
+        if (!SetupDiSetDeviceInstallParamsW(set, ref dev, ref p)) {
+          return false;
+        }
+        if (!SetupDiBuildDriverInfoList(set, ref dev, SPDIT_COMPATDRIVER)) {
+          return false;
+        }
+        var drv = new SP_DRVINFO_DATA_V2_W();
+        drv.cbSize = (uint)Marshal.SizeOf(typeof(SP_DRVINFO_DATA_V2_W));
+        if (!SetupDiEnumDriverInfoW(set, ref dev, SPDIT_COMPATDRIVER, 0, ref drv)) {
+          return false;
+        }
+        bool reboot;
+        return DiInstallDevice(IntPtr.Zero, set, ref dev, ref drv, DIIDFLAG_NOFINISHINSTALLUI, out reboot);
+      } finally {
+        SetupDiDestroyDeviceInfoList(set);
+      }
+    }
+  }
+}
+'@
 
 function Test-TrustedInfPath([string]$CandidatePath, [string]$Windir) {
   if (-not $CandidatePath -or -not $Windir) { return $false }
@@ -337,8 +539,8 @@ if ($SelfTest) {
   $wifiGuid = [guid]'11111111-1111-1111-1111-111111111111'
   if (Test-WlanBackupOwner @{ InstanceId='USB\other'; Interface=$wifiGuid } 'PCI\selected' $wifiGuid) { $fail += 'imported backup belonging to another device' }
   if (-not (Test-WlanBackupOwner @{ Interface=$wifiGuid } 'PCI\selected' $wifiGuid)) { $fail += 'rejected matching legacy backup' }
-  function Dev([string]$id, [string]$svc = '', [string]$inf = '', [string]$prov = '', [string]$name = '') {
-    [pscustomobject]@{ InstanceId = $id; Service = $svc; DriverInfPath = $inf; DriverProvider = $prov; FriendlyName = $name }
+  function Dev([string]$id, [string]$svc = '', [string]$inf = '', [string]$prov = '', [string]$name = '', [string]$status = 'OK') {
+    [pscustomobject]@{ InstanceId = $id; Service = $svc; DriverInfPath = $inf; DriverProvider = $prov; FriendlyName = $name; Status = $status }
   }
   function Drv([string]$pub, [string]$orig, [string]$prov, [string]$cls, [string]$ver) {
     [pscustomobject]@{ DriverName = $pub; OriginalName = $orig; ProviderName = $prov; ClassName = $cls; DriverVersion = $ver }
@@ -351,6 +553,9 @@ if ($SelfTest) {
   $mt7927Id = 'PCI\VEN_14C3&DEV_7927&SUBSYS_E0FE105B&REV_00\6&1'
   $picked = Resolve-RestoreTargetDevice @((Dev $mt7927Id 'mtkwecx' 'oem58.inf' 'MediaTek, Inc.')) @()
   if (-not $picked -or $picked.InstanceId -ne $mt7927Id) { $fail += '14C3:7927 not selected for restore' }
+  $wcn7850Id = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\6&1'
+  $pickedQca = Resolve-RestoreTargetDevice @((Dev $wcn7850Id 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.')) @()
+  if (-not $pickedQca -or $pickedQca.InstanceId -ne $wcn7850Id) { $fail += '17CB:1107 not selected for restore' }
   foreach ($d in $SupportedIntelIds) {
     $id = "PCI\VEN_8086&DEV_$d&SUBSYS_00748086&REV_00\3&11583659&0&A3"
     $pci = Get-PciVendorDevice $id
@@ -521,6 +726,84 @@ if ($SelfTest) {
   if ($KnownUsbCatalogIds -notcontains '0BDA:C820') { $fail += '0BDA:C820 missing from the known USB catalog' }
   if (-not $VendorProfiles.ContainsKey('0BDA')) { $fail += '0BDA USB vendor profile missing' }
 
+  # 9. Board-restricted WCN7850 (17CB:1107): unverified board isolation,
+  #    legacy proxy recovery, dual identical adapters, and missing-target fail-closed.
+  $qcaUnverId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&9999&0&00E9'
+  $qcaAId     = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1111&0&00E0'
+  $qcaBId     = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&2222&0&00E1'
+  # 9a. Unverified 17CB:1107 running native qcwlan alone must not be selected.
+  $qcaUnverNative = Dev $qcaUnverId 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.' 'Qualcomm FastConnect 7800' 'OK'
+  if ($null -ne (Resolve-RestoreTargetDevice @($qcaUnverNative) $pubProxy)) {
+    $fail += 'unverified 17CB:1107 running native qcwlan was wrongly selected for restore'
+  }
+  # 9b. Legacy/unverified 17CB:1107 already bound to our proxy MUST still have a
+  #     single-instance restore path (never generic PCI\VEN_17CB&DEV_1107).
+  $qcaUnverProxy = Dev $qcaUnverId 'WUDFRd' 'oem42.inf' 'winairdrop project' 'Qualcomm WCN7850 proxy' 'OK'
+  $pickedUnverProxy = Resolve-RestoreTargetDevice @($qcaUnverProxy) $pubProxy
+  if (-not $pickedUnverProxy -or $pickedUnverProxy.InstanceId -ne $qcaUnverId) {
+    $fail += 'unverified 17CB:1107 bound to our proxy was not selected for recovery'
+  } else {
+    $plan = Get-RestoreBindPlan $pickedUnverProxy $pubProxy
+    if (-not $plan -or -not $plan.NeedsBind -or $plan.Mode -ne 'instance' -or $plan.Target -ne $qcaUnverId) {
+      $fail += "unverified proxy bind plan wrong: $($plan | Out-String)"
+    }
+  }
+  # 9c. Healthy native verified WCN7850 skips forced re-bind (while still allowing WLAN backup restore).
+  $qcaANative = Dev $qcaAId 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.' 'Qualcomm FastConnect 7800' 'OK'
+  $planNative = Get-RestoreBindPlan $qcaANative $pubProxy
+  if (-not $planNative -or $planNative.NeedsBind -or $planNative.Mode -ne 'instance' -or $planNative.Target -ne $qcaAId) {
+    $fail += "healthy native WCN7850 should skip forced re-bind: $($planNative | Out-String)"
+  }
+  # 9d. Errored native verified WCN7850 (e.g. Code 10) still re-binds that single instance.
+  $qcaAErr = Dev $qcaAId 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.' 'Qualcomm FastConnect 7800' 'Error'
+  $planErr = Get-RestoreBindPlan $qcaAErr $pubProxy
+  if (-not $planErr -or -not $planErr.NeedsBind -or $planErr.Mode -ne 'instance' -or $planErr.Target -ne $qcaAId) {
+    $fail += "errored WCN7850 should request single-instance bind: $($planErr | Out-String)"
+  }
+  # 9e. Dual identical verified WCN7850 cards: only the proxy-bound instance is targeted,
+  #     regardless of enumeration order, using exact InstanceId rather than generic VID:DID.
+  $qcaBProxy = Dev $qcaBId 'WUDFRd' 'oem42.inf' 'winairdrop project' 'Qualcomm WCN7850 proxy' 'OK'
+  foreach ($pair in @(@($qcaANative, $qcaBProxy), @($qcaBProxy, $qcaANative))) {
+    $pickedDual = Resolve-RestoreTargetDevice $pair $pubProxy
+    if (-not $pickedDual -or $pickedDual.InstanceId -ne $qcaBId) {
+      $fail += 'dual identical WCN7850 did not select only the proxy-bound instance'
+    } else {
+      $dualPlan = Get-RestoreBindPlan $pickedDual $pubProxy
+      if (-not $dualPlan -or -not $dualPlan.NeedsBind -or $dualPlan.Mode -ne 'instance' -or $dualPlan.Target -ne $qcaBId) {
+        $fail += "dual WCN7850 bind plan degraded from exact instance: $($dualPlan | Out-String)"
+      }
+    }
+  }
+  # 9f. Missing/unplugged target: when proxy-bound inst_b is absent and only healthy
+  #     sibling inst_a remains, forced driver re-bind is skipped; native SetupAPI helper
+  #     also fails closed on a missing instance ID without touching any present adapter.
+  $pickedAfterUnplug = Resolve-RestoreTargetDevice @($qcaANative) $pubProxy
+  if ($pickedAfterUnplug) {
+    $unplugPlan = Get-RestoreBindPlan $pickedAfterUnplug $pubProxy
+    if ($unplugPlan.NeedsBind) { $fail += 'sibling WCN7850 on healthy qcwlan must not be force-rebound when target is unplugged' }
+  }
+  if ($PSVersionTable.PSVersion.Major -le 5 -or $IsWindows) {
+    if (-not ([System.Management.Automation.PSTypeName]'NekoRestore.NewDev').Type) {
+      Add-Type -TypeDefinition $RestoreNativeCode -ErrorAction Stop
+    }
+    if ([NekoRestore.NewDev]::BindInstance('PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\NONEXISTENT_SELFTEST_0', 'C:\Windows\INF\nonexistent.inf')) {
+      $fail += 'BindInstance must fail closed for a missing device instance'
+    }
+  }
+  # 9g. Post-restore outcome verification: never claim success on Error, empty service,
+  #     proxy service, or unplugged/missing target.
+  $qcaProfile = Get-VendorProfile '17CB'
+  $outOk = Get-RestoreOutcome $qcaANative 'qcwlan' $qcaProfile
+  if (-not $outOk.Succeeded -or $outOk.Reason -ne 'ok') { $fail += "healthy qcwlan OK should succeed: $($outOk | Out-String)" }
+  $outErr = Get-RestoreOutcome $qcaAErr 'qcwlan' $qcaProfile
+  if ($outErr.Succeeded -or $outErr.Reason -ne 'driver-error') { $fail += "qcwlan with Status=Error must not report success: $($outErr | Out-String)" }
+  $outNoSvc = Get-RestoreOutcome (Dev $qcaAId '' 'oem28.inf' 'Qualcomm Technologies, Inc.' 'Qualcomm FastConnect 7800' 'OK') '' $qcaProfile
+  if ($outNoSvc.Succeeded -or $outNoSvc.Reason -ne 'driver-error') { $fail += "empty service must not report success: $($outNoSvc | Out-String)" }
+  $outProxy = Get-RestoreOutcome $qcaBProxy 'WUDFRd' $qcaProfile
+  if ($outProxy.Succeeded -or $outProxy.Reason -ne 'proxy') { $fail += "proxy service WUDFRd must not report success: $($outProxy | Out-String)" }
+  $outMissing = Get-RestoreOutcome $null '' $qcaProfile
+  if ($outMissing.Succeeded -or $outMissing.Reason -ne 'missing') { $fail += "missing/unplugged target must report failure: $($outMissing | Out-String)" }
+
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
   Write-Host 'restore.ps1 self-test: target resolution, multi-vendor driver selection and poisoned-INF guards passed'
   exit 0
@@ -553,7 +836,7 @@ if ($svc) {
   Set-Service NekoDropService -StartupType Disabled
   '   service stopped and disabled'
 }
-Get-Process nekodrop-radio, nekodrop-radio-iwm, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process nekodrop-radio, nekodrop-radio-iwm, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-qca, nekodrop-radio-mt, nekodrop-radio-mtk, awdld -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   Where-Object { $_.CommandLine -like '*airdrop*engine.py*' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -593,52 +876,60 @@ $removePackages = {
   } catch { }
 }
 $dev = Resolve-RestoreTargetDevice $cardCandidates $nekodropInfs
+$bindPlan = $null
 if (-not $dev) {
   '   no Wi-Fi card nekodrop knows or holds is present; nothing to give back'
   & $removePackages
 } else {
   $busInfo = Get-BusVendorDevice $dev.InstanceId
   $profile = Get-VendorProfile $busInfo.VendorId
+  $bindPlan = Get-RestoreBindPlan $dev $nekodropInfs
   "   card: $($dev.InstanceId), now $($dev.FriendlyName) ($($dev.Status))"
-  # Vendor package: the one nekodrop recorded before taking the card (validated
-  # so a poisoned proxy INF is never reused), else the newest matching Net
-  # package in the driver store for this card's vendor.
-  $recorded = @()
-  foreach ($f in (Join-Path $state 'vendor-inf.txt'), (Join-Path $state 'service.json')) {
-    if (-not (Test-Path -LiteralPath $f)) { continue }
-    $text = Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue
-    if ($f -like '*.json') { try { $text = ($text | ConvertFrom-Json).VendorInf } catch { $text = $null } }
-    if ($text) { $recorded += $text.Trim() }
-  }
-  $vendor = Select-VendorInfPackage $recorded $storeDrivers $busInfo.VendorId $env:windir -HardwareId $busInfo.HardwareId
   $bound = $false
-  if ($vendor) {
-    "   binding $vendor"
-    $hwid = $busInfo.HardwareId
-    # INSTALLFLAG_FORCE: the vendor's INF ranks higher anyway, but the proxy is bound now.
-    $job = Start-Job -ScriptBlock {
-      param($h, $v)
-      Add-Type -Namespace NekoRestore -Name NewDev -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("newdev.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
-public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr hwnd, string hardwareId, string infPath, uint flags, out bool reboot);
-'@
-      $r = $false
-      [NekoRestore.NewDev]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $h, $v, 1, [ref]$r)
-    } -ArgumentList $hwid, $vendor
-    # The call has been seen to block for minutes: wait at most 90 s, then check.
-    if (Wait-Job $job -Timeout 90) { $bound = [bool](Receive-Job $job | Select-Object -Last 1) }
-    Remove-Job $job -Force -ErrorAction SilentlyContinue
+  if ($bindPlan -and (-not $bindPlan.NeedsBind)) {
+    "   already running native driver ($($dev.Service), $($dev.Status)); skipping forced driver re-bind"
+    $bound = $true
   } else {
-    "   $($profile.Name)'s driver package was not found in the driver store"
+    # Vendor package: the one nekodrop recorded before taking the card (validated
+    # so a poisoned proxy INF is never reused), else the newest matching Net
+    # package in the driver store for this card's vendor.
+    $recorded = @()
+    foreach ($f in (Join-Path $state 'vendor-inf.txt'), (Join-Path $state 'service.json')) {
+      if (-not (Test-Path -LiteralPath $f)) { continue }
+      $text = Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue
+      if ($f -like '*.json') { try { $text = ($text | ConvertFrom-Json).VendorInf } catch { $text = $null } }
+      if ($text) { $recorded += $text.Trim() }
+    }
+    $vendor = Select-VendorInfPackage $recorded $storeDrivers $busInfo.VendorId $env:windir -HardwareId $bindPlan.InfMatch
+    if ($vendor) {
+      "   binding $vendor ($($bindPlan.Mode): $($bindPlan.Target))"
+      $job = Start-Job -ScriptBlock {
+        param($mode, $target, $v, $code)
+        Add-Type -TypeDefinition $code
+        if ($mode -eq 'instance') {
+          [NekoRestore.NewDev]::BindInstance($target, $v)
+        } else {
+          $r = $false
+          # INSTALLFLAG_FORCE: the vendor's INF ranks higher anyway, but the proxy is bound now.
+          [NekoRestore.NewDev]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $target, $v, 1, [ref]$r)
+        }
+      } -ArgumentList $bindPlan.Mode, $bindPlan.Target, $vendor, $RestoreNativeCode
+      # The call has been seen to block for minutes: wait at most 90 s, then check.
+      if (Wait-Job $job -Timeout 90) { $bound = [bool](Receive-Job $job | Select-Object -Last 1) }
+      Remove-Job $job -Force -ErrorAction SilentlyContinue
+    } else {
+      "   $($profile.Name)'s driver package was not found in the driver store"
+    }
   }
 
   & $removePackages
 
   # If the bind did not take, let Plug and Play choose again: with nekodrop's
-  # packages gone, the vendor's is the best match left.
-  $now = Get-PnpDevice -InstanceId $dev.InstanceId -ErrorAction SilentlyContinue
-  $service = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
-  if (-not $bound -or $service -in $ProxyServices) {
+  # packages gone, the vendor's is the best match left. Skip if the target
+  # instance is no longer present (unplugged) or was already healthy native.
+  $now = Get-PnpDevice -PresentOnly -InstanceId $dev.InstanceId -ErrorAction SilentlyContinue
+  $service = if ($now) { (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data } else { $null }
+  if ($now -and ($bindPlan.NeedsBind -or ($service -in $ProxyServices)) -and (-not $bound -or $service -in $ProxyServices)) {
     '   re-detecting the card'
     pnputil /remove-device $dev.InstanceId | Out-Null
     pnputil /scan-devices | Out-Null
@@ -698,25 +989,24 @@ Start-Service WlanSvc -ErrorAction SilentlyContinue
 $after = if ($dev) {
   Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -eq $dev.InstanceId } | Select-Object -First 1
 }
-if (-not $after -and $dev) {
+if (-not $after -and $dev -and (-not $bindPlan -or $bindPlan.Mode -ne 'instance')) {
   $after = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
     $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).Key -eq $busInfo.Key
   } | Select-Object -First 1
 }
-if ($after) {
-  $afterBus = Get-BusVendorDevice $after.InstanceId
-  $afterProfile = Get-VendorProfile $(if ($afterBus) { $afterBus.VendorId } else { '' })
-  $service = (Get-PnpDeviceProperty -InstanceId $after.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
-  "Wi-Fi card: $($after.FriendlyName), driver service $service, status $($after.Status)"
-  if ($service -in $ProxyServices) {
-    if ($afterProfile.VendorId -eq '8086') {
-      'The card is still not on Intel''s driver. Restart the PC; if Wi-Fi is still missing, install Intel''s Wi-Fi driver from intel.com or Windows Update.'
-    } else {
-      "The card is still not on $($afterProfile.Name)'s driver. Restart the PC; if Wi-Fi is still missing, install $($afterProfile.Name)'s Wi-Fi driver from $($afterProfile.DownloadHint)."
-    }
+if ($dev) {
+  $afterProfile = if ($after) {
+    $afterBus = Get-BusVendorDevice $after.InstanceId
+    Get-VendorProfile $(if ($afterBus) { $afterBus.VendorId } else { '' })
   } else {
-    'Done: Windows Wi-Fi is back. A restart is not needed, but does no harm.'
+    $profile
   }
+  $service = if ($after) { (Get-PnpDeviceProperty -InstanceId $after.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data } else { '' }
+  if ($after) {
+    "Wi-Fi card: $($after.FriendlyName), driver service $service, status $($after.Status)"
+  }
+  $outcome = Get-RestoreOutcome $after "$service" $afterProfile
+  $outcome.Message
 }
 if ($Uninstall) {
   $un = Join-Path $env:ProgramFiles 'nekodrop\uninstall.ps1'

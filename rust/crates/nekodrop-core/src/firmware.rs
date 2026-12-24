@@ -307,6 +307,23 @@ const MT6639_PATCH: FirmwareBlob = FirmwareBlob {
     origin: FirmwareOrigin::LinuxFirmware("mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin"),
 };
 
+// ---- Qualcomm WCN7850 (FastConnect 7800 / NCM865) blobs ----
+const WCN7850_AMSS: FirmwareBlob = FirmwareBlob {
+    name: "amss.bin",
+    sha256: "FFBCCCBDFB19402B734132544D30C4C6DD940E71FE6C530AC11E9C6F494B3477",
+    origin: FirmwareOrigin::LinuxFirmware("ath12k/WCN7850/hw2.0/ncm865/amss.bin"),
+};
+const WCN7850_M3: FirmwareBlob = FirmwareBlob {
+    name: "m3.bin",
+    sha256: "0E72F44DF7DEFC269FE92DCEA25D4D409046C04B77D41C510C52879B3DFC1055",
+    origin: FirmwareOrigin::LinuxFirmware("ath12k/WCN7850/hw2.0/ncm865/m3.bin"),
+};
+const WCN7850_BOARD2: FirmwareBlob = FirmwareBlob {
+    name: "board-2.bin",
+    sha256: "6A98237C743D864773A547E81E23F0C6DC721DCD7331926BEE7381E2152E00FD",
+    origin: FirmwareOrigin::LinuxFirmware("ath12k/WCN7850/hw2.0/board-2.bin"),
+};
+
 const INTEL_QU_SET: &[FirmwareBlob] = &[
     IWL_QU_B0_HR,
     IWL_QU_B0_JF,
@@ -344,6 +361,7 @@ const MT7921_SET: &[FirmwareBlob] = &[MT7961_PATCH_1A, MT7961_RAM_1A, MT7961_PAT
 const MT7922_SET: &[FirmwareBlob] = &[MT7922_PATCH, MT7922_RAM];
 const MT7925_SET: &[FirmwareBlob] = &[MT7925_RAM, MT7925_PATCH];
 const MT7927_SET: &[FirmwareBlob] = &[MT6639_RAM, MT6639_PATCH];
+const WCN7850_SET: &[FirmwareBlob] = &[WCN7850_AMSS, WCN7850_M3, WCN7850_BOARD2];
 const EMBEDDED_SET: &[FirmwareBlob] = &[];
 
 /// Parses either `"VID:PID"` or a Windows PnP instance/hardware ID
@@ -427,6 +445,8 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         ("14C3", "7925" | "0717") => Some(MT7925_SET),
         // MediaTek MT7927 / AMD RZ738 (MT6639 firmware)
         ("14C3", "7927" | "6639" | "0738") => Some(MT7927_SET),
+        // Qualcomm WCN7850 (FastConnect 7800)
+        ("17CB", "1107") => Some(WCN7850_SET),
         _ => None,
     }
 }
@@ -755,6 +775,12 @@ mod tests {
         assert_eq!(mtk.len(), 2);
         assert_eq!(mtk[0].name, "WIFI_RAM_CODE_MT7925_1_1.bin");
 
+        let qca = plan_for_devices(&["PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01".into()]).unwrap();
+        assert_eq!(qca.len(), 3);
+        assert_eq!(qca[0].name, "amss.bin");
+        assert_eq!(qca[1].name, "m3.bin");
+        assert_eq!(qca[2].name, "board-2.bin");
+
         // 8086:7740 covers AX203, AX211 and (on the FM radio) the BE201 (#347).
         let bz7740 = plan_for_devices(&["8086:7740".into()]).unwrap();
         assert_eq!(bz7740.len(), 5);
@@ -776,11 +802,11 @@ mod tests {
             "8086:7E40", "8086:E440", "8086:A370", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
             "10EC:C821", "10EC:C822", "2357:0150", "0BDA:C820", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
             "14C3:7922", "0B48:7922", "14C3:0616", "14C3:7925", "14C3:0717", "14C3:7927", "14C3:6639",
-            "14C3:0738",
+            "14C3:0738", "17CB:1107",
         ];
         let plan = plan_for_devices(&all_ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())
             .expect("every supported card must map");
-        assert_eq!(plan.len(), 44);
+        assert_eq!(plan.len(), 47);
         for b in &plan {
             assert_eq!(b.sha256.len(), 64, "bad sha256 len for {}", b.name);
             assert!(

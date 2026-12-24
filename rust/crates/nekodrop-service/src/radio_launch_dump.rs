@@ -18,8 +18,12 @@ fn manual_id(m: &ManualModel) -> String {
         "mt7927" => "7927",
         "rtl8922ae" => "8922",
         "rtl8832cu" => "0150",
+        "wcn7850" => "1107",
         _ => "9999",
     };
+    if m.key == "wcn7850" {
+        return r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B".to_string();
+    }
     if m.bus == RadioBus::Usb {
         format!(r"USB\VID_{}&PID_{}", m.vendor_id, dev)
     } else {
@@ -134,5 +138,6 @@ mod tests {
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-iwm.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-mt.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw89.exe")));
+        assert!(a.iter().any(|l| l.contains("nekodrop-radio-qca.exe")));
     }
 }

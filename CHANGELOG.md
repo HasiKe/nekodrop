@@ -6,6 +6,24 @@
 
 ---
 
+## v3.6.4 (Preview / 预览版)
+
+### 中文
+- **高通 WCN7850 / FastConnect 7800**：实验性支持按需 AirDrop，仅限已验证的 17CB:1107、SUBSYS_E0F7105B。选择、接管和交还按设备实例区分；不支持并发 Wi-Fi。长传输仍可能受蓝牙共存影响（#670）。
+- **无线网络**：联发科 MT792x / MT7902 自动启动时优先使用当地的 5 GHz 社交信道，保留手动固定信道。限制未确认的自动联网重试，改善 MT7925 扫描、AX210 的 WPA3 管理帧保护和驱动交还（#691、#668、#667、#620）。
+- **AirDrop**：修复 RTL8852BE 单页内存回退时的启动崩溃；设备列表为空时向刚联系过本机的对端补查服务。BE201 在跨信道传输中更快让出时间给交互流量，未确认能解决空闲时的卡顿（#696、#694、#695）。
+- **局域网与安卓互传**：小米互传新增「所有人」模式，改进同账号重连。VPN 路由与局域网重叠时优先使用已选网卡。改进旧版互传联盟的蓝牙服务查找（#692、#616、#633）。
+- **桌面与安装**：新增泰语界面，修复历史记录打开文件、非 ASCII 联系人导入和部分升级后的驱动信任问题（#687、#666）。
+
+### English
+- **Qualcomm WCN7850 / FastConnect 7800:** Experimental on-demand AirDrop for 17CB:1107, SUBSYS_E0F7105B only. Binding and hand-back target the selected device instance. No concurrent Wi-Fi. Bluetooth coexistence can still interrupt long transfers (#670).
+- **Wi-Fi:** Prefer regional 5 GHz social channels for automatic MT792x / MT7902 startup and respect manual pins. Limit unconfirmed automatic joins. Improve MT7925 scanning, AX210 WPA3 protected management frames and driver hand-back (#691, #668, #667, #620).
+- **AirDrop:** Fix an RTL8852BE startup crash on single-page fallback. Query a recent inbound peer when discovery is empty. Give interactive traffic more airtime during cross-channel BE201 transfers; idle latency remains under investigation (#696, #694, #695).
+- **LAN and Android:** Add Xiaomi Share Everyone mode, improve same-account reconnection, prefer the selected LAN interface when VPN routes overlap, and retry incomplete legacy MTA Bluetooth service discovery (#692, #616, #633).
+- **Desktop and setup:** Add Thai, fix opening received files from history and importing non-ASCII vCards, and preserve driver trust across upgrades (#687, #666).
+
+---
+
 ## v3.6.3 (Preview / 预览版)
 
 ### 中文

@@ -254,6 +254,12 @@ impl SupervisorInner {
         let startup_timed_out = self.state == RadioState::Starting
             && age(now, self.started_at) > if slow_start { seconds(180) } else { seconds(60) };
         if !radio || self.state == RadioState::On && !awdl || startup_timed_out {
+            if self.state == RadioState::Starting
+                && (!radio || startup_timed_out)
+                && self.traits().restore_driver_on_failed_start
+            {
+                self.rt.hold = true;
+            }
             self.fault(
                 if !radio {
                     "radio exited"
@@ -354,7 +360,11 @@ impl Supervisor {
             parsed.push(RadioControlEvent::FactoryMac { mac })
         }
 
-        let wired = v["state"] == "done" && self.hw.wired();
+        let check_wired = v["state"] == "done"
+            || parsed
+                .iter()
+                .any(|ev| matches!(ev, RadioControlEvent::Wifi { state } if state == "failed"));
+        let wired = check_wired && self.hw.wired();
         let mut s = self.lock();
         let mut save = false;
         let mut changed = false;
@@ -446,7 +456,7 @@ impl Supervisor {
                     }
                 }
                 Wifi { state } => {
-                    s.wifi_state(state, v["reason"].as_str().unwrap_or(""), now);
+                    s.wifi_state(state, v["reason"].as_str().unwrap_or(""), wired, now);
                     changed = true;
                     save |= state == "unsupported"
                 }
@@ -530,7 +540,7 @@ impl Supervisor {
                                 });
                                 let next = AwdlChannelPolicy::tx_stall_channel(
                                     ch,
-                                    s.config.start_channel,
+                                    s.default_start_channel(),
                                     s.effective_pin(),
                                     again,
                                 );

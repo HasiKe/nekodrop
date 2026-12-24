@@ -817,6 +817,7 @@ impl PublicSession {
         for _ in 0..count {
             let sock = TcpSocket::new_v4()?;
             sock.bind(SocketAddrV4::new(job.local, 0).into())?;
+            let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&sock, job.local);
             let lane = timeout(
                 Duration::from_secs(10),
                 sock.connect(SocketAddrV4::new(job.peer, port).into()),

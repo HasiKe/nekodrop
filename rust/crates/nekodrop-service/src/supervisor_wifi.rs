@@ -192,6 +192,7 @@ impl SupervisorInner {
             open,
         });
         self.rt.manual = !auto && cmd["inherited"] != true;
+        self.rt.auto_wifi_failures = 0;
         self.rt.pending_join = None;
         self.rt.user_off = false;
         self.wifi_error.clear();
@@ -213,6 +214,7 @@ impl SupervisorInner {
     pub(super) fn disconnect(&mut self) {
         self.rt.user_off = true;
         self.rt.manual = false;
+        self.rt.auto_wifi_failures = 0;
         self.rt.net = None;
         self.rt.pending_join = None;
         self.rt.pending_scan = None;
@@ -285,7 +287,7 @@ impl SupervisorInner {
             self.scan(&name, true, now)
         }
     }
-    pub(super) fn wifi_state(&mut self, state: &str, reason: &str, now: Instant) {
+    pub(super) fn wifi_state(&mut self, state: &str, reason: &str, wired: bool, now: Instant) {
         if state == "unsupported" {
             self.wifi_error = format!("unsupported-network:{reason}");
             if !self.rt.manual
@@ -296,6 +298,9 @@ impl SupervisorInner {
             }
             return;
         }
+        // A failure invalidates the current probe, but it is not a failed
+        // initial join if the station already passed its gateway probe.
+        let was_confirmed = self.rt.confirmed;
         if state != self.wifi {
             self.rt.confirmed = false;
             self.rt.joined = None;
@@ -306,15 +311,37 @@ impl SupervisorInner {
         self.wifi = state.into();
         if state == "connected" {
             self.rt.slow_scans = 0;
+            self.rt.auto_wifi_failures = 0;
             self.rt.joined.get_or_insert(now);
             self.wifi_error.clear()
         }
         if state == "failed" {
-            if let Some(n) = &self.rt.net {
-                self.rt
-                    .failed
-                    .entry((n.ssid.clone(), n.bssid.to_ascii_uppercase(), n.channel))
-                    .or_insert(now);
+            if let Some(n) = self.rt.net.clone() {
+                let key = (n.ssid.clone(), n.bssid.to_ascii_uppercase(), n.channel);
+                if self.rt.station && !self.rt.manual && !was_confirmed {
+                    self.rt.failed.insert(key, now);
+                    self.rt.auto_wifi_failures = self.rt.auto_wifi_failures.saturating_add(1);
+                    if wired || self.rt.auto_wifi_failures >= 3 {
+                        self.rt.auto_wifi_failures = 0;
+                        self.rt.net = None;
+                        self.rt.pending_join = None;
+                        self.ssid.clear();
+                        self.wifi.clear();
+                        self.note(format!(
+                            "Wi-Fi: automatic connection to \"{}\" failed{}; continuing AirDrop without it",
+                            n.ssid,
+                            if wired {
+                                " while wired Ethernet is up"
+                            } else {
+                                " repeatedly"
+                            }
+                        ));
+                        self.relaunch();
+                        return;
+                    }
+                } else {
+                    self.rt.failed.entry(key).or_insert(now);
+                }
                 if self.rt.manual
                     && !self.scanning
                     && self

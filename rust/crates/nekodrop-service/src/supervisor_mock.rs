@@ -22,6 +22,7 @@ struct Sim {
     restore_fail: bool,
     fail_proxy: bool,
     no_auto_saved: bool,
+    wired: bool,
     last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
@@ -150,7 +151,7 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn wired(&self) -> bool {
         self.record("wired");
-        false
+        self.state().wired
     }
     fn backup(&self, _: &CardInfo) -> Result<()> {
         self.record("backup");
@@ -1205,6 +1206,388 @@ fn hold_radio_blocks_ondemand_wake_until_released_or_disconnected() {
     s.tick(t + sec(3));
     assert!(h.state().radio);
 }
+#[derive(Clone)]
+struct MockAdapterSlot {
+    instance_id: String,
+    present: bool,
+    proxy: bool,
+    vendor_inf: String,
+}
+
+#[derive(Default)]
+struct MultiQcaSim {
+    adapters: Vec<MockAdapterSlot>,
+    proxy_binds: Vec<String>,
+    vendor_binds: Vec<String>,
+    restarts: Vec<String>,
+    launches: Vec<RadioLaunch>,
+    radio_alive: bool,
+    fail_radio_start: bool,
+    generation: u64,
+    lines: Vec<Output>,
+}
+
+struct MultiQcaHardwareBackend {
+    sim: Mutex<MultiQcaSim>,
+}
+
+impl MultiQcaHardwareBackend {
+    fn new(adapters: Vec<MockAdapterSlot>) -> Self {
+        Self {
+            sim: Mutex::new(MultiQcaSim {
+                adapters,
+                ..Default::default()
+            }),
+        }
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, MultiQcaSim> {
+        self.sim.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn slot_to_card(slot: &MockAdapterSlot) -> Option<CardInfo> {
+        if !slot.present {
+            return None;
+        }
+        let profile = crate::card_catalog::match_active(&slot.instance_id)?;
+        Some(CardInfo {
+            instance_id: slot.instance_id.clone(),
+            hardware_id: crate::card_catalog::WCN7850_VERIFIED_SUBSYS_ID.into(),
+            service: if slot.proxy {
+                profile.proxy_service.clone()
+            } else {
+                "qcwlan".into()
+            },
+            inf_path: if slot.proxy {
+                "oem116.inf".into()
+            } else {
+                slot.vendor_inf.clone()
+            },
+            provider: if slot.proxy {
+                profile.proxy_provider.clone()
+            } else {
+                "Qualcomm Technologies, Inc.".into()
+            },
+            profile,
+            problem: 0,
+            network_interface_id: Some(Uuid::nil()),
+            started: true,
+        })
+    }
+}
+
+impl HardwareBackend for MultiQcaHardwareBackend {
+    fn bind_pending(&self, _: &CardInfo) -> bool {
+        false
+    }
+    fn background(&self, job: Box<dyn FnOnce() + Send>) -> Option<std::thread::JoinHandle<()>> {
+        job();
+        None
+    }
+    fn repair_awdl_ipv6(&self) -> crate::awdl_ipv6::Ipv6 {
+        crate::awdl_ipv6::Ipv6::Repaired
+    }
+    fn still_off_bus(&self, _: &CardInfo) -> bool {
+        false
+    }
+    fn initialize(&self) -> Result<()> {
+        Ok(())
+    }
+    fn known(&self) -> KnownNetworks {
+        KnownNetworks::memory()
+    }
+    fn persist(&self, _: &ServiceConfig) {}
+    fn find(&self, id: Option<&str>) -> Option<CardInfo> {
+        let s = self.state();
+        match id {
+            Some(target) => s
+                .adapters
+                .iter()
+                .find(|a| a.present && a.instance_id.eq_ignore_ascii_case(target))
+                .and_then(Self::slot_to_card),
+            None => s.adapters.iter().find_map(Self::slot_to_card),
+        }
+    }
+    fn candidates(&self) -> Vec<CardCandidate> {
+        vec![]
+    }
+    fn manual(&self, _: &str, _: &str) {}
+    fn native(&self, _: &CardInfo) -> Native {
+        Native {
+            current: None,
+            current_denied: false,
+            saved: vec![],
+            mac: None,
+            radio: Some(true),
+        }
+    }
+    fn wired(&self) -> bool {
+        false
+    }
+    fn backup(&self, _: &CardInfo) -> Result<()> {
+        Ok(())
+    }
+    fn bind_proxy(&self, c: &CardInfo) -> Result<()> {
+        let mut s = self.state();
+        let slot = s
+            .adapters
+            .iter_mut()
+            .find(|a| a.present && a.instance_id.eq_ignore_ascii_case(&c.instance_id))
+            .ok_or_else(|| format!("target instance not found: {}", c.instance_id))?;
+        slot.proxy = true;
+        s.proxy_binds.push(c.instance_id.clone());
+        Ok(())
+    }
+    fn bind_vendor(&self, c: &CardInfo, _: &str) -> Result<()> {
+        let mut s = self.state();
+        let slot = s
+            .adapters
+            .iter_mut()
+            .find(|a| a.present && a.instance_id.eq_ignore_ascii_case(&c.instance_id))
+            .ok_or_else(|| format!("target instance not found: {}", c.instance_id))?;
+        slot.proxy = false;
+        s.vendor_binds.push(c.instance_id.clone());
+        Ok(())
+    }
+    fn vendor_running(&self, c: &CardInfo) -> bool {
+        self.state()
+            .adapters
+            .iter()
+            .any(|a| a.present && a.instance_id.eq_ignore_ascii_case(&c.instance_id) && !a.proxy)
+    }
+    fn restart(&self, c: &CardInfo) -> bool {
+        self.state().restarts.push(c.instance_id.clone());
+        true
+    }
+    fn restore(&self, _: &CardInfo, _: &str, _: Option<bool>, _: bool, _: &dyn Fn() -> bool) -> bool {
+        true
+    }
+    fn sync_wake(&self, _: &CardInfo, _: &dyn Fn() -> bool) {}
+    fn tap(&self) -> Option<Adapter> {
+        None
+    }
+    fn station(&self, _: &Adapter, _: &WlanNetwork, _: &ServiceConfig, _: &str) -> Result<String> {
+        Err("no station".into())
+    }
+    fn release(&self, _: Uuid) -> Result<()> {
+        Ok(())
+    }
+    fn has_gateway(&self, _: Uuid) -> bool {
+        false
+    }
+    fn ping(&self, _: Uuid) -> Gateway {
+        Gateway::Missing
+    }
+    fn dns(&self, _: Uuid, _: Instant) {}
+    fn radio(&self, launch: RadioLaunch, g: u64) -> Result<()> {
+        let mut s = self.state();
+        s.launches.push(launch);
+        s.generation = g;
+        if s.fail_radio_start {
+            s.radio_alive = false;
+            return Err("qcaradio bring-up failed".into());
+        }
+        s.radio_alive = true;
+        Ok(())
+    }
+    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, _: bool, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn stop(&self, _: ChipTraits, _: bool) -> bool {
+        self.state().radio_alive = false;
+        true
+    }
+    fn command(&self, _: &str) {}
+    fn alive(&self, r: bool) -> bool {
+        r && self.state().radio_alive
+    }
+    fn output(&self) -> Vec<Output> {
+        std::mem::take(&mut self.state().lines)
+    }
+}
+
+#[cfg_attr(test, test)]
+fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
+    let inst_unknown = r"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&9999&0&00E9";
+    let inst_a = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1111&0&00E0";
+    let inst_b = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&2222&0&00E1";
+    let t = Instant::now();
+
+    // 1. Unknown OEM 17CB:1107 board: keep qcwlan in place, never bind proxy.
+    {
+        let hw = Arc::new(MultiQcaHardwareBackend::new(vec![MockAdapterSlot {
+            instance_id: inst_unknown.into(),
+            present: true,
+            proxy: false,
+            vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+        }]));
+        let sup = Supervisor::with_backend(
+            ServiceConfig::default(),
+            &RadioPluginHost::default(),
+            hw.clone(),
+        );
+        sup.boot();
+        sup.tick(t);
+        sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
+        sup.tick(t + sec(1));
+        let st = hw.state();
+        assert!(st.proxy_binds.is_empty(), "unknown OEM board must never be bound to proxy");
+        assert!(st.vendor_binds.is_empty(), "unknown OEM board must keep qcwlan untouched");
+        assert!(st.launches.is_empty(), "unknown OEM board must not launch qcaradio");
+        assert!(!st.adapters[0].proxy);
+    }
+
+    // 2. Two identical verified WCN7850 cards in reversed enumeration order:
+    //    only the selected instance (inst_b) is claimed, launched with --instance inst_b,
+    //    and restored on hand-back; sibling inst_a stays on qcwlan throughout.
+    {
+        let hw = Arc::new(MultiQcaHardwareBackend::new(vec![
+            MockAdapterSlot {
+                instance_id: inst_b.into(),
+                present: true,
+                proxy: false,
+                vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+            },
+            MockAdapterSlot {
+                instance_id: inst_a.into(),
+                present: true,
+                proxy: false,
+                vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+            },
+        ]));
+        let sup = Supervisor::with_backend(
+            ServiceConfig::default(),
+            &RadioPluginHost::default(),
+            hw.clone(),
+        );
+        sup.boot();
+        sup.tick(t);
+        sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
+        sup.tick(t + sec(1));
+        {
+            let mut st = hw.state();
+            assert_eq!(st.proxy_binds, vec![inst_b.to_string()]);
+            assert_eq!(st.launches.len(), 1);
+            let args = &st.launches[0].args;
+            let pos = args.iter().position(|a| a == "--instance").expect("--instance arg missing");
+            assert_eq!(args[pos + 1], inst_b);
+            assert!(st.adapters[0].proxy && !st.adapters[1].proxy);
+            // Reverse enumeration order after takeover to prove hand-back still targets inst_b.
+            st.adapters.reverse();
+        }
+        sup.dispatch(1, &json!({"do":"stop"}), t + sec(2));
+        sup.tick(t + sec(2));
+        let st = hw.state();
+        assert_eq!(st.vendor_binds, vec![inst_b.to_string()]);
+        assert!(st.restarts.is_empty());
+        let a_slot = st.adapters.iter().find(|a| a.instance_id == inst_a).unwrap();
+        let b_slot = st.adapters.iter().find(|a| a.instance_id == inst_b).unwrap();
+        assert!(!a_slot.proxy, "sibling adapter must stay on native qcwlan");
+        assert!(!b_slot.proxy, "claimed adapter must be restored to qcwlan");
+    }
+
+    // 3. Failed bring-up during startup: restores ONLY the claimed adapter (inst_b)
+    //    while the other identical adapter (inst_a) stays untouched on native qcwlan.
+    {
+        let hw = Arc::new(MultiQcaHardwareBackend::new(vec![
+            MockAdapterSlot {
+                instance_id: inst_b.into(),
+                present: true,
+                proxy: false,
+                vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+            },
+            MockAdapterSlot {
+                instance_id: inst_a.into(),
+                present: true,
+                proxy: false,
+                vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+            },
+        ]));
+        let sup = Supervisor::with_backend(
+            ServiceConfig::default(),
+            &RadioPluginHost::default(),
+            hw.clone(),
+        );
+        sup.boot();
+        sup.tick(t);
+        sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
+        sup.tick(t + sec(1));
+        // Simulate qcaradio exiting before announcing ready (failed bring-up).
+        hw.state().radio_alive = false;
+        sup.tick(t + sec(2));
+        sup.tick(t + sec(3));
+        let st = hw.state();
+        assert_eq!(st.proxy_binds, vec![inst_b.to_string()]);
+        assert_eq!(st.vendor_binds, vec![inst_b.to_string()]);
+        assert!(!st.adapters[0].proxy && !st.adapters[1].proxy);
+    }
+
+    // 4. Missing / unplugged claimed target: hand-back fails closed (Error, keeping claimed
+    //    instance tracked for retry) without falling back to or touching the sibling adapter;
+    //    once the claimed instance reappears, a subsequent stop restores only inst_b.
+    {
+        let hw = Arc::new(MultiQcaHardwareBackend::new(vec![
+            MockAdapterSlot {
+                instance_id: inst_b.into(),
+                present: true,
+                proxy: false,
+                vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+            },
+            MockAdapterSlot {
+                instance_id: inst_a.into(),
+                present: true,
+                proxy: false,
+                vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
+            },
+        ]));
+        let sup = Supervisor::with_backend(
+            ServiceConfig::default(),
+            &RadioPluginHost::default(),
+            hw.clone(),
+        );
+        sup.boot();
+        sup.tick(t);
+        sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
+        sup.tick(t + sec(1));
+        // Unplug or transiently hide claimed inst_b while inst_a remains present on native qcwlan.
+        hw.state().adapters[0].present = false;
+        sup.dispatch(1, &json!({"do":"stop"}), t + sec(2));
+        sup.tick(t + sec(2));
+        {
+            let st = hw.state();
+            assert!(st.vendor_binds.is_empty(), "missing target must not fall back to sibling adapter");
+            assert!(st.restarts.is_empty(), "missing target must not restart sibling adapter");
+            assert!(!st.adapters[1].proxy, "sibling adapter must stay on native qcwlan");
+        }
+        {
+            let inner = sup.lock();
+            assert_eq!(inner.state, RadioState::Error);
+            assert!(!inner.rt.vendor_returned);
+            assert_eq!(
+                inner.rt.card.as_ref().map(|c| c.instance_id.as_str()),
+                Some(inst_b)
+            );
+            assert!(inner.rt.bind_attempted);
+        }
+        // Once inst_b reappears, retrying stop restores ONLY inst_b and clears tracking state.
+        hw.state().adapters[0].present = true;
+        sup.dispatch(1, &json!({"do":"stop"}), t + sec(3));
+        sup.tick(t + sec(3));
+        {
+            let st = hw.state();
+            assert_eq!(st.vendor_binds, vec![inst_b.to_string()]);
+            assert!(st.restarts.is_empty());
+            assert!(!st.adapters[0].proxy, "claimed adapter must be restored once present again");
+            assert!(!st.adapters[1].proxy, "sibling adapter must remain untouched");
+        }
+        {
+            let inner = sup.lock();
+            assert_eq!(inner.state, RadioState::Off);
+            assert!(inner.rt.vendor_returned);
+            assert!(inner.rt.card.is_none());
+            assert!(!inner.rt.bind_attempted);
+        }
+    }
+}
+
 #[cfg_attr(test, test)]
 fn mt7925_skips_auto_scans_without_auto_connect_networks() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt7925);
@@ -1299,10 +1682,147 @@ fn mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield() {
         h.state().ops
     );
 }
+#[cfg_attr(test, test)]
+fn mediatek_default_5ghz_and_auto_wifi_failure_stop() {
+    // 1. MT7922 / MT7902 start on a 5 GHz social channel (149 in UNII-3, 44 elsewhere)
+    //    instead of getting stranded on 2.4 GHz channel 6, while still honoring pinChannel=6.
+    for chip in [ChipKind::Mt792x, ChipKind::Mt7902] {
+        let (s, h, t) = setup(
+            ServiceConfig {
+                country: "CN".into(),
+                ..Default::default()
+            },
+            chip,
+        );
+        h.state().no_auto_saved = true;
+        s.boot();
+        s.tick(t);
+        assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "149");
+        h.line("ready on channel 149");
+        s.tick(t + sec(1));
+        assert_eq!(s.snapshot()["channel"], 149);
+
+        // A repeated stall must not silently pin automatic mode to channel 6.
+        let start = s.lock().default_start_channel();
+        assert_eq!(AwdlChannelPolicy::tx_stall_channel(149, start, 0, true), 0);
+        assert_eq!(AwdlChannelPolicy::tx_stall_channel(0, start, 0, false), 149);
+
+        // Explicit pin to channel 6 still works, and unpinning returns to 149.
+        s.dispatch(1, &json!({"do":"pin-channel","channel":6}), t + sec(2));
+        s.tick(t + sec(2));
+        assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "6");
+        h.line("ready on channel 6");
+        s.tick(t + sec(3));
+        assert_eq!(s.snapshot()["channel"], 6);
+        s.dispatch(1, &json!({"do":"pin-channel","channel":0}), t + sec(4));
+        s.tick(t + sec(4));
+        assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "149");
+
+        let (s_eu, h_eu, t_eu) = setup(
+            ServiceConfig {
+                country: "DE".into(),
+                ..Default::default()
+            },
+            chip,
+        );
+        h_eu.state().no_auto_saved = true;
+        s_eu.boot();
+        s_eu.tick(t_eu);
+        assert_eq!(h_eu.state().last_launch.as_ref().unwrap().args[0], "44");
+    }
+
+    // 2. An unconfirmed automatic Wi-Fi station that repeatedly emits `event: wifi failed`
+    //    stops hammering the radio after 3 failures (or immediately once wired Ethernet comes up).
+    let (s, h, t) = setup(
+        ServiceConfig {
+            country: "CN".into(),
+            ..Default::default()
+        },
+        ChipKind::Mt792x,
+    );
+    s.boot();
+    s.tick(t);
+    h.line("ready on channel 149");
+    s.tick(t + sec(1));
+    h.line("event: bss 08:9b:4b:12:24:06 161 -31 wpa2-psk 486F6D65");
+    h.line("event: scan-done");
+    s.tick(t + sec(12));
+    assert!(
+        h.state()
+            .last_launch
+            .as_ref()
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--sta-config")
+    );
+    h.line("ready on channel 149");
+    s.tick(t + sec(13));
+    for attempt in 1..=2 {
+        h.line("event: wifi authenticating");
+        h.line("event: wifi failed");
+        s.tick(t + sec(13 + attempt * 5));
+        assert_eq!(s.snapshot()["ssid"], "Home");
+    }
+    // Third consecutive failure relaunches without --sta-config so AirDrop is uninterrupted.
+    h.line("event: wifi authenticating");
+    h.line("event: wifi failed");
+    s.tick(t + sec(28));
+    assert_eq!(s.snapshot()["ssid"], "");
+    assert!(
+        !h.state()
+            .last_launch
+            .as_ref()
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--sta-config")
+    );
+
+    // If wired Ethernet comes up after an automatic station launched, the very first failure drops Wi-Fi.
+    let (s_w, h_w, t_w) = setup(
+        ServiceConfig {
+            country: "CN".into(),
+            ..Default::default()
+        },
+        ChipKind::Mt792x,
+    );
+    h_w.state().current = Some(WlanNetwork {
+        ssid: "Home".into(),
+        bssid: "08:9b:4b:12:24:06".into(),
+        channel: 161,
+        security: "WPA2-Personal".into(),
+        passphrase: Some("password".into()),
+        ..Default::default()
+    });
+    s_w.boot();
+    s_w.tick(t_w);
+    h_w.line("ready on channel 149");
+    s_w.tick(t_w + sec(1));
+    assert!(s_w.snapshot()["stationTapId"].is_string());
+    h_w.state().wired = true;
+    {
+        let mut inner = s_w.lock();
+        inner.wifi = "connected".into();
+        inner.rt.confirmed = true;
+        inner.wifi_state("failed", "link lost", true, t_w + sec(3));
+        assert!(inner.rt.net.is_some());
+        assert!(!inner.rt.confirmed);
+        assert_eq!(inner.rt.auto_wifi_failures, 0);
+        inner.wifi_state("authenticating", "", true, t_w + sec(4));
+    }
+    h_w.line("event: wifi failed");
+    s_w.tick(t_w + sec(6));
+    assert_eq!(s_w.snapshot()["ssid"], "");
+    assert!(s_w.snapshot()["stationTapId"].is_null());
+}
+
 pub fn selftest() {
+    mediatek_default_5ghz_and_auto_wifi_failure_stop();
     mt7925_skips_auto_scans_without_auto_connect_networks();
     mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
     ax201_sof_7a70_adaptive_width();
+    qca_wcn7850_board_guard_and_multi_adapter_isolation();
     hold_radio_blocks_ondemand_wake_until_released_or_disconnected();
     sleep_and_wake();
     sleep_wipes_the_card();

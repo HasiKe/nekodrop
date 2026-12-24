@@ -51,7 +51,69 @@ std::string hex4(uint16_t v) {
   return buf;
 }
 
+bool ascii_iequals(const std::string &a, const std::string &b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    unsigned char ca = static_cast<unsigned char>(a[i]);
+    unsigned char cb = static_cast<unsigned char>(b[i]);
+    if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+    if (ca != cb) return false;
+  }
+  return true;
+}
+
+std::string wide_to_utf8(const wchar_t *src) {
+  if (!src || !*src) return {};
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, src, -1, nullptr, 0, nullptr, nullptr);
+  if (needed <= 1) return {};
+  std::string out(static_cast<size_t>(needed - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, src, -1, out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
 } // namespace
+
+bool select_proxy_candidate(std::span<const ProxyCandidate> candidates,
+                            uint16_t expect_vendor, uint16_t expect_device,
+                            const std::string &expect_instance_id,
+                            size_t &selected_index, std::string &error) {
+  error.clear();
+  std::vector<size_t> matches;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const ProxyCandidate &c = candidates[i];
+    if (expect_vendor != 0 && c.vendor != expect_vendor) continue;
+    if (expect_device != 0 && c.device != expect_device) continue;
+    if (!expect_instance_id.empty() && !ascii_iequals(c.instance_id, expect_instance_id)) continue;
+    matches.push_back(i);
+  }
+  if (matches.empty()) {
+    if (!expect_instance_id.empty()) {
+      error = "target register-proxy instance not found: " + expect_instance_id;
+    } else if (expect_vendor != 0 || expect_device != 0) {
+      error = "no register-proxy interface for PCI " + hex4(expect_vendor) + ":" +
+              hex4(expect_device);
+    } else {
+      error = "no register-proxy interface found";
+    }
+    return false;
+  }
+  if (matches.size() > 1u) {
+    if (!expect_instance_id.empty()) {
+      error = "ambiguous register-proxy instance: " + expect_instance_id;
+    } else if (expect_vendor != 0 || expect_device != 0) {
+      error = "multiple (" + std::to_string(matches.size()) +
+              ") register-proxy interfaces match PCI " + hex4(expect_vendor) + ":" +
+              hex4(expect_device) + "; specify --instance";
+    } else {
+      error = "multiple (" + std::to_string(matches.size()) +
+              ") register-proxy interfaces present; specify --instance";
+    }
+    return false;
+  }
+  selected_index = matches[0];
+  return true;
+}
 
 RegProxy::~RegProxy() { close(); }
 
@@ -61,8 +123,10 @@ void RegProxy::close() {
   _handle = nullptr;
 }
 
-bool RegProxy::open(std::string &error, uint16_t expect_vendor, uint16_t expect_device) {
+bool RegProxy::open(std::string &error, uint16_t expect_vendor, uint16_t expect_device,
+                    const std::string &expect_instance_id) {
   close();
+  _instance_id.clear();
   _vendor = 0;
   _device = 0;
   _subsystem = 0;
@@ -81,16 +145,16 @@ bool RegProxy::open(std::string &error, uint16_t expect_vendor, uint16_t expect_
     return false;
   }
 
-  HANDLE handle = INVALID_HANDLE_VALUE;
-  DWORD open_error = ERROR_FILE_NOT_FOUND;
-  bool matched = false;
+  std::vector<ProxyCandidate> candidates;
+  std::vector<std::wstring> paths_w;
+  DWORD enum_error = ERROR_FILE_NOT_FOUND;
   for (DWORD index = 0;; ++index) {
     SP_DEVICE_INTERFACE_DATA data{};
     data.cbSize = sizeof(data);
     if (!SetupDiEnumDeviceInterfaces(set, nullptr, iface, index, &data)) {
-      const DWORD enum_err = GetLastError();
-      if (enum_err != ERROR_NO_MORE_ITEMS && open_error == ERROR_FILE_NOT_FOUND)
-        open_error = enum_err;
+      const DWORD err = GetLastError();
+      if (err != ERROR_NO_MORE_ITEMS && enum_error == ERROR_FILE_NOT_FOUND)
+        enum_error = err;
       break;
     }
 
@@ -106,64 +170,73 @@ bool RegProxy::open(std::string &error, uint16_t expect_vendor, uint16_t expect_
     wchar_t instance[MAX_DEVICE_ID_LEN] = {};
     if (!SetupDiGetDeviceInterfaceDetailW(set, &data, detail, size, nullptr, &devinfo) ||
         !SetupDiGetDeviceInstanceIdW(set, &devinfo, instance, MAX_DEVICE_ID_LEN, nullptr)) {
-      open_error = GetLastError();
+      enum_error = GetLastError();
       continue;
     }
 
-    const uint16_t vendor = id_field(instance, L"VEN_");
-    const uint16_t device = id_field(instance, L"DEV_");
-    if (expect_vendor != 0 && vendor != expect_vendor) continue;
-    if (expect_device != 0 && device != expect_device) continue;
-    matched = true;
-
-    HANDLE cand = CreateFileW(detail->DevicePath, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (cand == INVALID_HANDLE_VALUE) {
-      open_error = GetLastError();
-      continue;
-    }
-
-    REGPROXY_INFO info{};
-    DWORD returned = 0;
-    if (!DeviceIoControl(cand, IOCTL_REGPROXY_GET_INFO, nullptr, 0, &info, sizeof(info),
-                         &returned, nullptr)) {
-      open_error = GetLastError();
-      CloseHandle(cand);
-      continue;
-    }
-    if (returned < sizeof(info)) {
-      open_error = ERROR_INSUFFICIENT_BUFFER;
-      CloseHandle(cand);
-      continue;
-    }
-    if (info.version != REGPROXY_VERSION) {
-      open_error = ERROR_REVISION_MISMATCH;
-      CloseHandle(cand);
-      continue;
-    }
-
-    const uint32_t subsys = parse_subsystem_id(instance);
-    _vendor = vendor;
-    _device = device;
-    _subsystem = static_cast<uint16_t>(subsys >> 16);
-    _subsystem_vendor = static_cast<uint16_t>(subsys & 0xffffu);
-    _bar_len = info.bar_len;
-    handle = cand;
-    break;
+    ProxyCandidate cand{};
+    cand.instance_id = wide_to_utf8(instance);
+    cand.device_path = wide_to_utf8(detail->DevicePath);
+    cand.vendor = id_field(instance, L"VEN_");
+    cand.device = id_field(instance, L"DEV_");
+    cand.subsystem_id = parse_subsystem_id(instance);
+    candidates.push_back(std::move(cand));
+    paths_w.emplace_back(detail->DevicePath);
   }
   SetupDiDestroyDeviceInfoList(set);
 
-  if (handle == INVALID_HANDLE_VALUE) {
-    _failed = true;
-    if (!matched && (expect_vendor != 0 || expect_device != 0)) {
-      error = "no register-proxy interface for PCI " + hex4(expect_vendor) + ":" + hex4(expect_device);
-    } else {
-      error = "register proxy not openable (error " + std::to_string(open_error) +
-              "): is the driver bound to the card, the process elevated, and no other radio running?";
+  size_t selected = 0;
+  if (!select_proxy_candidate(candidates, expect_vendor, expect_device, expect_instance_id,
+                              selected, error)) {
+    if (candidates.empty() && enum_error != ERROR_FILE_NOT_FOUND) {
+      error += " (enum error " + std::to_string(enum_error) + ")";
     }
+    _failed = true;
     return false;
   }
 
+  const ProxyCandidate &chosen = candidates[selected];
+  HANDLE handle = CreateFileW(paths_w[selected].c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    const DWORD open_error = GetLastError();
+    _failed = true;
+    error = "register proxy not openable for " + chosen.instance_id + " (error " +
+            std::to_string(open_error) +
+            "): is the driver bound to the card, the process elevated, and no other radio running?";
+    return false;
+  }
+
+  REGPROXY_INFO info{};
+  DWORD returned = 0;
+  if (!DeviceIoControl(handle, IOCTL_REGPROXY_GET_INFO, nullptr, 0, &info, sizeof(info),
+                       &returned, nullptr)) {
+    const DWORD ioctl_error = GetLastError();
+    CloseHandle(handle);
+    _failed = true;
+    error = "register proxy IOCTL_REGPROXY_GET_INFO failed for " + chosen.instance_id +
+            " (error " + std::to_string(ioctl_error) + ")";
+    return false;
+  }
+  if (returned < sizeof(info)) {
+    CloseHandle(handle);
+    _failed = true;
+    error = "register proxy info truncated for " + chosen.instance_id;
+    return false;
+  }
+  if (info.version != REGPROXY_VERSION) {
+    CloseHandle(handle);
+    _failed = true;
+    error = "register proxy version mismatch for " + chosen.instance_id;
+    return false;
+  }
+
+  _instance_id = chosen.instance_id;
+  _vendor = chosen.vendor;
+  _device = chosen.device;
+  _subsystem = static_cast<uint16_t>(chosen.subsystem_id >> 16);
+  _subsystem_vendor = static_cast<uint16_t>(chosen.subsystem_id & 0xffffu);
+  _bar_len = info.bar_len;
   _handle = handle;
   return true;
 }
@@ -288,12 +361,13 @@ bool RegProxy::set_close_ops(const std::vector<RegOp> &ops) {
 bool RegProxy::reopen(unsigned timeout_ms) {
   const uint16_t vendor = _vendor, device = _device;
   const uint32_t subsystem = subsystem_id();
+  const std::string saved_instance = _instance_id;
   const std::vector<uint8_t> saved_close = _close_wire;
   close();
   const uint64_t end = GetTickCount64() + timeout_ms;
   for (;;) {
     std::string error;
-    if (open(error, vendor, device)) {
+    if (open(error, vendor, device, saved_instance)) {
       _failed = false;
       if (_vendor == vendor && _device == device && subsystem_id() == subsystem) {
         const auto *ops = reinterpret_cast<const REGPROXY_OP *>(saved_close.data());

@@ -170,6 +170,7 @@ struct SupervisorRuntime {
     windows_ssid: String,
     slow_scans: u32,
     proxy_ready: bool,
+    bind_attempted: bool,
     awdl_started: bool,
     vendor_returned: bool,
     he: bool,
@@ -198,6 +199,7 @@ struct SupervisorRuntime {
     gateway: Option<std::net::Ipv4Addr>,
     answered: HashSet<std::net::Ipv4Addr>,
     failures: u32,
+    auto_wifi_failures: u32,
     yield_until: Option<Instant>,
     scan: Vec<WifiAp>,
     rows: Vec<WifiAp>,
@@ -238,6 +240,7 @@ impl SupervisorRuntime {
             windows_ssid: String::new(),
             slow_scans: 0,
             proxy_ready: false,
+            bind_attempted: false,
             awdl_started: false,
             vendor_returned: false,
             he: false,
@@ -264,6 +267,7 @@ impl SupervisorRuntime {
             gateway: None,
             answered: HashSet::new(),
             failures: 0,
+            auto_wifi_failures: 0,
             yield_until: None,
             scan: vec![],
             rows: vec![],
@@ -376,12 +380,22 @@ impl SupervisorInner {
     fn effective_pin(&self)->i32 {
         if let Some((_ ,_, "pinChannel",ch))=self.trial{ch}else{self.config.pin_channel}
     }
+    fn default_start_channel(&self) -> i32 {
+        match self.active_profile.as_ref().map(|p| p.chip) {
+            Some(crate::card_catalog::ChipKind::Mt792x | crate::card_catalog::ChipKind::Mt7902)
+                if self.config.start_channel == 6 && !self.rt.avoid5 =>
+            {
+                radio_backends::default_5ghz_social_channel(Some(&self.config.country))
+            }
+            _ => self.config.start_channel,
+        }
+    }
     fn channel(&self) -> i32 {
         [
             self.effective_pin(),
             self.channel,
             self.config.peer_channel,
-            self.config.start_channel,
+            self.default_start_channel(),
         ]
         .into_iter()
         .find(|c| matches!(c, 6 | 44 | 149))
@@ -1094,6 +1108,15 @@ impl Supervisor {
                 s.rt.avoid5 = false;
                 if ch != 0 {
                     s.config.peer_channel = 0
+                } else if matches!(
+                    s.active_profile.as_ref().map(|p| p.chip),
+                    Some(
+                        crate::card_catalog::ChipKind::Mt792x
+                            | crate::card_catalog::ChipKind::Mt7902
+                    )
+                ) && s.channel == 6
+                {
+                    s.channel = 0;
                 }
                 save = true;
                 s.relaunch()

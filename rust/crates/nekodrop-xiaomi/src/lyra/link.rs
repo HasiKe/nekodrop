@@ -62,10 +62,14 @@ fn starts_kcp_conversation(packet: &[u8]) -> bool {
 impl Link {
     pub async fn connect(ip: Ipv4Addr, peer: SocketAddrV4) -> Result<Self> {
         let s = UdpSocket::bind((ip, 0)).await?;
+        let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&s, ip);
         s.connect(peer).await?;
         Self::start(s, None)
     }
     pub async fn accept(s: UdpSocket, peer: Ipv4Addr) -> Result<Self> {
+        if let Ok(std::net::SocketAddr::V4(local)) = s.local_addr() {
+            let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&s, *local.ip());
+        }
         let mut buf = vec![0u8; 65536];
         loop {
             let (n, a) = s.recv_from(&mut buf).await?;
@@ -84,6 +88,7 @@ impl Link {
         prefix: u8,
         eligible: impl Fn(Ipv4Addr) -> bool,
     ) -> Result<(Self, Ipv4Addr)> {
+        let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&s, local);
         let mask = u32::MAX
             .checked_shl(32 - prefix.min(32) as u32)
             .unwrap_or(0);

@@ -224,6 +224,7 @@ public static class Card
             var slash = instanceId.IndexOf('\\', 4);
             if (slash > 0) return instanceId.Substring(0, slash).ToUpperInvariant();
         }
+        if (profile.Chip == ChipKind.QcaWcn7850) return CardCatalog.Wcn7850VerifiedSubsysId;
         return profile.HardwareId;
     }
 
