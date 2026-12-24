@@ -23,6 +23,10 @@ description: 分析 nekodrop 导出的诊断报告、完整日志或粘贴的片
 | 服务没起来、网卡没接管、安装或还原异常 | 对照驱动提供者、硬件 ID、模式和对应时间的 install/restore/service 段。从 `installer/`、`app/service/CardBindings.cs`、`CardCatalog.cs`、`Supervisor.cs` 找产生该状态的代码。 |
 | 固件加载、初始化、radio 就绪、AWDL 帧或信道 | 按报告匹配实际网卡和后端，分清 firmware alive、INIT_COMPLETE 与 radio ready。用 `app/service/Radio/RadioBackends.cs` 确认入口，查对应 radio 源码或补丁。 |
 | 找不到对端，或能发现但收发失败 | 分清方向、协议和阶段。对照 AWDL 帧、引擎列出 peer、接收请求及传输事件。AirDrop 查 `app/client/Engine.cs` 和 `scripts/patch-engine.py`；安卓互传或登录问题按实际协议查相应客户端和专用日志。 |
+| Concurrent 速度跳变或掉速 | MCS 稳定、重传少但 `pauses` 快增时，查是否频繁出现 `Windows is sending; short AWDL bursts`。对照 `coex plan: router on channel` 与 AWDL 信道，结合 `event: peer-sequence` 和有效调度下的 `2/16 entries here` 等低占空比迹象。先暂停后台流量、对比同信道与跨信道，再判断空口或硬件问题。 |
+| 发送约 1.5–3 MB/s | 先确认聚合已启用。连续看 `aggregate:`，发送帧增长但持续 `0 Block Acks` 时查 `falling back to single-frame queue`。若有 `retiring stalled TLC peer`，区分重试冷却与旧 Mac 立即回退 VHT80 后恢复聚合。 |
+| 切换对端后 `stalled` 或 `no_answer`，约一分钟自愈或换设备就好 | 对支持恢复的版本，查 `STA_REMOVE` 后是 `restored RX Block Ack` 还是 `falling back to DELBA`。后者提示 RX BA 可能失步，用 A → B → A 复测。 |
+| 对端时隐时现 | iOS 退出分享页或暗屏后约 20 秒无活动，可能触发 `peer_gone`。保持分享页亮屏复测，对照连续 `rx:` 总帧数，若计数停滞再查服务的 `deaf` 状态。 |
 | 摘要跟原始日志矛盾 | 对齐同一次启动后，分别查日志的生成端与 `installer/report.ps1` 的解析条件。先验证是不是报告漏识别了该后端的日志格式。 |
 
 例如，接收失败时出现 IPv6 端口保留提示，先看覆盖几个候选端口，再查同一时段引擎是否尝试下一端口、是否最终绑定失败。某个端口报过 `WinError 10013` 后若已成功回退，继续追后面的接收事件。常见情形可对照[反馈与诊断](../../../docs/wiki/Diagnostics-and-Feedback.md)和[排障说明](../../../docs/SUPPORT.zh-CN.md)。

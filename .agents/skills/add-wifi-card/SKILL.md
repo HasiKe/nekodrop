@@ -61,7 +61,7 @@ Useful starting points are `iwxradio/src/cards.h` and upstream `iwlwifi`/OpenBSD
 
 ## 4. Make it fast
 
-Two-way AirDrop at a few MB/s means frames go one at a time. Most of the speed comes from Block Ack aggregation, and it is usually a port of the upstream driver's code rather than new design. Follow [throughput](references/throughput.md): it covers reading the radio's `aggregate:` and `tx:` lines, telling an air-limited link from a supply-limited one, ring depths, rate ladders, A-MSDU and the measurements to record.
+At a few MB/s, check whether frames go one at a time. Most of the speed comes from Block Ack aggregation, and it is usually a port of the upstream driver's code rather than new design. See [throughput](references/throughput.md) for reading the radio's `aggregate:` and `tx:` lines, distinguishing air, supply and scheduling limits, ring depths, rate ladders, A-MSDU and the measurements to record.
 
 ## 5. Concurrent mode
 
@@ -95,5 +95,6 @@ For a full PR check see [build.yml](../../../.github/workflows/build.yml): verif
 Keep the vendor Wi-Fi driver and the [restore procedure](../../../docs/SUPPORT.md) available locally before changing the test PC's driver. Run live installation and device tests on the user's test machine with their approval. When the person with the card is not the person writing the code, follow [field testing](references/field-testing.md): one change per test build, a fixed test script, and a diagnostic report back after every run.
 
 * Confirm the exact profile matches and the radio reaches ready. Check AWDL discovery and transfer a file in both directions with an Apple device. Record Windows build, hardware ID including board/revision, mode, transfer results and speeds.
+* With multiple Apple devices, run A -> B -> A without restarting, ideally mixing an HE80 iPhone and a VHT80 Mac. Check TLC contention, retry cooldown and RX Block Ack after each switch. For Concurrent tests record AP and AWDL channels (same or cross-channel) and whether Windows background traffic was idle.
 * Stop AirDrop and verify that Windows Wi-Fi comes back in On-Demand mode. Test the restore entry point. Put the PC to sleep and wake it with nekodrop running. If claiming Concurrent support, test Wi-Fi connectivity during a transfer and verify the supported bands and fallback.
 * Collect the diagnostic report after the test. Mark build-only or partly tested support as experimental and name the modes and directions still pending. Update the applicable localized READMEs and [compatibility tables](../../../docs/COMPATIBILITY.md) when the supported scope changes. Include the exact match, upstream provenance, offline checks, hardware results and any gaps in the local handoff or an authorized PR. [Test methodology](../../../docs/TESTING.md)
