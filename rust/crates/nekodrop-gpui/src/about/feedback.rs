@@ -116,20 +116,27 @@ fn pick() -> Result<Option<Vec<u8>>, ()> {
     Err(())
 }
 
-fn send(body: Vec<u8>) -> Result<(), u16> {
+fn send(body: Vec<u8>) -> Result<&'static str, u16> {
+    // The second production origin serves only public tickets, never admin sessions.
+    const SECONDARY: &str = "https://nekodrop-studiozhe.pages.dev/";
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| 0u16)?;
     rt.block_on(async {
         let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45))
             .build().map_err(|_| 0u16)?;
-        for attempt in 0..3 {
+        for (attempt, site) in [super::SITE, SECONDARY, super::SITE].into_iter().enumerate() {
             if attempt != 0 { tokio::time::sleep(Duration::from_secs(1 << attempt)).await; }
-            if let Ok(r) = client.post("https://nekodrop.studiozhe.com/api/feedback/submit")
+            if let Ok(r) = client.post(format!("{site}api/feedback/submit"))
                 .header("Content-Type", "application/json").body(body.clone()).send().await {
-                if r.status().is_client_error() { return Err(r.status().as_u16()); }
+                if r.status().is_client_error() {
+                    if r.status().as_u16()==403 && r.headers().get("cf-mitigated").is_some_and(|h|h=="challenge") {
+                        continue;
+                    }
+                    return Err(r.status().as_u16());
+                }
                 if r.status().is_success() {
                     if let Ok(bytes) = r.bytes().await {
-                        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["ok"] == true) { return Ok(()); }
+                        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["ok"] == true) { return Ok(site); }
                     }
                 }
             }
@@ -158,8 +165,8 @@ impl Form {
         self.message = tr("正在上传，请勿关闭窗口…","Uploading — keep this window open…").into();
         cx.notify();
         background(cx, move || send(body), |s, result| match result {
-            Ok(()) => {
-                s.receipt = Some(format!("{}feedback/#{}.{}", super::SITE, s.id, s.key));
+            Ok(site) => {
+                s.receipt = Some(format!("{site}feedback/#{}.{}", s.id, s.key));
                 s.pending = None;
             }
             Err(status) => {

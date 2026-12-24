@@ -58,9 +58,12 @@ async function feedbackAPI(req: Request, env: any, ctx: any): Promise<Response> 
       stmt('DELETE FROM quotas WHERE expires<=?',now),stmt('DELETE FROM tokens WHERE expires<=?',now)])
   }
   try {
-    check(url.origin===origin,404)
+    // Same Pages production project, D1, R2 and quotas. Never accept preview hosts.
+    const backup = url.origin==='https://nekodrop-studiozhe.pages.dev'
+    const publicPath = ['/feedback/','/feedback/index.html','/feedback/ui.css','/feedback/app.js'].includes(url.pathname)
+    check(url.origin===origin || (backup && (publicPath || url.pathname==='/api/feedback/submit' || url.pathname==='/api/feedback/status')),404)
     const source = req.headers.get('Origin')
-    check(!source || source===origin,403)
+    check(!source || source===url.origin,403)
     if (page) {
       check(req.method==='GET'||req.method==='HEAD',405)
       const gated = admin && !(await identity())
