@@ -184,6 +184,25 @@ impl SettingsRepository {
 mod upgrade_parity {
     use super::*;
     #[test]
+    fn xiaomi_interface_survives_unrelated_edits_and_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SettingsRepository(dir.path().join("settings.json"));
+        assert!(repo.load().unwrap().xiaomi_interface.is_empty());
+        let saved = repo.update_and_load(&json!({"XiaomiInterface":"nekodrop"})).unwrap();
+        assert_eq!(saved.xiaomi_interface, "nekodrop");
+        repo.update(&json!({"ShowTransferSpeed":false})).unwrap();
+        assert_eq!(repo.load().unwrap().xiaomi_interface, "nekodrop");
+        assert!(repo.update(&json!({"XiaomiInterface":42})).is_err());
+        assert_eq!(repo.load().unwrap().xiaomi_interface, "nekodrop");
+        repo.update(&json!({"XiaomiInterface":""})).unwrap();
+        assert!(repo.load().unwrap().xiaomi_interface.is_empty());
+        let mut reset = repo.update_and_load(&json!({"XiaomiInterface":"nekodrop"})).unwrap();
+        reset.xiaomi_interface.clear();
+        reset.save(&repo.0).unwrap();
+        assert!(repo.load().unwrap().xiaomi_interface.is_empty());
+    }
+
+    #[test]
     fn linked_settings_stale_save_preserves_external_change() {
         let dir = tempfile::tempdir().unwrap();
         let repo = SettingsRepository(dir.path().join("settings.json"));
