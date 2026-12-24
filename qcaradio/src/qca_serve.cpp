@@ -110,18 +110,51 @@ VdevRecoveryAction VdevRecoveryState::evaluate(uint64_t now_ms, uint32_t dp_noac
   return VdevRecoveryAction::Recover;
 }
 
+bool enqueue_rx_addba_request(QcaDpTxSession &dptx, std::span<PendingRxBaEntry> entries,
+                              const Dot11AddbaReq &areq, uint64_t now_ms, const LogFn &log) {
+  if (entries.empty()) return false;
+  dptx.ensure_peer(areq.src, now_ms, log);
+  const uint64_t gen = dptx.active_peer_gen(areq.src);
+  if (gen == 0u) return false;
+  PendingRxBaEntry *slot = nullptr;
+  PendingRxBaEntry *oldest = &entries[0];
+  for (PendingRxBaEntry &e : entries) {
+    if (e.valid && e.peer == areq.src && e.tid == areq.tid) {
+      slot = &e;
+      break;
+    }
+    if (!e.valid && !slot) slot = &e;
+    if (e.ts_ms < oldest->ts_ms) oldest = &e;
+  }
+  if (!slot) slot = oldest;
+  slot->valid = true;
+  slot->peer = areq.src;
+  slot->bssid = areq.bssid;
+  slot->token = areq.dialog_token;
+  slot->tid = areq.tid;
+  slot->win = std::clamp<uint16_t>(areq.buf_size ? areq.buf_size : 64u, 2u, 256u);
+  slot->ssn = areq.start_seq;
+  slot->amsdu = areq.amsdu_supported;
+  slot->ts_ms = now_ms;
+  slot->reo_done = false;
+  slot->wmi_done = false;
+  slot->peer_gen = gen;
+  return true;
+}
+
 uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
                                std::span<PendingRxBaEntry> entries,
                                const std::array<uint8_t, 6> &self_mac, uint64_t now_ms,
-                               const std::function<void(std::vector<uint8_t>)> &queue_mgmt_front,
+                               const std::function<void(ServeQueuedTx)> &queue_mgmt_front,
                                const LogFn &log) {
   uint32_t handled = 0u;
   for (PendingRxBaEntry &e : entries) {
     if (!e.valid) continue;
-    const uint64_t cur_gen = dptx.ready_peer_gen(e.peer);
-    /* If already bound to a specific peer session and that session disconnected or rebuilt,
-     * discard the stale negotiation immediately so reset REO descriptors are never skipped. */
-    if (e.peer_gen != 0u && cur_gen != e.peer_gen) {
+    const uint64_t act_gen = dptx.active_peer_gen(e.peer);
+    /* Every queued RX ADDBA request must remain bound to its originating peer session from
+     * receive through setup and transmit; if the peer failed, disconnected, or reconnected,
+     * discard the stale negotiation immediately. */
+    if (e.peer_gen == 0u || act_gen != e.peer_gen) {
       if (log) {
         char rb[160];
         std::snprintf(rb, sizeof(rb),
@@ -140,7 +173,12 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
       const uint32_t rlen = build_dot11_addba_response(aresp, e.peer, self_mac, e.bssid, e.token,
                                                        kAddbaStatusDeclined, e.tid, e.win, 0u,
                                                        e.amsdu);
-      if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
+      if (queue_mgmt_front) {
+        ServeQueuedTx rq{};
+        rq.frame.assign(aresp, aresp + rlen);
+        rq.enqueued_ms = now_ms;
+        queue_mgmt_front(std::move(rq));
+      }
       if (log) {
         char rb[176];
         std::snprintf(rb, sizeof(rb),
@@ -152,15 +190,21 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
       ++handled;
       continue;
     }
-    if (cur_gen == 0u) continue;
-    if (e.peer_gen == 0u) e.peer_gen = cur_gen;
+    if (dptx.ready_peer_gen(e.peer) != e.peer_gen) continue;
     if (dptx.setup_rx_ba_tid_step(ctx, e.peer, e.tid, e.win, e.ssn, e.reo_done, e.wmi_done,
                                   log)) {
       uint8_t aresp[33] = {};
       const uint32_t rlen = build_dot11_addba_response(
           aresp, e.peer, self_mac, e.bssid, e.token, 0u /* status=SUCCESS */, e.tid, e.win, 0u,
           e.amsdu);
-      if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
+      if (queue_mgmt_front) {
+        ServeQueuedTx rq{};
+        rq.frame.assign(aresp, aresp + rlen);
+        rq.enqueued_ms = now_ms;
+        rq.require_peer = e.peer;
+        rq.require_peer_gen = e.peer_gen;
+        queue_mgmt_front(std::move(rq));
+      }
       if (log) {
         char rb[160];
         std::snprintf(rb, sizeof(rb),
@@ -173,6 +217,33 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
     }
   }
   return handled;
+}
+
+uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const QcaDpTxSession *dptx,
+                             std::deque<ServeQueuedTx> &mgmt_tx_q, uint32_t max_send,
+                             uint32_t &dropped_out, uint32_t &stale_dropped_out,
+                             const LogFn &log) {
+  uint32_t sent = 0u;
+  auto has_credits = [&]() -> bool { return !ctx.wmi_credits || ctx.wmi_credits() > 0u; };
+  while (sent < max_send && !mgmt_tx_q.empty() && has_credits()) {
+    ServeQueuedTx q = std::move(mgmt_tx_q.front());
+    mgmt_tx_q.pop_front();
+    if (q.require_peer_gen != 0u &&
+        (!dptx || dptx->ready_peer_gen(q.require_peer) != q.require_peer_gen)) {
+      ++stale_dropped_out;
+      emit(log, "radio: serve: dropped stale RX ADDBA-RESP (peer disconnected/rebuilt)");
+      continue;
+    }
+    std::string terr;
+    uint32_t did = 0u;
+    if (mon.submit_mgmt_tx_async(ctx, q.frame, 0u, terr, nullptr, &did)) {
+      ++sent;
+    } else {
+      ++dropped_out;
+      if (dropped_out <= 5u) emit(log, "radio: serve: tx drop: " + terr);
+    }
+  }
+  return sent;
 }
 
 DpDrainCounters drain_dp_tx_queues(PostReadyContext &ctx, QcaDpTxSession &dptx,
@@ -552,31 +623,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     if (cfg.dp_rx_addba && dp_tx_on) {
       Dot11AddbaReq areq{};
       if (parse_dot11_addba_request(rf.dot11, areq) && areq.dst == self_mac && areq.tid < 16u) {
-        const uint64_t now_ba = ctx.bus.now_ms();
-        dptx.ensure_peer(areq.src, now_ba, log);
-        PendingRxBaEntry *slot = nullptr;
-        PendingRxBaEntry *oldest = &pending_rx_ba[0];
-        for (PendingRxBaEntry &e : pending_rx_ba) {
-          if (e.valid && e.peer == areq.src && e.tid == areq.tid) {
-            slot = &e;
-            break;
-          }
-          if (!e.valid && !slot) slot = &e;
-          if (e.ts_ms < oldest->ts_ms) oldest = &e;
-        }
-        if (!slot) slot = oldest;
-        slot->valid = true;
-        slot->peer = areq.src;
-        slot->bssid = areq.bssid;
-        slot->token = areq.dialog_token;
-        slot->tid = areq.tid;
-        slot->win = std::clamp<uint16_t>(areq.buf_size ? areq.buf_size : 64u, 2u, 256u);
-        slot->ssn = areq.start_seq;
-        slot->amsdu = areq.amsdu_supported;
-        slot->ts_ms = now_ba;
-        slot->reo_done = false;
-        slot->wmi_done = false;
-        slot->peer_gen = dptx.ready_peer_gen(areq.src);
+        enqueue_rx_addba_request(dptx, pending_rx_ba, areq, ctx.bus.now_ms(), log);
       }
     }
     if (have_filter) {
@@ -659,6 +706,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   uint32_t dp_noack_streak = 0;
   uint32_t idle_spins = 0;
   bool dp_stuck_warned = false;
+  bool mgmt_stuck_warned = false;
   const uint64_t limit_ms = static_cast<uint64_t>(cfg.run_seconds) * 1000ull;
 
   auto rebuild_vdev = [&](const std::array<uint8_t, 6> &mac, const char *why,
@@ -813,18 +861,14 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
 
     uint32_t did_tx = 0;
     /* Priority lane 1: management/AWDL sync Action frames (never starved by Data bursts). */
-    for (int m = 0; m < 2 && !mgmt_tx_q.empty() && wmi_credits() > 0u; ++m) {
-      ServeQueuedTx q = std::move(mgmt_tx_q.front());
-      mgmt_tx_q.pop_front();
-      std::string terr;
-      uint32_t did = 0;
-      if (mon.submit_mgmt_tx_async(ctx, q.frame, 0u, terr, nullptr, &did)) {
-        ++tx_sub;
-        ++did_tx;
-      } else {
-        ++tx_drop;
-        if (tx_drop <= 5u) emit(log, "radio: serve: tx drop: " + terr);
-      }
+    {
+      uint32_t mgmt_drop = 0u;
+      uint32_t mgmt_stale = 0u;
+      const uint32_t mgmt_sent = drain_mgmt_tx_queue(
+          ctx, mon, dp_tx_on ? &dptx : nullptr, mgmt_tx_q, 2u, mgmt_drop, mgmt_stale, log);
+      tx_sub += mgmt_sent;
+      did_tx += mgmt_sent;
+      tx_drop += mgmt_drop;
     }
 
     /* Priority lane 2: Data retries, then queued Data frames.
@@ -834,13 +878,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       dptx.tick(ctx, now_tx, mon.current_freq() >= 3000u, log);
       process_pending_rx_ba(
           ctx, dptx, pending_rx_ba, self_mac, now_tx,
-          [&](std::vector<uint8_t> resp) {
-            ServeQueuedTx rq{};
-            rq.frame = std::move(resp);
-            rq.enqueued_ms = now_tx;
-            mgmt_tx_q.push_front(std::move(rq));
-          },
-          log);
+          [&](ServeQueuedTx rq) { mgmt_tx_q.push_front(std::move(rq)); }, log);
       if (cfg.dp_host_addba && wmi_credits() > 0u) {
         std::array<uint8_t, 6> hpeer{};
         if (dptx.next_host_addba_peer(hpeer)) {
@@ -968,6 +1006,24 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     pipe.flush_send();
 
     const uint64_t now = ctx.bus.now_ms();
+    const uint32_t mgmt_oldest_inflight_ms = mon.oldest_mgmt_inflight_age_ms(now);
+    if (mgmt_oldest_inflight_ms >= kDpInflightWarnMs) {
+      if (!mgmt_stuck_warned) {
+        mgmt_stuck_warned = true;
+        emit(log, "radio: serve: MGMT TX inflight age=" + std::to_string(mgmt_oldest_inflight_ms) +
+                      "ms infl=" + std::to_string(mon.mgmt_inflight()));
+      }
+      if (mgmt_oldest_inflight_ms >= kDpInflightStuckMs) {
+        emit(log, "radio: serve: MGMT TX slot stuck for " + std::to_string(mgmt_oldest_inflight_ms) +
+                      "ms (infl=" + std::to_string(mon.mgmt_inflight()) +
+                      "); exiting for clean hardware reset without reusing active DMA slots");
+        error = "MGMT TX completion stalled";
+        ok = false;
+        break;
+      }
+    } else {
+      mgmt_stuck_warned = false;
+    }
     const uint32_t dp_oldest_inflight_ms = dp_tx_on ? dptx.oldest_inflight_age_ms(now) : 0u;
     if (dp_tx_on && dp_oldest_inflight_ms >= kDpInflightWarnMs) {
       if (!dp_stuck_warned) {

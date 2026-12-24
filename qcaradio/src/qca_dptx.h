@@ -192,6 +192,7 @@ public:
    * Returns true if the peer is Ready for submit(); otherwise starts/advances async setup. */
   bool ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t now_ms, const LogFn &log = {});
   bool ready_for(const std::array<uint8_t, 6> &dst_mac) const;
+  uint64_t active_peer_gen(const std::array<uint8_t, 6> &dst_mac) const;
   uint64_t ready_peer_gen(const std::array<uint8_t, 6> &dst_mac) const;
   DpSubmitResult submit_ex(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
                            uint8_t retries, uint64_t first_ms, uint64_t now_ms, std::string &error,

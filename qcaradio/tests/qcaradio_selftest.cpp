@@ -1686,16 +1686,31 @@ void test_serve_and_dptx_robustness() {
   dptx.tick(ctx, 1070u, true);
   assert(dptx.ready_for(macB) && dptx.ready_peer_count() == 4u);
 
-  /* 3. RX ADDBA negotiation: REO ring full, no WMI credits, recovery retry, and timeout decline. */
-  std::vector<std::vector<uint8_t>> addba_resps;
-  auto push_resp = [&](std::vector<uint8_t> fr) { addba_resps.push_back(std::move(fr)); };
+  /* 3. RX ADDBA negotiation: REO ring full, no WMI credits, recovery retry, timeout decline,
+   *    write32 failure, pre-Ready disconnect/reconnect, and queued-response stale drop. */
+  std::vector<qca::ServeQueuedTx> addba_resps;
+  auto push_resp = [&](qca::ServeQueuedTx rq) { addba_resps.push_back(std::move(rq)); };
   std::array<qca::PendingRxBaEntry, 4> rxba{};
   const uint32_t reo_words = reo->entry_dw * reo->nent;
+  auto make_addba_req = [&](const std::array<uint8_t, 6> &peer, uint8_t tok, uint8_t tid,
+                            uint16_t ssn) {
+    qca::Dot11AddbaReq r{};
+    r.dst = self_mac;
+    r.src = peer;
+    r.bssid = bssid;
+    r.dialog_token = tok;
+    r.tid = tid;
+    r.buf_size = 64u;
+    r.start_seq = ssn;
+    r.immediate = true;
+    r.amsdu_supported = true;
+    return r;
+  };
 
   /* 3a. REO command ring full: must NOT send SUCCESS or WMI, then succeeds once ring drains. */
   reo->hp = (reo_words - reo->entry_dw);
   *dp.rdp_slot(reo->ring_id) = 0u; /* next_hp == 0 == tp => full */
-  rxba[0] = {true, macA, bssid, 7u, 0u, 64u, 100u, true, 10000u, false, false, 0u};
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macA, 7u, 0u, 100u), 10000u));
   wmi_cmds.clear();
   credits = 16u;
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 10050u, push_resp) == 0u);
@@ -1704,7 +1719,9 @@ void test_serve_and_dptx_robustness() {
   *dp.rdp_slot(reo->ring_id) = reo->hp; /* drain REO ring */
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 10100u, push_resp) == 1u);
   assert(!rxba[0].valid && addba_resps.size() == 1u);
-  assert(g16(addba_resps[0].data() + 27u) == 0u); /* status = SUCCESS */
+  assert(g16(addba_resps[0].frame.data() + 27u) == 0u); /* status = SUCCESS */
+  assert(addba_resps[0].require_peer == macA &&
+         addba_resps[0].require_peer_gen == dptx.ready_peer_gen(macA));
   assert(wmi_cmds.size() == 1u && wmi_cmds[0].id == 0x6013u);
 
   /* 3b. No WMI credits: REO executes once, WMI waits for credits, retry does NOT duplicate REO. */
@@ -1713,27 +1730,27 @@ void test_serve_and_dptx_robustness() {
   *dp.rdp_slot(reo->ring_id) = reo->hp;
   const uint32_t reo_hp0 = reo->hp;
   credits = 0u;
-  rxba[1] = {true, macA, bssid, 8u, 1u, 64u, 200u, true, 11000u, false, false, 0u};
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macA, 8u, 1u, 200u), 11000u));
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 11050u, push_resp) == 0u);
-  assert(rxba[1].valid && rxba[1].reo_done && !rxba[1].wmi_done);
+  assert(rxba[0].valid && rxba[0].reo_done && !rxba[0].wmi_done);
   assert(reo->hp != reo_hp0 && addba_resps.empty() && wmi_cmds.empty());
   const uint32_t reo_hp1 = reo->hp;
   credits = 8u;
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 11100u, push_resp) == 1u);
-  assert(!rxba[1].valid && reo->hp == reo_hp1); /* no duplicate REO cmd */
-  assert(addba_resps.size() == 1u && g16(addba_resps[0].data() + 27u) == 0u);
+  assert(!rxba[0].valid && reo->hp == reo_hp1); /* no duplicate REO cmd */
+  assert(addba_resps.size() == 1u && g16(addba_resps[0].frame.data() + 27u) == 0u);
   assert(wmi_cmds.size() == 1u && wmi_cmds[0].id == 0x6013u);
 
   /* 3c. Persistent failure past timeout -> explicit ADDBA-RESP status=37 (DECLINED). */
   addba_resps.clear();
   credits = 0u;
   *dp.rdp_slot(reo->ring_id) = reo->hp;
-  rxba[2] = {true, macA, bssid, 9u, 2u, 64u, 300u, true, 12000u, false, false, 0u};
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macA, 9u, 2u, 300u), 12000u));
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 13000u, push_resp) == 0u);
-  assert(rxba[2].valid && addba_resps.empty());
+  assert(rxba[0].valid && addba_resps.empty());
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 14000u, push_resp) == 1u);
-  assert(!rxba[2].valid && addba_resps.size() == 1u);
-  assert(g16(addba_resps[0].data() + 27u) == 37u); /* status = DECLINED */
+  assert(!rxba[0].valid && addba_resps.size() == 1u);
+  assert(g16(addba_resps[0].frame.data() + 27u) == 37u); /* status = DECLINED */
 
   /* 3d. REO doorbell write32 failure: must NOT advance reo->hp or reo_done or reply SUCCESS. */
   addba_resps.clear();
@@ -1742,12 +1759,12 @@ void test_serve_and_dptx_robustness() {
   *dp.rdp_slot(reo->ring_id) = reo->hp;
   const uint32_t reo_hp_wfail = reo->hp;
   bus.fail_next_writes = 1u;
-  rxba[3] = {true, macA, bssid, 10u, 3u, 64u, 400u, true, 12500u, false, false, 0u};
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macA, 10u, 3u, 400u), 12500u));
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 12510u, push_resp) == 0u);
-  assert(rxba[3].valid && !rxba[3].reo_done && !rxba[3].wmi_done && reo->hp == reo_hp_wfail);
+  assert(rxba[0].valid && !rxba[0].reo_done && !rxba[0].wmi_done && reo->hp == reo_hp_wfail);
   assert(addba_resps.empty() && wmi_cmds.empty());
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 12520u, push_resp) == 1u);
-  assert(!rxba[3].valid && addba_resps.size() == 1u && g16(addba_resps[0].data() + 27u) == 0u);
+  assert(!rxba[0].valid && addba_resps.size() == 1u && g16(addba_resps[0].frame.data() + 27u) == 0u);
 
   /* 3e. Peer disconnects & rebuilds under same MAC between REO and WMI: stale negotiation
    *     bound to the old peer generation must be cancelled instead of replying SUCCESS. */
@@ -1755,29 +1772,73 @@ void test_serve_and_dptx_robustness() {
   wmi_cmds.clear();
   *dp.rdp_slot(reo->ring_id) = reo->hp;
   credits = 0u;
-  rxba[3] = {true, macB, bssid, 11u, 4u, 64u, 500u, true, 12600u, false, false, 0u};
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macB, 11u, 4u, 500u), 12600u));
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 12610u, push_resp) == 0u);
-  assert(rxba[3].valid && rxba[3].reo_done && !rxba[3].wmi_done && rxba[3].peer_gen != 0u);
+  assert(rxba[0].valid && rxba[0].reo_done && !rxba[0].wmi_done && rxba[0].peer_gen != 0u);
   send_peer_unmap(22u); /* macB disconnects */
   bus.clock_ms = 12620u;
   bring_up(macB, 32u);  /* macB rebuilds under new peer_id & peer_gen (REO qdesc reset) */
   wmi_cmds.clear();
   credits = 16u;
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 12630u, push_resp) == 0u);
-  assert(!rxba[3].valid && addba_resps.empty() && wmi_cmds.empty());
+  assert(!rxba[0].valid && addba_resps.empty() && wmi_cmds.empty());
 
   /* 3f. Deadline checked BEFORE setup: credits returning at 2100 ms must DECLINE (37), not 0. */
   addba_resps.clear();
   wmi_cmds.clear();
   *dp.rdp_slot(reo->ring_id) = reo->hp;
   credits = 0u;
-  rxba[3] = {true, macA, bssid, 12u, 5u, 64u, 600u, true, 13001u, false, false, 0u};
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macA, 12u, 5u, 600u), 13001u));
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 13002u, push_resp) == 0u);
-  assert(rxba[3].valid && rxba[3].reo_done && !rxba[3].wmi_done);
+  assert(rxba[0].valid && rxba[0].reo_done && !rxba[0].wmi_done);
   credits = 16u;
   assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 15101u, push_resp) == 1u);
-  assert(!rxba[3].valid && addba_resps.size() == 1u && g16(addba_resps[0].data() + 27u) == 37u);
+  assert(!rxba[0].valid && addba_resps.size() == 1u && g16(addba_resps[0].frame.data() + 27u) == 37u);
   assert(wmi_cmds.empty());
+
+  /* 3g. ADDBA-REQ arrives BEFORE peer finishes connecting -> peer disconnects & reconnects:
+   *     must NOT be accepted by the newer peer connection. */
+  addba_resps.clear();
+  wmi_cmds.clear();
+  send_peer_unmap(14u); /* remove macD so it starts from Idle */
+  assert(!dptx.ready_for(macD));
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macD, 13u, 0u, 700u), 13200u));
+  const uint64_t pre_ready_gen = dptx.active_peer_gen(macD);
+  assert(pre_ready_gen != 0u && rxba[0].valid && rxba[0].peer_gen == pre_ready_gen);
+  credits = 16u;
+  dptx.tick(ctx, 13200u, true);
+  send_peer_map(macD, 24u);
+  send_peer_unmap(24u); /* disconnects before Ready */
+  bus.clock_ms = 13250u;
+  bring_up(macD, 34u);  /* reconnects with a fresh peer_gen */
+  assert(dptx.ready_peer_gen(macD) != pre_ready_gen);
+  wmi_cmds.clear();
+  credits = 16u;
+  assert(qca::process_pending_rx_ba(ctx, dptx, rxba, self_mac, 13260u, push_resp) == 0u);
+  assert(!rxba[0].valid && addba_resps.empty() && wmi_cmds.empty());
+
+  /* 3h. ADDBA-RESP SUCCESS already queued in mgmt_tx_q -> peer disconnects before transmit:
+   *     drain_mgmt_tx_queue MUST drop the stale response without submitting to firmware. */
+  assert(dma.alloc(static_cast<size_t>(qca::DpRuntime::kNumSptPages) * 4096u, 4096u, 1ULL << 32,
+                   dp.spt_buf));
+  std::memset(dp.spt_buf.cpu, 0, dp.spt_buf.bytes);
+  ctx.send_htt = [](const void *, size_t) { return true; };
+  qca::QcaMonSession mon;
+  assert(mon.setup_rx_datapath(ctx, false, false, err));
+  std::deque<qca::ServeQueuedTx> mgmt_q;
+  wmi_cmds.clear();
+  credits = 16u;
+  *dp.rdp_slot(reo->ring_id) = reo->hp;
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req(macD, 14u, 0u, 710u), 13300u));
+  assert(qca::process_pending_rx_ba(
+             ctx, dptx, rxba, self_mac, 13310u,
+             [&](qca::ServeQueuedTx rq) { mgmt_q.push_front(std::move(rq)); }) == 1u);
+  assert(mgmt_q.size() == 1u && mgmt_q.front().require_peer_gen == dptx.ready_peer_gen(macD));
+  send_peer_unmap(34u); /* macD disconnects while ADDBA-RESP is sitting in mgmt_q */
+  wmi_cmds.clear();
+  uint32_t m_drop = 0u, m_stale = 0u;
+  assert(qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 2u, m_drop, m_stale) == 0u);
+  assert(m_stale == 1u && m_drop == 0u && mgmt_q.empty() && wmi_cmds.empty());
 
   /* 4. DP TX queue tri-state prevents HOL blocking on oversized frames (including force_qos)
    *    while keeping temporary TCL-ring-full frames queued until space returns. */
@@ -1869,6 +1930,66 @@ void test_serve_and_dptx_robustness() {
   assert(dptx.stats().inflight == 1u);
   assert(!dptx.reset_peer(ctx, "stuck-test-2"));
   assert(dptx.stats().inflight == 1u);
+
+  /* 6. WMI MGMT TX path never overwrites an unconfirmed DMA buffer at 500 ms+:
+   *    delay frame 0's completion, complete 63 other frames, verify 499/500/9000 ms all keep
+   *    frame 0's slot reserved while all 63 other slots continue serving, and full ring fails
+   *    closed until frame 0's actual completion arrives. */
+  std::vector<uint32_t> pending_mgmt_compl;
+  ctx.poll_ce = [&](const std::function<void(uint32_t, std::span<const uint8_t>)> &on_wmi) {
+    for (uint32_t id : pending_mgmt_compl) {
+      uint8_t ev[24] = {};
+      p32(ev + 0u, (0x1A7u << 16) | 20u); /* WMI_TAG_MGMT_TX_COMPL_EVENT */
+      p32(ev + 4u, id);
+      p32(ev + 8u, 0u); /* status = 0 */
+      on_wmi(0x7006u, ev);
+    }
+    pending_mgmt_compl.clear();
+  };
+  bus.clock_ms = 100000u;
+  credits = 256u;
+  std::vector<uint8_t> mframe0(64u, 0xA1u);
+  mframe0[0] = 0xD0u;
+  uint32_t did0 = 0u;
+  assert(mon.submit_mgmt_tx_async(ctx, mframe0, 0u, err, nullptr, &did0));
+  const uint32_t slot0 = did0 % qca::QcaMonSession::kMgmtSlots;
+  assert(mon.mgmt_inflight() == 1u);
+
+  /* Submit & complete 63 frames across the remaining slots (leaving slot0 busy). */
+  for (uint32_t k = 0u; k < 63u; ++k) {
+    uint32_t did = 0u;
+    std::vector<uint8_t> mf(64u, static_cast<uint8_t>(0x20u + k));
+    mf[0] = 0xD0u;
+    assert(mon.submit_mgmt_tx_async(ctx, mf, 0u, err, nullptr, &did));
+    assert((did % qca::QcaMonSession::kMgmtSlots) != slot0);
+    pending_mgmt_compl.push_back(did);
+  }
+  mon.poll(ctx, {});
+  assert(mon.mgmt_inflight() == 1u);
+
+  /* Advance well past 499 ms and 500 ms (to +500 ms and +9000 ms): submit 63 more frames
+   * without completing them -> every single one skips slot0 (zero DMA buffer overwrite). */
+  bus.clock_ms = 100500u;
+  for (uint32_t k = 0u; k < 63u; ++k) {
+    uint32_t did = 0u;
+    std::vector<uint8_t> mf(64u, static_cast<uint8_t>(0x60u + k));
+    mf[0] = 0xD0u;
+    assert(mon.submit_mgmt_tx_async(ctx, mf, 0u, err, nullptr, &did));
+    assert((did % qca::QcaMonSession::kMgmtSlots) != slot0);
+  }
+  assert(mon.mgmt_inflight() == qca::QcaMonSession::kMgmtSlots);
+  /* All 64 slots busy even at +9000 ms -> 65th frame MUST fail closed, never overwriting slot0. */
+  bus.clock_ms = 109000u;
+  uint32_t did_fail = 0u;
+  assert(!mon.submit_mgmt_tx_async(ctx, mframe0, 0u, err, nullptr, &did_fail));
+  assert(mon.oldest_mgmt_inflight_age_ms(115000u) == 15000u);
+  /* Once frame 0's late completion arrives, slot0 is safely freed and reusable. */
+  pending_mgmt_compl.push_back(did0);
+  mon.poll(ctx, {});
+  assert(mon.mgmt_inflight() == qca::QcaMonSession::kMgmtSlots - 1u);
+  uint32_t did_reused = 0u;
+  assert(mon.submit_mgmt_tx_async(ctx, mframe0, 0u, err, nullptr, &did_reused));
+  assert((did_reused % qca::QcaMonSession::kMgmtSlots) == slot0 && did_reused != did0);
 
   pass("Serve & DP TX robustness (cooldown fault retention, unexpected PEER_UNMAP, RX ADDBA, tri-state queue, bounded wait & DMA slot safety)");
 }

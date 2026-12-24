@@ -203,7 +203,7 @@ public:
     _wmi_event_cb = std::move(cb);
   }
   uint32_t mgmt_inflight() const { return _mgmt_inflight; }
-  void reap_stale_mgmt_tx(uint64_t now_ms, uint64_t max_age_ms = 500u);
+  uint32_t oldest_mgmt_inflight_age_ms(uint64_t now_ms) const;
   uint32_t poll(PostReadyContext &ctx, const RxFrameFn &on_frame, const LogFn &log = {});
   void teardown(PostReadyContext &ctx, const LogFn &log = {});
 
@@ -260,10 +260,11 @@ private:
   bool _use_vht80 = false;
   uint16_t _cur_freq = 0;
   uint32_t _mgmt_rate_mbps = 0;
-  uint32_t _mgmt_desc_id = 1;
+  uint32_t _mgmt_cur = 1;
   uint32_t _mgmt_inflight = 0;
   uint64_t _mgmt_slot_ts[kMgmtSlots]{};
   uint32_t _mgmt_slot_id[kMgmtSlots]{};
+  uint16_t _mgmt_slot_seq[kMgmtSlots]{};
   bool _mgmt_slot_busy[kMgmtSlots]{};
   uint32_t _mgmt_wait_id = 0;
   uint8_t _mgmt_compl_ready = 0;

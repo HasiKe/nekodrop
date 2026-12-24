@@ -739,7 +739,7 @@ void QcaDpTxSession::on_htt_event(std::span<const uint8_t> body, const LogFn &lo
         p.hw_peer_id = ev.hw_peer_id;
         p.ast_hash = ev.ast_hash;
         p.peer_mapped = true;
-        p.peer_gen = _next_peer_gen++;
+        if (p.peer_gen == 0u) p.peer_gen = _next_peer_gen++;
         _stats.peer_id = ev.peer_id;
         if (log) {
           char b[144];
@@ -862,6 +862,7 @@ bool QcaDpTxSession::ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t
     PeerEntry &p = _peers[static_cast<size_t>(free_idx)];
     p = PeerEntry{};
     p.mac = dst_mac;
+    p.peer_gen = _next_peer_gen++;
     p.state = DpPeerState::WaitPeerMap;
     p.state_ts_ms = 0u; /* 0 = PEER_CREATE not yet transmitted */
     p.last_tx_ms = now_ms;
@@ -890,6 +891,17 @@ bool QcaDpTxSession::ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t
     _peers[static_cast<size_t>(evict_idx)].kickout = true;
   }
   return false;
+}
+
+uint64_t QcaDpTxSession::active_peer_gen(const std::array<uint8_t, 6> &dst_mac) const {
+  const int idx = find_peer_idx(dst_mac);
+  if (idx < 0) return 0u;
+  const PeerEntry &p = _peers[static_cast<size_t>(idx)];
+  if (p.state == DpPeerState::Idle || p.state == DpPeerState::Deleting ||
+      p.state == DpPeerState::Failed) {
+    return 0u;
+  }
+  return p.peer_gen;
 }
 
 uint64_t QcaDpTxSession::ready_peer_gen(const std::array<uint8_t, 6> &dst_mac) const {

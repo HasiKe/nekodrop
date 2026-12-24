@@ -91,19 +91,29 @@ struct PendingRxBaEntry {
   uint64_t peer_gen = 0;
 };
 
-uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
-                               std::span<PendingRxBaEntry> entries,
-                               const std::array<uint8_t, 6> &self_mac, uint64_t now_ms,
-                               const std::function<void(std::vector<uint8_t>)> &queue_mgmt_front,
-                               const LogFn &log = {});
-
 struct ServeQueuedTx {
   std::vector<uint8_t> frame;
   TxSendParams txp{};
   bool has_txp = false;
   uint64_t enqueued_ms = 0;
   uint16_t dp_busy_retries = 0;
+  std::array<uint8_t, 6> require_peer{};
+  uint64_t require_peer_gen = 0;
 };
+
+bool enqueue_rx_addba_request(QcaDpTxSession &dptx, std::span<PendingRxBaEntry> entries,
+                              const Dot11AddbaReq &areq, uint64_t now_ms, const LogFn &log = {});
+
+uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
+                               std::span<PendingRxBaEntry> entries,
+                               const std::array<uint8_t, 6> &self_mac, uint64_t now_ms,
+                               const std::function<void(ServeQueuedTx)> &queue_mgmt_front,
+                               const LogFn &log = {});
+
+uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const QcaDpTxSession *dptx,
+                             std::deque<ServeQueuedTx> &mgmt_tx_q, uint32_t max_send,
+                             uint32_t &dropped_out, uint32_t &stale_dropped_out,
+                             const LogFn &log = {});
 
 struct ServePendingRetry {
   uint64_t due_ms = 0;
