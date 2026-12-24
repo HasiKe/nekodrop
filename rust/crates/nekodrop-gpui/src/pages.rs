@@ -3,6 +3,59 @@ use super::*;
 use nekodrop_core::{history::TransferRecord, media_and_folders::SendRules};
 use nekodrop_core::l10n::L;
 
+/// Shell display names use DOS/UNC syntax (#687). Keep verbatim paths for IO,
+/// history, and namespaces where removing the prefix could change the target.
+pub(super) fn shell_display_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return path.into();
+    };
+    let Some(raw) = path.to_str() else {
+        return path.into();
+    };
+    let (candidate, rest) = match prefix.kind() {
+        Prefix::VerbatimDisk(_) if raw.as_bytes().get(6) == Some(&b'\\') => {
+            (raw[4..].to_owned(), &raw[7..])
+        }
+        Prefix::VerbatimUNC(server, share) if !server.is_empty() && !share.is_empty() => {
+            (format!(r"\\{}", &raw[8..]), &raw[8..])
+        }
+        _ => return path.into(),
+    };
+    if rest.contains('/') || rest.split('\\').any(|part| {
+        let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        part.ends_with(['.', ' '])
+            || part.contains(':')
+            || matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$")
+            || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|n| matches!(n.as_bytes(), [b'0'..=b'9']) || matches!(n, "¹" | "²" | "³"))
+    }) {
+        return path.into();
+    }
+    candidate.into()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn history_shell_paths_preserve_special_names_and_convert_drive_and_unc() {
+    use std::path::Path;
+    for (source, expected) in [
+        (r"\\?\D:\Users\demo\Downloads\nekodrop\a.jpg", r"D:\Users\demo\Downloads\nekodrop\a.jpg"),
+        (r"\\?\UNC\server\share\dir\a.jpg", r"\\server\share\dir\a.jpg"),
+        (r"\\?\C:\相册\实况 照片.MOV", r"C:\相册\实况 照片.MOV"),
+        (r"\\?\D:\", r"D:\"),
+    ] {
+        assert_eq!(shell_display_path(Path::new(source)).as_os_str(), expected);
+    }
+    for same in [
+        r"C:\dir\a.jpg", r"\\server\share\a.jpg", r"\\.\PhysicalDrive0",
+        r"\\?\Volume{abc}\file", r"\\?\C:\dir\name.", r"\\?\D:\foo\..\x",
+        r"\\?\D:\AUX.jpg", r"\\?\D:\dir \x", r"\\?\D:\COM1.txt",
+    ] {
+        assert_eq!(shell_display_path(Path::new(same)).as_os_str(), same);
+    }
+}
+
 /// Fallback advance for a character that cannot be measured directly: CJK
 /// glyphs are a full em, other glyphs roughly 0.55 em (spaces 0.3 em).
 fn fallback_char_width(ch: char, size: f32) -> f32 {
@@ -397,11 +450,12 @@ impl Ui {
                             .map(std::path::Path::new)
                             .find(|p| p.exists())
                         {
+                            let reveal = shell_display_path(path);
                             if path.is_dir() {
                                 let _ =
-                                    std::process::Command::new("explorer.exe").arg(path).spawn();
+                                    std::process::Command::new("explorer.exe").arg(reveal).spawn();
                             } else {
-                                cx.reveal_path(path);
+                                cx.reveal_path(&reveal);
                             }
                         } else {
                             s.missing_history_item();
