@@ -1304,6 +1304,14 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
       res.error = std::string("HTC connect failed for ") + name;
       return false;
     }
+    // Endpoint zero is HTC control. Check both limits before publishing
+    // a service id, even when bring-up stops before WMI initialization.
+    const unsigned ep = rsp[5];
+    if (get16_le(rsp + 2) != svc || ep == 0u || ep >= WcnHtcEndpoints ||
+        ep >= htc_ready.endpoints || (svc == kHtcSvcWmi && ep == res.htt_ep)) {
+      res.error = std::string("invalid HTC endpoint for ") + name;
+      return false;
+    }
     ep_out = rsp[5];
     return true;
   };

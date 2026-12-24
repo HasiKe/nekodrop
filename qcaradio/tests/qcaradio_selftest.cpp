@@ -445,6 +445,7 @@ public:
   bool saw_delayed_empty_0x36 = false;
   bool saw_36_shadows = false;
   bool ce_htc_ready_sent = false;
+  uint8_t wmi_endpoint = 2u;
   uint32_t regdb_segs = 0, bdf_segs = 0;
   uint32_t ce_rx_wp = 0;
   uint32_t ce_tx_rp = 0;
@@ -613,7 +614,7 @@ public:
         p16(rsp.data() + 8, 3u); /* CONNECT_SERVICE_RESP */
         p16(rsp.data() + 10, svc);
         rsp[12] = 0u; /* status SUCCESS */
-        rsp[13] = (svc == 0x300u) ? 1u : 2u; /* assigned eid */
+        rsp[13] = (svc == 0x300u) ? 1u : wmi_endpoint; /* assigned eid */
         p16(rsp.data() + 14, 1536u);
         push_ce1_rx(rsp);
       }
@@ -862,6 +863,16 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
   assert(res.chip_id == 2u && res.board_id == 255u && res.cmem_base == 0x100000u);
   assert(res.htt_ep == 1u && res.wmi_ep == 2u && res.htc_credits == 4u);
   pass("end-to-end Stage 3 bring-up simulation (checkpoints 1..9 + delayed 0x36 retry)");
+
+  for (const uint8_t bad_ep : std::array<uint8_t, 4>{0u, 1u, 9u, 255u}) {
+    SimMappedHost bad_dma;
+    SimWcn7850 bad_sim(bad_dma);
+    bad_sim.wmi_endpoint = bad_ep;
+    FakeContigAlloc bad_alloc;
+    bad_alloc.max_chunk = qca::kDelayedMemChunkLimit;
+    const auto bad = qca::run_stage3_bringup(bad_sim, bad_dma, bad_alloc, fw, cfg);
+    assert(!bad.ok && bad.error.find("invalid HTC endpoint") != std::string::npos);
+  }
 
   /* Verified-board guard, strict BDF (no silent generic fallback), and failed bring-up
    * on an unknown OEM board (e.g. 1028:1234) even when generic 17cb:1107/255 exists. */
