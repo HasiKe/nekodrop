@@ -64,10 +64,12 @@ fn browse(mdns: &ServiceDaemon, local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(15) && !seen.is_closed() {
             for rx in &streams {
-                let Ok(ServiceEvent::ServiceResolved(info)) =
-                    rx.recv_timeout(Duration::from_millis(200))
-                else {
-                    continue;
+                let info = match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(ServiceEvent::ServiceResolved(info)) => info,
+                    // A closed channel returns immediately on every receive.
+                    // Leave this cycle so scan can shut down and back off.
+                    Err(_) if rx.is_disconnected() => return Err("Lyra mDNS browse closed".into()),
+                    Ok(_) | Err(_) => continue,
                 };
                 let Some((name, port, share)) =
                     info.get_property_val_str("AppData").and_then(app_data)
