@@ -63,7 +63,221 @@
   <sub>Real hardware: stock iPhone (no app installed) ↔ Windows 11 with a built-in Intel AX201, Wi-Fi online throughout.</sub>
 </p>
 
-## Linked devices (fork prototype)
+## v3.6.5 Stable · What changed since 3.6.0
+
+Install with Windows-managed Wi-Fi, group devices across protocols, and track a bug from a native feedback window. AirDrop includes 137 engine and radio improvements.
+
+<details>
+<summary><strong>Full upgrade notes</strong> · Relay copies, setup, adapters, sharing, diagnostics and the 137-item list</summary>
+
+**Upgrading from v3.6.0** brings together v3.6.1, v3.6.2, v3.6.3-alpha, v3.6.3, v3.6.4 and this release.
+
+**Local copies after relay:** With “Also keep a local copy on this PC when relaying” off, NekoDrop now removes the local copies once the entire batch is confirmed delivered. Enable the option to keep them. Partial, unconfirmed, failed and cancelled deliveries retain the files, as do converted photos. Thanks @charleszhang309 (#651).
+
+#### Feedback and diagnostics
+
+- In **About & Updates**, select **Report a bug** above Diagnostics. The native NekoDrop window accepts a 10–200 character description, up to four optional screenshots and an optional contact email. Review the required redacted logs or retry capture. Select **Submit report** to upload.
+- Save the private receipt link to [track progress](https://nekodrop.studiozhe.com/feedback/) and read replies. GitHub-allowlisted maintainers can filter, reply and export Excel workbooks, or use the read-only local CLI/MCP. Reports remain available for 90 days and screenshots for 30.
+- Diagnostics summarize the last hour of service and protocol events, transfer stages, timing, bytes, system and driver information. They flag gaps and truncation, separate Intel counters from errors, and show USB Bluetooth controller startup status and problem codes (#629, #662).
+- MCP and the offline adapter lab identify local hardware, look up PCI/USB IDs and generate verification and handoff checklists. AirDrop diagnostics distinguish local events from peer confirmation. The website, README and Wiki list support tiers and hardware results.
+
+#### Setup, desktop and linked devices
+
+- Install on PCs without a supported AirDrop adapter. Setup leaves networking with Windows and skips AirDrop drivers. New installations include LocalSend, Quick Share, Huawei Share, Xiaomi Share and MTA v1/v2 to enable in Settings. Upgrades keep module choices.
+- Right-click a nearby device to group its endpoints on a single card and choose one route per send. Plugins can report presence and identity scope. Results distinguish offline routes, pending confirmation and partial delivery (#652, #660).
+- Thai UI and word wrapping, full-height scrolling on short windows, fixes for opening files from history and importing non-ASCII vCards, tray recovery after Explorer restarts, and driver trust and service path updates during upgrades (#626, #666, #687).
+- Apple ID Plus can bind the AirDrop key and sign-in credentials to this PC’s TPM and Windows user. Sign in again after switching computers or resetting the TPM. Incomplete identities show recovery steps. Thanks @luna-kaze (#645).
+
+#### AirDrop and Wi-Fi
+
+- 137 engine and radio improvements. Bluetooth wake-up and mDNS run together; when discovery is empty, NekoDrop asks a recent inbound peer for its service. Reconnects check the recipient, and missing final receipts show as unconfirmed (#694).
+- Overlap file reads, compression and sending. Batch reception reserves disk space, limits read-ahead on slow drives and allows cancellation while waiting for an accepted upload. Scans and transmission bursts adapt to leave airtime for interactive traffic.
+- Keep the PC visible on idle iPhones. Address rotation waits for at least three shared channel slots and 14 seconds without a reply. Thanks @semicolonmystery (#639, #537).
+- **Intel:** Fix BE200/BE201 restart loops and Wi-Fi drops in Concurrent mode, keeping the AWDL address stable. BE201 c107 adds aggregated receive, improved wake-up and faster response to interactive traffic across channels. Fix AX210 WPA3 management frame protection. Add on-demand AC 9560 support (8086:A370). Thanks @sedirk (#617, #656, #661, #695, #667, #659, #653).
+- **Qualcomm:** Experimental on-demand AirDrop for WCN7850 / FastConnect 7800 (17CB:1107, SUBSYS_E0F7105B). Selection, takeover and hand-back follow the chosen adapter instance (#670).
+- **MediaTek:** Auto-start MT792x / MT7902 on regional 5 GHz social channels while respecting pinned channels. Improve MT7925 scans, Wi-Fi reconnect timing and driver hand-back. MT7921 (14C3:7961) sends to an iPhone 13 measured 30–41 MB/s, up from 16–18 MB/s. Thanks @semicolonmystery (#643, #691, #668, #620).
+- **Realtek and Wi-Fi:** Fix an RTL8852BE startup crash during single-page memory fallback. Improve GCMP/CCMP negotiation on personal networks, handling of malformed RSN elements and driver startup checks after hand-back (#696).
+
+#### LAN, Android sharing and files
+
+- LocalSend receives folders with over 10,000 files in full. LAN transfers prefer the selected adapter when VPN routes overlap (#657, #616).
+- Xiaomi Share adds Everyone mode, smoother same-account reconnection and consecutive transfers. MTA retries Bluetooth service discovery after wake-up. MTA v1 identifies failures in Bluetooth, Wi-Fi Direct and negotiation. CatShare can exchange text and links directly alongside file-based sharing with Xiaomi and OPPO. Thanks @HumanMus1c (#692, #633, #642).
+- Live Photo images and videos stay together with matching names. HEIC/HEIF conversion retains the original path in history and copies only the JPEG. URL-only .txt attachments remain files, and .webloc files yield the correct URL. Thanks @charleszhang309 (#648, #649, #650).
+
+[All commits from v3.6.0 to v3.6.5](https://github.com/zheznanohana/nekodrop/compare/v3.6.0...v3.6.5)
+
+<details>
+<summary><strong>Show all 137 items</strong> · 104 engine improvements · 18 shared radio changes · 15 scheduling and adaptation algorithms</summary>
+
+
+#### Discovery and wake-up (1–16)
+
+1. Start BLE wake-up and mDNS discovery together.
+2. Keep the device list live if Bluetooth starts slowly or fails.
+3. Coalesce repeated wake requests.
+4. Stop repeating wake requests once a named peer responds.
+5. Space out further wake attempts when no one responds.
+6. Pause BLE advertising during sustained transfers, not while waiting for consent.
+7. Check Bluetooth less often in standby and paused modes.
+8. Recover Bluetooth independently of discovery.
+9. Pace mDNS queries using replies and transfer load.
+10. Rotate unicast-response, multicast-response and ephemeral-port queries.
+11. Expire each DNS record on its own schedule.
+12. Deduplicate replies and ignore late goodbyes for old addresses.
+13. Query only missing records and cap query packet size.
+14. Cache TXT capability hints without treating them as identity.
+15. Refresh affected discovery records when the adapter changes address.
+16. Discard stale results from earlier searches or addresses.
+
+#### Recipient selection, sending and receipts (17–36)
+
+17. Track queueing, preflight, connection, consent, upload and receipt separately.
+18. Reduce probes during consent and pause new ones during transfers.
+19. Prioritize the selected recipient.
+20. Limit concurrent background TLS probes.
+21. Distinguish visible, reachable and identity-verified peers.
+22. Give TCP, TLS and HTTP separate time limits.
+23. Adapt deadlines to recent response times and jitter.
+24. Separate connection failures, refusals, timeouts and other response errors.
+25. Reuse the connection for consent and upload unless the peer requests closure.
+26. Handle a bounded number of interim responses before the final status.
+27. Reuse consent for identical requests on the same connection only.
+28. Try alternate addresses only for the same certificate.
+29. Retry only eligible failures, never automatically resend accepted files.
+30. Clear retry delays after address changes or a new wake-up.
+31. Recheck the selected certificate on every connection to avoid namesakes.
+32. Report an unconfirmed result if the final receipt is missing.
+33. Report a single final outcome per send.
+34. Allow cancellation during queueing, preflight, connection, replies and retries.
+35. Reuse capabilities and recent measurements on the same verified route.
+36. Serialize sends per recipient without blocking unrelated devices.
+
+#### File reads and the send pipeline (37–55)
+
+37. Overlap archive preparation and network writes with two buffers.
+38. Read ahead while the previous block is in transit.
+39. Request sequential reads on Windows and recheck file size after opening.
+40. Check file metadata in batches and index duplicate names.
+41. Pre-open at most one extra file.
+42. Run file preflight outside the command loop.
+43. Send the first ready block without waiting for a full batch.
+44. Reduce read size after slow writes and restore it after sustained recovery.
+45. Vary ZIP write sizes while keeping DVZip blocks intact.
+46. Size TCP send buffers by file size and memory pressure within user limits.
+47. Recycle buffers only after each write completes.
+48. Read uncompressed blocks directly into outgoing frames.
+49. Write HTTP chunk lengths into reserved space.
+50. Send headers and small request bodies together.
+51. Bound queued data so slow network writes pause file reads.
+52. Watch for an early peer response during upload.
+53. Track file progress, encoded bytes and final confirmation separately.
+54. Adapt receipt deadlines to the route and allow extra time for large files.
+55. Close the pipeline on cancellation and stop reading at block boundaries.
+
+#### Compression and archives (56–70)
+
+56. Choose read and write settings by file size and archive format.
+57. Measure bytes before and after trial compression.
+58. Compare compression time with local network write time.
+59. Use 64 KiB blocks for small payloads and 128 KiB for bulk DVZip.
+60. Keep up to two buffers in flight in archive order.
+61. Skip further trials after four consecutive blocks fail to shrink.
+62. Retry compression when the content changes or the skip interval ends.
+63. Reuse the compressor while keeping blocks independently decodable.
+64. Avoid rapid switching: check the ratio after 11 trials, compare costs after 21 blocks and reset at 501.
+65. Copy just two bytes to identify the format.
+66. Read ZIP hints from explicit receiver fields, not discovery flags.
+67. Choose ZIP or CPIO using receiver capabilities and file sizes.
+68. Switch the batch to ZIP if any file is at least 8 GiB.
+69. Reuse the file list, preview and transfer ID within a task.
+70. Check archive completeness independently of the HTTP end marker.
+
+#### Receiving and storage (71–87)
+
+71. Overlap network reads with ordered decoding and disk writes.
+72. Pause read-ahead when storage falls behind.
+73. Size write buffers per file and cap them for unknown lengths.
+74. Reserve space and a receive slot before confirming acceptance.
+75. Account for concurrent reservations in the same directory and recheck at upload.
+76. Limit connections and active uploads separately.
+77. Adjust minimum throughput requirements for concurrent transfers.
+78. Exclude disk waits from network stall detection.
+79. Start the short wait for the HTTP end marker only once decoding catches up.
+80. Acknowledge saved files before UI updates and keep them if the reply fails.
+81. Process incoming metadata in batches and check total size for overflow.
+82. Reuse collision indexes and create files exclusively to avoid overwrites.
+83. Index Live Photo pairs and skip ambiguous matches.
+84. Validate AppleDouble metadata bounds and match archive paths precisely.
+85. Prepare and clean up incoming previews in the background.
+86. On an interrupted receive, clean up only this transfer’s partial files.
+87. Allow cancellation after acceptance but before upload starts.
+
+#### Responsiveness, resources and recovery (88–104)
+
+88. Deliver UI events in ordered batches.
+89. Keep Bluetooth startup and event output off the main loop.
+90. Bound the event queue and drop only intermediate progress under load.
+91. Adjust progress update frequency to transfer size.
+92. Write logs asynchronously and sample low-priority messages under load.
+93. Keep slow operations outside settings locks.
+94. Listen for Windows address changes with polling as a fallback.
+95. Rebind on address changes without dropping the receiver after one missed poll.
+96. Cancel probes on shutdown and reclaim stalled management tasks.
+97. Cap pending commands and queued sends separately.
+98. Release excess buffer capacity when idle.
+99. Use one identity and contacts snapshot per request.
+100. Refresh identity for each new request without carrying consent forward.
+101. Share an application buffer budget across sends and receives.
+102. Refresh discovery state and probe timing after resume.
+103. Keep active sends running when the search view closes.
+104. Poll less while paused and wake on new commands.
+
+#### Shared radio and Wi-Fi coexistence (105–122)
+
+105. Limit outstanding frames to the time left in the transmit window.
+106. Stop queueing earlier under pressure so pending frames can drain.
+107. Compare 16 timing offsets and leave ambiguous results alone.
+108. Estimate peer sleep from power-saving signals and recent traffic.
+109. Keep transmit windows and acknowledgements separate per peer.
+110. Step down quickly after failures and step up as the link stabilizes.
+111. Require more successes after a rate drop before stepping back up.
+112. Keep the first retry quick and space later retries by failure count.
+113. Reduce aggregation during stalls and recovery.
+114. Use a monotonic clock for block acknowledgement session expiry.
+115. Suppress retries of acknowledged payloads across sequence wraparound.
+116. Wait less for missing frames as the reorder window fills.
+117. Balance direct transfers with regular Wi-Fi while preserving acknowledgement warm-up.
+118. Shorten regular Wi-Fi waits during interactive traffic.
+119. Defer scans during recent traffic, with a maximum delay.
+120. Avoid redundant shared-memory wake-ups without missing waiting readers.
+121. Flush small packets promptly and batch bulk traffic.
+122. Record bytes, slow writes, upload duration and receipt time locally.
+
+#### Scheduling and adaptation algorithms (123–137)
+
+123. Choose read sizes, buffers and timeouts per verified route.
+124. Reserve a timing margin before applying hardware transmit limits.
+125. Balance read-ahead against write time and buffer availability.
+126. Assess link quality from latency, jitter, throughput and stalls.
+127. Distinguish address changes, refusals, disconnects and lost receipts during recovery.
+128. Size batches using time remaining, stalls and rate recovery state.
+129. Weigh byte savings against compression and write time per byte.
+130. Estimate peer activity from recent announcements, failures and refusals.
+131. Balance per-peer and global queues and prioritize long-waiting peers.
+132. Budget background probes by consent state, transfer load and memory pressure.
+133. Smooth latency and jitter to estimate connection and receipt deadlines separately.
+134. Rank addresses by freshness and failure history only after matching certificates.
+135. Budget buffers using throughput, latency, file size and user limits.
+136. Ignore tiny throughput samples and avoid downgrading on one slow transfer.
+137. Scale back after two poor results, recover after three good ones and expire idle history after 120 seconds.
+
+</details>
+
+[![如何反馈 Bug · NekoDrop v3.6.5](docs/screenshots/feedback-guide-zh.png)](docs/screenshots/feedback-window-zh.png)
+
+</details>
+
+## Linked devices
 
 Right-click a nearby device and choose **Linked devices** to combine multiple ways of reaching the same device on one card. Each send uses one explicitly selected endpoint per card. See [usage](docs/USAGE.md#linked-devices) · [中文说明](docs/USAGE.zh-CN.md#关联设备) · [manual checks](docs/LINKED-DEVICES.md).
 
