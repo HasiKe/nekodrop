@@ -114,11 +114,14 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
-    /// Intel BE201 (FM radio, integrated CNVi): late_listener concurrent Wi-Fi, no fast-send/A-MPDU.
+    /// Intel BE201 (FM radio, integrated CNVi, c107): late_listener concurrent
+    /// Wi-Fi and listener TX A-MPDU via `--aggregate` (HE80 with per-peer VHT80
+    /// fallback). Fast-send window and generic `--he80` option stay off; the
+    /// radio takes `--he80` only for 80 MHz RX A-MSDU.
     pub const BE201: Self = Self {
         supports_concurrent_wifi: true,
         supports_fast_send: false,
-        supports_aggregate: false,
+        supports_aggregate: true,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
