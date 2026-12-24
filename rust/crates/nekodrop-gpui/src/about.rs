@@ -3,6 +3,7 @@
 use super::*;
 use std::sync::Arc;
 
+mod feedback;
 const SITE: &str = "https://nekodrop.studiozhe.com/";
 const REPO: &str = "https://github.com/zheznanohana/nekodrop";
 const QQ: &str = "1137780084";
@@ -327,6 +328,13 @@ impl Ui {
         use self::Action::*;
         let support = [
             (
+                "\u{e7ba}",
+                "about.bug",
+                "about.bugHint",
+                "about.bugSend",
+                Feedback,
+            ),
+            (
                 "\u{e9d9}",
                 "about.report",
                 "about.reportHint",
@@ -418,7 +426,7 @@ impl Ui {
                     button(x, y, w, 32., label, matches!(action, Join(..))),
                     id + 1,
                     cx,
-                    move |s, _, cx| action.run(s, cx),
+                    move |s, w, cx| action.run(s, w, cx),
                 ));
                 group.append(h, row);
                 id += 2;
@@ -444,16 +452,18 @@ impl Ui {
 
 #[derive(Clone, Copy)]
 enum Action {
+    Feedback,
     Report,
     Logs,
     Join(&'static str, &'static str, &'static str),
     Open(&'static str),
 }
 impl Action {
-    fn run(self, s: &mut Ui, cx: &mut Context<Ui>) {
+    fn run(self, s: &mut Ui, w: &mut Window, cx: &mut Context<Ui>) {
         match self {
             Self::Join(path, ..) | Self::Open(path) => cx.open_url(&url(path)),
             _ if s.demo || s.live.is_none() => s.prefs.message = L::t("about.demo"),
+            Self::Feedback => feedback::open(s, w, cx),
             Self::Report => s.dispatch(live::Action::Report),
             Self::Logs => s.prefs.message = L::t(launch_logs()),
         }

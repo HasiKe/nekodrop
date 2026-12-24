@@ -209,6 +209,7 @@ pub enum Action {
     Unstage(String),
     Skip(String),
     Report,
+    Feedback(std::sync::mpsc::SyncSender<Value>),
     Clear,
     Delete(Option<String>),
     Settings(Value),
@@ -1029,6 +1030,8 @@ async fn run(
         Duration::from_secs(6 * 3600),
     );
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Separate diagnostic ring. No pipe, permissions, or MCP session is opened.
+    let mut feedback = mcp::Access::default();
     let mut access = mcp::Access::default();
     access.init(&d,&mut s.mcp);
     enum Input {
@@ -1073,6 +1076,7 @@ async fn run(
                };
         if let Input::Frame(Ok(v)) = &input {
             recent.record(v);
+            feedback.observe(v);
             engine_log.record(v);
             if s.mcp.enabled{access.observe(v);}
         }
@@ -1126,7 +1130,10 @@ async fn run(
                     break;
                 };
                 dirty = true;
-                s.error.clear();
+                // A diagnostic snapshot is read-only: preserve the visible error and its presence bit.
+                if !matches!(&cmd, Action::Feedback(_)) {
+                    s.error.clear();
+                }
                 match cmd {
                     Action::App(slot,rev,id,values)=>{
                         if let Ok((owner,msg))=s.apps.dispatch(slot,rev,&id,&values){
@@ -1422,6 +1429,13 @@ async fn run(
                             }
                         }
                     }
+                    Action::Feedback(reply) => {
+                        let mut data = feedback.feedback_snapshot(&s, &recent);
+                        data["service_connected"] = json!(d.core.service_link().is_some_and(|l|l.is_connected()));
+                        data["protocols"] = d.core.protocol_evidence(&["airdrop","localsend","quickshare","mta","mtav1","xiaomi","xiaomi-lyra","huaweishare"], &settings);
+                        data["relay_enabled"] = json!(settings.relay_on);
+                        let _ = reply.try_send(data);
+                    }
                     Action::Report => {
                         let status = d.core.status();
                         let trace = format!("{}{}", station_note(&s.wifi), recent.report());
@@ -1554,6 +1568,7 @@ async fn run(
                 Ok(v) => match v["event"].as_str().unwrap_or("") {
                     "protocol.log" if v["protocol"] == "airdrop" => {
                         if let Some(line) = v["data"]["line"].as_str().filter(|line| speed_metric(line)) {
+                            feedback.sample(line,&Value::Null);
                             if s.mcp.enabled {access.sample(line,&s.wifi);}
                             let file = d.core.paths().settings.with_file_name("airdrop-speed.log");
                             let line = format!("{} {} mta={} quickshare={}\n",
@@ -1734,6 +1749,7 @@ async fn run(
                 },
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 Err(_) => {
+                    feedback.note_feedback_gap();
                     access.gap(&d);
                     s.error = L::t("err.eventQueueFull");
                     history = true;

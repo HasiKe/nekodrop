@@ -1,8 +1,20 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.6.0`**（首个稳定基线为 `v0.1.22`）。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.6.5`**（首个稳定基线为 `v0.1.22`）。
 > - **Preview（预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 5 个非稳定版（预览版、测试版），稳定版从 v2.8.0 起保留（已撤回的版本除外），历史 Git Tag 全部保留。
+
+---
+
+## v3.6.5 (Stable / 稳定版)
+
+### 中文
+- **Bug 反馈**：在「关于与更新」的「诊断信息」上方打开独立窗口，填写 10–200 字描述，选填邮箱和最多四张截图，预览必传的脱敏诊断记录。仅确认后上传。
+- **进度**：保存提交后的私密链接即可在官网查询处理状态和维护者回复，无需 GitHub 登录。
+
+### English
+- **Bug reports**: Open a separate window above Diagnostics in About & Updates. Enter 10–200 characters, optionally add an email and up to four screenshots, review required diagnostic events, then submit.
+- **Tracking**: Keep the private receipt link to check progress and maintainer replies without a GitHub account.
 
 ---
 

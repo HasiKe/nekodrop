@@ -6,6 +6,8 @@ pub struct Edit {
     pub text: String,
     pub secret: bool,
     pub limit: Option<usize>,
+    pub hint: Option<&'static str>,
+    pub multiline: Option<(Point<Pixels>, f32)>,
     pub focus: Option<FocusHandle>,
     selection: Range<usize>,
     marked: Option<Range<usize>>,
@@ -17,6 +19,8 @@ impl Edit {
             text: value,
             secret: false,
             limit: None,
+            hint: None,
+            multiline: None,
             focus: Some(cx.focus_handle()),
             selection: end..end,
             marked: None,
@@ -67,7 +71,11 @@ impl Edit {
             .unwrap_or(self.selection.clone());
         let b = self.bytes(r);
         let first = self.text[..b.start].encode_utf16().count();
-        let mut clean = value.replace(['\n', '\r'], "");
+        let mut clean = if self.multiline.is_some() {
+            value.replace("\r\n","\n").replace('\r',"\n")
+        } else {
+            value.replace(['\n', '\r'], "")
+        };
         if let Some(limit) = self.limit {
             let retained = self.text.chars().count() - self.text[b.clone()].chars().count();
             clean = clean.chars().take(limit.saturating_sub(retained)).collect();
@@ -280,6 +288,47 @@ impl Edit {
         self.replace(None, &value);
     }
 }
+
+// Wrapping is opt-in. Keep byte ranges for display; the Windows IME and selection
+// use UTF-16 offsets. The same layout is used for editing and hit testing.
+impl Edit {
+    fn wrapped_rows(&self, cx: &App, width: f32) -> Vec<Range<usize>> {
+        let mut rows = Vec::new();
+        let mut start = 0;
+        let mut x = 0.;
+        for (i, ch) in self.text.char_indices() {
+            if ch == '\n' {
+                rows.push(start..i);
+                start = i+1;
+                x = 0.;
+                continue;
+            }
+            let w = pages::measure_text(cx, &self.text[i..i+ch.len_utf8()], 13., FontWeight::NORMAL);
+            if x+w > width && i>start {
+                rows.push(start..i);
+                start = i;
+                x = 0.;
+            }
+            x += w;
+        }
+        rows.push(start..self.text.len());
+        rows
+    }
+
+    fn row_hit(&self, row: &Range<usize>, x: f32, cx: &App) -> usize {
+        let mut pos = row.start;
+        let mut width = 0.;
+        for ch in self.text[row.clone()].chars() {
+            let next = pos+ch.len_utf8();
+            let advance = pages::measure_text(cx, &self.text[pos..next],13.,FontWeight::NORMAL);
+            if width+advance/2. > x { break; }
+            pos = next;
+            width += advance;
+        }
+        self.text[..pos].encode_utf16().count()
+    }
+}
+
 impl Render for Edit {
     fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus.clone().unwrap();
@@ -300,7 +349,11 @@ impl Render for Edit {
             }
         };
         let (left, right) = (offset(selection.start), offset(selection.end));
-        div()
+        let rows = self.multiline.map(|(_, width)| self.wrapped_rows(cx,width));
+        let caret = rows.as_ref().and_then(|r|r.iter().rposition(|line|line.start<=right)).unwrap_or(0);
+        let first = caret.saturating_sub(5);
+        let hit = rows.clone();
+        let base = div()
             .font_family(ui_face())
             .id("entry")
             .size_full()
@@ -316,9 +369,14 @@ impl Render for Edit {
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, _, w, cx| {
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     w.focus(&f);
-                    if !active {
+                    if let (Some((origin,_)), Some(lines)) = (s.multiline, &hit) {
+                        let y = f32::from(e.position.y-origin.y)-7.;
+                        let i = (first+(y.max(0.)/18.) as usize).min(lines.len()-1);
+                        let byte_offset = s.row_hit(&lines[i], f32::from(e.position.x-origin.x)-12.,cx);
+                        s.selection = byte_offset..byte_offset;
+                    } else if !active {
                         s.selection = 0..s.text.encode_utf16().count()
                     }
                     cx.notify()
@@ -338,6 +396,15 @@ impl Render for Edit {
                 let end = edit.text.encode_utf16().count();
                 let selected = edit.bytes(edit.selection.clone());
                 match (e.keystroke.modifiers.control, key) {
+                    (_, "enter") if edit.multiline.is_some() => { edit.replace(None, "\n"); }
+                    (_, "up" | "down") if edit.multiline.is_some() && edit.marked.is_none() => {
+                        let lines = edit.wrapped_rows(cx,edit.multiline.unwrap().1);
+                        let i = lines.iter().rposition(|line|line.start<=selected.end).unwrap_or(0);
+                        let j = if key=="up" { i.saturating_sub(1) } else { (i+1).min(lines.len()-1) };
+                        let x = pages::measure_text(cx,&edit.text[lines[i].start..selected.end],13.,FontWeight::NORMAL);
+                        let p = edit.row_hit(&lines[j],x,cx);
+                        edit.selection = p..p;
+                    }
                     (true, "a") => edit.selection = 0..end,
                     (true, "v") => {
                         if let Some(v) = cx.read_from_clipboard().and_then(|c| c.text()) {
@@ -385,6 +452,23 @@ impl Render for Edit {
                 cx.stop_propagation();
                 cx.notify();
             }))
+            ;
+        let result = if let Some(lines) = rows {
+            let mut block = div().relative().size_full();
+            for (i,line) in lines.iter().enumerate().skip(first).take(6) {
+                let a = left.clamp(line.start,line.end);
+                let b = right.clamp(line.start,line.end);
+                let mut row = at(0.,7.+18.*(i-first) as f32,456.,18.).flex().items_center();
+                if line.start<a {row = row.child(label(display[line.start..a].to_owned(),13.,INK));}
+                if a<b {row=row.child(label(display[a..b].to_owned(),13.,INK).when(active,|d|d.bg(rgb(TINT))));}
+                if active && left==right && i==caret {row=row.child(div().w(px(1.)).h(px(16.)).bg(rgb(INK)));}
+                if b<line.end {row=row.child(label(display[b..line.end].to_owned(),13.,INK));}
+                if display.is_empty() {row=row.child(label(self.hint.unwrap_or(""),13.,SUB));}
+                block=block.child(row);
+            }
+            base.child(block)
+        } else {
+            base.when(display.is_empty() && self.hint.is_some() && !active, |d|d.child(label(self.hint.unwrap_or(""),13.,SUB)))
             .child(label(display[..left].to_owned(), 13., INK).flex_none())
             .when(left != right, |d| {
                 d.child(
@@ -396,6 +480,8 @@ impl Render for Edit {
                 d.child(div().flex_none().w(px(1.)).h(px(17.)).bg(rgb(INK)))
             })
             .child(label(display[right..].to_owned(), 13., INK).flex_none())
+        };
+        result
             .child(
                 canvas(
                     |_, _, _| (),
@@ -510,5 +596,25 @@ mod editing_tests {
         edit.mark_text(None, "猫", Some(usize::MAX..usize::MAX));
         assert_eq!(edit.selection, 1..1);
         assert_eq!(edit.text, "猫");
+    }
+}
+
+#[cfg(test)]
+mod feedback_text_tests {
+    use super::Edit;
+    use gpui::{point, px};
+    #[test]
+    fn only_multiline_preserves_breaks_and_counts_unicode_characters() {
+        let mut single = Edit::default();
+        single.reset("a\r\nb".into());
+        assert_eq!(single.text, "ab");
+        let mut desc = Edit::default();
+        desc.multiline = Some((point(px(20.),px(80.)),452.));
+        desc.limit = Some(200);
+        desc.reset(format!("试\r\n{}", "🐱".repeat(220)));
+        assert!(desc.text.starts_with("试\n"));
+        assert_eq!(desc.text.chars().count(),200);
+        desc.replace(Some(0..2), "好");
+        assert_eq!(desc.text.chars().count(),199);
     }
 }

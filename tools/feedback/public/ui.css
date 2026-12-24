@@ -1,0 +1,25 @@
+@font-face{font-family:Grotesk;src:url(/assets/spacegrotesk.woff2);font-weight:300 700;font-display:swap}
+:root{--bg:#f6f5f0;--ink:#191a19;--red:#ed3c1c;--blue:#2657d7;--line:#d3d3cc;--dim:#565751;background:var(--bg);color:var(--ink);font:16px/1.55 Grotesk,"Zhe Sans SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body,h1,h2,p{margin:0}[hidden]{display:none!important}a{text-decoration:none;color:inherit}a:hover,nav a:focus{color:var(--blue)}
+.wrap{width:min(1160px,92vw);margin:auto}header,footer,nav,.brand,.line,.hero,.bar{display:flex;align-items:center;gap:14px}
+header,footer,.hero,.bar{justify-content:space-between}header{height:76px;border-bottom:1px solid var(--ink)}.brand{font-weight:700;letter-spacing:-1px;font-size:24px;gap:9px}
+nav{font-size:14px;gap:24px}main{min-height:72vh;padding:48px 0 80px}body:not([data-view=admin]) main{max-width:790px;margin:auto;padding-top:clamp(48px,10vh,136px)}
+small{font-size:12px;letter-spacing:2px;font-weight:700;color:var(--blue)}h1{font-size:clamp(40px,6vw,76px);line-height:1.2;letter-spacing:-.055em;margin:12px 0 18px}h1 span{color:var(--red)}.bar h1{font-size:46px}
+p{color:var(--dim);overflow-wrap:anywhere;white-space:pre-wrap}footer{font-size:14px;padding:22px 0;border-top:1px solid var(--ink)}footer a{margin-left:auto}
+.sheet,#result,dialog{background:#fff;border:1px solid var(--line);padding:clamp(18px,4vw,36px);border-radius:16px;margin:32px 0}
+label,summary{font-weight:700}summary{cursor:pointer}details{padding:18px 0;border-top:1px solid var(--line)}details p,.sheet p,#pair{font-size:14px;margin-top:12px}
+input,textarea,select,button,.go{font:inherit;padding:12px 18px;border-radius:8px;border:1px solid var(--line);background:white;color:inherit;min-width:0}
+button,.go{cursor:pointer;white-space:nowrap;border:1px solid var(--ink);background:var(--ink);color:#fff;font-weight:600;display:inline-block}
+button.light{background:transparent;color:var(--ink);border-color:var(--line)}button:hover,.go:hover,button.light:hover{background:var(--blue);color:#fff;border-color:var(--blue)}
+button:disabled{opacity:.5;cursor:wait}input{flex:1}.line{margin:12px 0;gap:10px}.line b{flex:1}#notice,#error{color:#b4290e;margin-top:14px}
+#timeline article,#history article{border-left:2px solid var(--line);padding:8px 0 20px 22px;position:relative}
+article:before{content:"";width:10px;height:10px;background:var(--ink);border-radius:50%;position:absolute;left:-6px;top:15px}article:first-child:before{background:var(--red)}
+code,time{color:var(--dim);font-size:13px;overflow-wrap:anywhere}time{margin-left:14px}#current{flex:1;color:var(--blue)}#counts{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:20px 0 28px}
+#counts button{border-color:var(--line);background:white;color:var(--ink);text-align:left;font-size:14px}#counts button[aria-pressed=true]{background:var(--ink);color:white}
+#counts strong{display:block;font-size:34px;line-height:1.3}#counts button:hover{border-color:var(--blue)}
+#reports{margin:18px 0 32px;border-top:2px solid var(--ink)}#reports button{width:100%;padding:18px 8px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);display:grid;grid-template-columns:90px 1fr 95px 152px;align-items:center;text-align:left;gap:14px;border-radius:0}
+#reports button:hover{background:white}#reports b{overflow:hidden;text-overflow:ellipsis}#reports span{color:var(--blue)}#reports time{margin:0}#reports>p{padding:24px 0}
+dialog{width:min(720px,95vw);margin:auto;max-height:92vh;color:var(--ink)}dialog::backdrop{background:#17181277}dialog p{margin-bottom:14px}dialog img{width:30%;max-height:160px;object-fit:contain;margin:10px 2% 10px 0}
+textarea,pre,#secret{width:100%;margin:14px 0}textarea{min-height:95px}pre{background:var(--bg);white-space:pre-wrap;overflow:auto;max-height:320px;overflow-wrap:anywhere;padding:12px}#ticket{overflow-wrap:anywhere}
+@media(max-width:720px){header{height:64px}.brand{font-size:19px}.brand img{width:26px}nav{gap:10px;font-size:13px}.hero img{display:none}.line,.bar{flex-wrap:wrap}.sheet input,.filters input{flex-basis:100%}#counts{grid-template-columns:repeat(3,1fr)}#counts button{padding:10px}#reports button{grid-template-columns:75px minmax(0,1fr);gap:4px}#reports time{text-align:right}#number{width:100%}button{padding:11px 14px}.bar h1{margin-bottom:0}main{padding-top:30px}}
+

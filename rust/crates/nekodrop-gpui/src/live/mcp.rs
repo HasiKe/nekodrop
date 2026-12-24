@@ -19,6 +19,9 @@ use tokio::{
 mod buffers;
 mod query;
 mod system;
+pub(crate) fn feedback_system() -> Value {
+    system::capture()
+}
 type Call = (Value, oneshot::Sender<Value>);
 #[derive(Default)]
 pub(super) struct Access {
