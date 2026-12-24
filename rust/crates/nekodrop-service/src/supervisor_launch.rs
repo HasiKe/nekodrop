@@ -35,6 +35,7 @@ impl Supervisor {
             }
             s.state = RadioState::Starting;
             s.detail.clear();
+            s.rt.ipv6_detail = false;
             s.rt.generation += 1;
             s.rt.station = false;
             s.rt.retained = false;
