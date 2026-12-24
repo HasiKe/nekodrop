@@ -40,7 +40,7 @@ pub fn ipv4_interface_index(local_ip: Ipv4Addr) -> Option<u32> {
             return None;
         }
 
-        let mut fallback = None;
+        let mut owner = None;
         let mut cur = ptr as *const IP_ADAPTER_ADDRESSES_LH;
         while let Some(adapter) = unsafe { cur.as_ref() } {
             cur = adapter.Next;
@@ -55,16 +55,18 @@ pub fn ipv4_interface_index(local_ip: Ipv4Addr) -> Option<u32> {
                 if !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET {
                     let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
                     let addr = Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr.to_ne_bytes() });
-                    if addr == local_ip {
-                        if adapter.OperStatus == IfOperStatusUp {
-                            return Some(if_index);
+                    if addr == local_ip && adapter.OperStatus == IfOperStatusUp {
+                        // Two live adapters can have the same private address.
+                        // Never pick the first just because it enumerated first.
+                        if owner.is_some_and(|idx| idx != if_index) {
+                            return None;
                         }
-                        fallback.get_or_insert(if_index);
+                        owner = Some(if_index);
                     }
                 }
             }
         }
-        return fallback;
+        return owner;
     }
     None
 }

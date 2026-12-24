@@ -298,6 +298,9 @@ impl SupervisorInner {
             }
             return;
         }
+        // A failure invalidates the current probe, but it is not a failed
+        // initial join if the station already passed its gateway probe.
+        let was_confirmed = self.rt.confirmed;
         if state != self.wifi {
             self.rt.confirmed = false;
             self.rt.joined = None;
@@ -315,7 +318,7 @@ impl SupervisorInner {
         if state == "failed" {
             if let Some(n) = self.rt.net.clone() {
                 let key = (n.ssid.clone(), n.bssid.to_ascii_uppercase(), n.channel);
-                if self.rt.station && !self.rt.manual && !self.rt.confirmed {
+                if self.rt.station && !self.rt.manual && !was_confirmed {
                     self.rt.failed.insert(key, now);
                     self.rt.auto_wifi_failures = self.rt.auto_wifi_failures.saturating_add(1);
                     if wired || self.rt.auto_wifi_failures >= 3 {

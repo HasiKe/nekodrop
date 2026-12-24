@@ -540,7 +540,7 @@ impl Supervisor {
                                 });
                                 let next = AwdlChannelPolicy::tx_stall_channel(
                                     ch,
-                                    s.config.start_channel,
+                                    s.default_start_channel(),
                                     s.effective_pin(),
                                     again,
                                 );

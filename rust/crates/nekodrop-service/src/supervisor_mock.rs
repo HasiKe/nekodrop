@@ -1702,6 +1702,11 @@ fn mediatek_default_5ghz_and_auto_wifi_failure_stop() {
         s.tick(t + sec(1));
         assert_eq!(s.snapshot()["channel"], 149);
 
+        // A repeated stall must not silently pin automatic mode to channel 6.
+        let start = s.lock().default_start_channel();
+        assert_eq!(AwdlChannelPolicy::tx_stall_channel(149, start, 0, true), 0);
+        assert_eq!(AwdlChannelPolicy::tx_stall_channel(0, start, 0, false), 149);
+
         // Explicit pin to channel 6 still works, and unpinning returns to 149.
         s.dispatch(1, &json!({"do":"pin-channel","channel":6}), t + sec(2));
         s.tick(t + sec(2));
@@ -1796,6 +1801,16 @@ fn mediatek_default_5ghz_and_auto_wifi_failure_stop() {
     s_w.tick(t_w + sec(1));
     assert!(s_w.snapshot()["stationTapId"].is_string());
     h_w.state().wired = true;
+    {
+        let mut inner = s_w.lock();
+        inner.wifi = "connected".into();
+        inner.rt.confirmed = true;
+        inner.wifi_state("failed", "link lost", true, t_w + sec(3));
+        assert!(inner.rt.net.is_some());
+        assert!(!inner.rt.confirmed);
+        assert_eq!(inner.rt.auto_wifi_failures, 0);
+        inner.wifi_state("authenticating", "", true, t_w + sec(4));
+    }
     h_w.line("event: wifi failed");
     s_w.tick(t_w + sec(6));
     assert_eq!(s_w.snapshot()["ssid"], "");

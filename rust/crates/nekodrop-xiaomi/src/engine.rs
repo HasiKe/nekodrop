@@ -164,7 +164,7 @@ async fn download(
     let wait = Duration::from_secs(15);
     let sock = TcpSocket::new_v4()?;
     if !local.is_unspecified() {
-        let _ = sock.bind(std::net::SocketAddrV4::new(local, 0).into());
+        sock.bind(std::net::SocketAddrV4::new(local, 0).into())?;
         let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&sock, local);
     }
     let mut tcp = timeout(wait, sock.connect(std::net::SocketAddrV4::new(ip, file.port).into())).await??;
