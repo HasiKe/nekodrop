@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 908dd72b274af782cecb839609ea6421382f3982
+          ref: 7770a758086227f6539656338d687c4178b19e12
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -88,7 +88,7 @@ jobs:
           await status(call('list',{},fileAuth),200)
           await status(call('grant',{login:'member'},fileAuth),403)
           const script=page.waitForEvent('download',{timeout:9000})
-          await page.click('#cli a[download]')
+          await page.click('#downloadCli')
           assert.ok(readFileSync(await (await script).path()).equals(readFileSync('cli.mjs')))
           await page.screenshot({path:'cli-fixture.png',fullPage:true})
           await page.click('#revoke')
