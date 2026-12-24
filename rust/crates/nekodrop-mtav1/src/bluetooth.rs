@@ -576,7 +576,8 @@ fn open_ble_device(
 enum ServiceMiss {
     Continue,
     Reopen,
-    Fail,
+    Enumerate,
+    Denied,
 }
 
 // Reserve the third UUID query for a fresh link only if both earlier
@@ -594,7 +595,9 @@ fn service_miss(
         Some(GattCommunicationStatus::Unreachable | GattCommunicationStatus::Success) => {
             ServiceMiss::Continue
         }
-        _ => ServiceMiss::Fail,
+        Some(GattCommunicationStatus::AccessDenied) => ServiceMiss::Denied,
+        // Some stacks cannot filter by UUID even when full discovery works.
+        _ => ServiceMiss::Enumerate,
     }
 }
 
@@ -607,9 +610,10 @@ fn only_two_consecutive_unreachable_service_queries_reopen_the_link() {
     assert_eq!(service_miss(3, down, down), ServiceMiss::Continue);
     assert_eq!(service_miss(2, empty, down), ServiceMiss::Continue);
     assert_eq!(service_miss(2, down, empty), ServiceMiss::Continue);
-    for error in [Some(GattCommunicationStatus::AccessDenied),
-                  Some(GattCommunicationStatus::ProtocolError), None] {
-        assert_eq!(service_miss(2, down, error), ServiceMiss::Fail);
+    let denied = Some(GattCommunicationStatus::AccessDenied);
+    assert_eq!(service_miss(2, down, denied), ServiceMiss::Denied);
+    for error in [Some(GattCommunicationStatus::ProtocolError), None] {
+        assert_eq!(service_miss(2, down, error), ServiceMiss::Enumerate);
     }
 }
 
@@ -639,7 +643,11 @@ fn discover_0x9955_service(
         }
         match service_miss(attempt, last_status, status) {
             ServiceMiss::Reopen => return Ok(None),
-            ServiceMiss::Fail => return Err(format!("GATT 0x9955 lookup failed: {status:?}")),
+            ServiceMiss::Denied => return Err("GATT 0x9955 access denied".into()),
+            ServiceMiss::Enumerate => {
+                last_status = status;
+                break;
+            }
             ServiceMiss::Continue => last_status = status,
         }
         if attempt < 3 {
