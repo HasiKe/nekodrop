@@ -38,7 +38,14 @@ fn service_category(text: &str) -> Option<&'static str> {
 fn classify(s: &str) -> Option<&'static str> {
     match subsystem(s) {
         Some("tls_handshake_fail") => return Some("certificate"),
-        Some("awdl_tx_stall" | "radio_rx_stall") => return Some("radio"),
+        Some(
+            "awdl_tx_stall"
+            | "radio_rx_stall"
+            | "awdl_yield_bursts"
+            | "tx_ba_fallback"
+            | "rx_ba_restore_failed"
+            | "fw_nvm_or_boot_failed",
+        ) => return Some("radio"),
         Some("mdns_host_unreachable") => return Some("connection"),
         Some("ble_beacon_timeout" | "sta_dhcp_timeout" | "pipe_timeout") => return Some("timeout"),
         _ => {}
@@ -93,6 +100,25 @@ fn subsystem(s: &str) -> Option<&'static str> {
     }
     if s.contains("rx-stall stage-") {
         return Some("radio_rx_stall");
+    }
+    // Match events only. Periodic snapshots include both "0 Block Acks" and DELBA counts.
+    if s.contains("reading the nvm failed")
+        || s.contains("firmware stopped during startup")
+        || s.contains("bring-up failed:")
+    {
+        return Some("fw_nvm_or_boot_failed");
+    }
+    if s.contains("falling back to delba") || s.contains("rx baid restore failed") {
+        return Some("rx_ba_restore_failed");
+    }
+    if s.contains("falling back to single-frame queue")
+        || s.contains("retiring stalled tlc peer station")
+        || s.contains("could not retire stalled tlc peer station")
+    {
+        return Some("tx_ba_fallback");
+    }
+    if s.contains("windows is sending; short awdl bursts") {
+        return Some("awdl_yield_bursts");
     }
     let token = |term: &str| {
         s.split(|c: char| !c.is_ascii_alphanumeric())
@@ -509,16 +535,72 @@ fn subsystem_signals() {
     );
 }
 #[test]
+fn radio_events_keep_only_static_signals() {
+    let mut a = Access::default();
+    for (line, expected) in [
+        (
+            "station: Windows is sending; short AWDL bursts after BA warmup",
+            "awdl_yield_bursts",
+        ),
+        (
+            "aggregate: stopped (the peer refused Block Ack; falling back to single-frame queue)",
+            "tx_ba_fallback",
+        ),
+        (
+            "aggregate: retiring stalled TLC peer station 3",
+            "tx_ba_fallback",
+        ),
+        (
+            "aggregate: could not retire stalled TLC peer station 3",
+            "tx_ba_fallback",
+        ),
+        (
+            "aggregate: missing RX reorder session on station 3, tid 0, falling back to DELBA",
+            "rx_ba_restore_failed",
+        ),
+        (
+            "aggregate: RX station 3 restore failed (1), falling back to DELBA",
+            "rx_ba_restore_failed",
+        ),
+        (
+            "aggregate: RX BAID restore failed (1), station 3, tid 0, falling back to DELBA",
+            "rx_ba_restore_failed",
+        ),
+        ("reading the NVM failed (1)", "fw_nvm_or_boot_failed"),
+        (
+            "The Wi-Fi firmware stopped during startup. Select Retry to try again.",
+            "fw_nvm_or_boot_failed",
+        ),
+        (
+            "bring-up failed: out of DMA memory",
+            "fw_nvm_or_boot_failed",
+        ),
+    ] {
+        a.observe(&json!({"event":"service.log","data":{"line":format!("radio: {line} private")}}));
+        let row = a.logs.pop_back().unwrap().value();
+        assert_eq!(row["category"], "radio");
+        assert_eq!(row["signal"], expected);
+        assert!(!row.to_string().contains("private"));
+    }
+}
+
+#[test]
 fn intel_radio_snapshots_are_not_new_service_failures() {
     let mut a = Access::default();
     let lines = [
         "reorder: 32 in order, 4 held, 4 released (0 by timeout), 0 old dropped, 3 release notifications",
         "tx: 125 submitted, 122 done, 3 failed; unicast: 2 resent, 1 given up, 0 waiting",
-        "aggregate: idle; queue 0, waiting 0; 0 frames, 0 Block Acks; pauses 0 (forced 0, errors 0), gate holds 0; schedule none",
+        "aggregate: idle; queue 0, waiting 0; 0 frames, 0 Block Acks (0 sent, 0 acked, largest 0, rate 0x00000000), 0 singles; asks 0, agreed 0, refused 0, DELBA 0; pauses 0 (forced 0, errors 0), gate holds 0; schedule none, 0/16 entries here, 0 sync frames",
         "wifi: connected, 8 packets in, 9 out; frames to the AP 9 submitted, 9 acknowledged, 0 not (txBA firmware, BAs 0, txRate 0x0); from the AP 8 data frames, 0 TAP; TAP writes 8, queue max 2, drops 0, failed 0, write avg 4 us, max 8 us",
+        "coex plan: active; 12 sync frames rewritten, 1 held in router entries, 0 out of step, 0 without a peer schedule; router 5 pkt/s, 44 B avg",
+        "rx: 500 frames, 90 AWDL action frames (80 PSF, 10 MIF; last -50 dBm), 12 addressed to us, 5 data",
+        "aggregate: restored RX Block Ack on peer station 3 (tids 0x00000001)",
+        "aggregate: retiring previous TLC peer station 3 before configuring station 4",
+        "aggregate: no ADDBA answer after 3 asks, probing direct TID=0 QoS TX",
     ];
     for _ in 0..2 {
         for line in lines {
+            assert_eq!(signal(line), None, "{line}");
             a.observe(&json!({"event":"service.log","data":{"line":format!("radio: [+5.00] {line}")}}));
         }
     }
