@@ -99,16 +99,25 @@ int IwxDevice::sta_mac_cmd(uint32_t action, bool assoc) {
   return send_cmd(IWX_MAC_CONTEXT_CMD, &cmd, sizeof(cmd), false, nullptr);
 }
 
-void IwxDevice::update_dynamic_quota_priority() {
-  if (mld_path() || _fw_error || _ll_unsupported || !_fw.has_capa(IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
+void IwxDevice::update_dynamic_quota_priority(bool clear) {
+  if ((mld_path() && !_be201_txagg) || _fw_error || _ll_unsupported ||
+      !_fw.has_capa(IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA))
     return;
   uint8_t ver = cmd_version(IWX_MAC_CONF_GROUP, kIwxLowLatencyCmd);
   if (ver == IWX_FW_CMD_VER_UNKNOWN) ver = 1;
   if (ver != 1) return;
 
-  const bool cross_sta = _sta_assoc && _sta_mac_added && !_sta_shared_binding && !_sta_paused;
-  const bool want_sta = cross_sta && !_awdl_transfer_active;
-  const bool want_awdl = cross_sta && _awdl_transfer_active && _mac_added;
+  bool want_sta = false, want_awdl = false;
+  if (!clear && _be201_txagg) {
+    const auto target = be201::low_latency_target(_be201_txagg, _sta_assoc, _sta_mac_added,
+        _sta_shared_binding, _mac_added, _awdl_transfer_active, _sta_paused);
+    want_sta = target == be201::Priority::Station;
+    want_awdl = target == be201::Priority::Awdl;
+  } else if (!clear) {
+    const bool cross_sta = _sta_assoc && _sta_mac_added && !_sta_shared_binding && !_sta_paused;
+    want_sta = cross_sta && !_awdl_transfer_active;
+    want_awdl = cross_sta && _awdl_transfer_active && _mac_added;
+  }
 
   const auto send_ll = [&](uint32_t mac_id, bool on) -> int {
     IwxMacLowLatencyCmd ll{};
@@ -120,9 +129,17 @@ void IwxDevice::update_dynamic_quota_priority() {
 
   if (_ll_awdl_on && !want_awdl) {
     if (!_mac_added || send_ll(0, false) == 0) _ll_awdl_on = false;
+    else if (_be201_txagg) {
+      _log("station: AWDL low-latency quota release refused");
+      return;
+    }
   }
   if (_ll_sta_on && !want_sta) {
     if (!_sta_mac_added || send_ll(kStaMac, false) == 0) _ll_sta_on = false;
+    else if (_be201_txagg) {
+      _log("station: Wi-Fi low-latency quota release refused");
+      return;
+    }
   }
   if (!_ll_sta_on && want_sta) {
     if (const int e = send_ll(kStaMac, true)) {
@@ -147,24 +164,17 @@ void IwxDevice::update_dynamic_quota_priority() {
 void IwxDevice::set_awdl_transfer_active(bool active) {
   if (active == _awdl_transfer_active) return;
   _awdl_transfer_active = active;
-  if (mld_path() || _fw_error || !_sta_assoc || _sta_shared_binding) return;
+  if ((mld_path() && !_be201_txagg) || _fw_error || !_sta_assoc || _sta_shared_binding) return;
   if (!nic_lock()) return;
   update_dynamic_quota_priority();
   nic_unlock();
 }
 
 int IwxDevice::mld_sta_power(uint16_t flags, uint32_t timeout, uint8_t skip_dtim) {
-  const auto send = [&](auto pm) {
-    pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
-    pm.flags = htole16(flags);
-    pm.keep_alive_seconds = htole16(25);
-    pm.rx_data_timeout = pm.tx_data_timeout = htole32(timeout);
-    pm.skip_dtim_periods = skip_dtim;
+  return mld_cmd::mac_power(cmd_version(IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE),
+                            kStaMac, flags, timeout, skip_dtim, [&](const auto &pm) {
     return send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
-  };
-  if (cmd_version(IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3)
-    return send(iwx_mac_power_cmd_v3{});
-  return send(iwx_mac_power_cmd{});
+  });
 }
 
 int IwxDevice::mld_sta_mac_cmd(uint32_t action, bool assoc) {
@@ -576,12 +586,19 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
       return false;
     }
     _sta_assoc = true;
+    if (_be201_txagg) {
+      update_dynamic_quota_priority();
+      if (!healthy()) {
+        nic_unlock();
+        return false;
+      }
+    }
     _log("station: associated, AID " + std::to_string(_sta_aid));
     /* The client's link is active: the BE201 listener may now take MAC 0,
      * link 0, station 2 and its queue. */
     if (late_listener()) listener_ensure("association");
     nic_unlock();
-    return true;
+    return !_be201_txagg || healthy();
   }
   if (!nic_lock()) return false;
   int err = 0;
@@ -690,10 +707,11 @@ bool IwxDevice::sta_pause(bool pause) {
       err = mld_sta_power(flags, 50000);
       _sta_paused = false;
     }
+    if (_be201_txagg && _sta_paused == pause) update_dynamic_quota_priority();
     nic_unlock();
     if (err)
       _log(std::string("station: PM ") + (pause ? "yield" : "resume") + " refused (" + std::to_string(err) + ")");
-    return !err;
+    return !err && (!_be201_txagg || healthy());
   }
   int err = 0;
   if (pause) {
@@ -1148,6 +1166,11 @@ void IwxDevice::sta_leave() {
       return; // Only a firmware reset may reclaim uncertain listener resources.
     if (!_fw_error && nic_lock()) {
       if (_be201_txagg) {
+        update_dynamic_quota_priority(true);
+        if (!healthy()) {
+          nic_unlock();
+          return;
+        }
         const int err = _sta_multicast.update(false, [&](unsigned port) { return mcast_filter(kNoBss, port, true); });
         if (err) {
           _log("station: MLD multicast clear refused (" + std::to_string(err) + ")");
@@ -1276,6 +1299,7 @@ void IwxDevice::sta_leave() {
     }
     if (_be201_txagg) {
       if (!healthy()) return;
+      _ll_sta_on = _ll_awdl_on = false;
       _sta_session_on = false;
       _sta_session_sent_us = _sta_join_us = 0;
     }

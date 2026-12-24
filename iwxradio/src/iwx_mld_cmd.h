@@ -29,6 +29,27 @@ constexpr bool station_tlc_v6(uint8_t version, bool wh) {
 }
 
 template <class Send>
+int mac_power(uint8_t version, unsigned mac_id, uint16_t flags, uint32_t timeout,
+              uint8_t skip_dtim, Send send) {
+  const auto fill = [&](auto pm) {
+    pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(mac_id, 0));
+    pm.flags = htole16(flags);
+    pm.keep_alive_seconds = htole16(25);
+    pm.rx_data_timeout = pm.tx_data_timeout = htole32(timeout);
+    pm.skip_dtim_periods = skip_dtim;
+    return send(pm);
+  };
+  if (version == 3) return fill(iwx_mac_power_cmd_v3{});
+  return fill(iwx_mac_power_cmd{});
+}
+
+template <class Send>
+int virtual_mac_power(uint8_t version, Send send) {
+  // Associated virtual BSS: stay awake and avoid c107's zero keep-alive timer.
+  return mac_power(version, 0, 0, 50000, 0, send);
+}
+
+template <class Send>
 int mac(uint8_t version, Send send) {
   if (version == 4) return send(iwx_mac_config_cmd_v4{});
   return send(iwx_mac_config_cmd{});

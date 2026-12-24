@@ -8,6 +8,15 @@
 #include <utility>
 
 namespace be201 {
+enum class Priority { None, Station, Awdl };
+
+// PM yield leaves MAC 1's link active, so it still competes for airtime.
+constexpr Priority low_latency_target(bool txagg, bool associated, bool sta_mac, bool shared,
+                                      bool awdl_mac, bool transfer, bool paused) {
+  if (!txagg || !associated || !sta_mac || shared) return Priority::None;
+  return awdl_mac && (transfer || paused) ? Priority::Awdl : Priority::Station;
+}
+
 struct RxBaSnapshot {
   uint8_t original;
   uint8_t restorable = 0;

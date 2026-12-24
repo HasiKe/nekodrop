@@ -162,7 +162,7 @@ public:
   }
   bool same_channel_probe() const { return _same_chan_probe; }
   bool set_same_channel_probe(bool on);
-  /* Prioritizes the Wi-Fi station on non-MLD DYNAMIC_QUOTA firmware while
+  /* Prioritizes the Wi-Fi station on legacy and BE201 TX aggregation paths while
    * AWDL is idle on another channel, and hands priority back to the listener
    * during active AWDL unicast transfers. */
   void set_awdl_transfer_active(bool active);
@@ -482,7 +482,7 @@ private:
   int binding_for(unsigned id, unsigned phy, const uint32_t *macs, unsigned nmacs, uint8_t channel,
                   uint32_t action);
   int sta_mac_cmd(uint32_t action, bool assoc);
-  void update_dynamic_quota_priority();
+  void update_dynamic_quota_priority(bool clear = false);
   int enable_queue(TxRing &ring, uint8_t sta_id, uint8_t tid);
   void note_tx_stall();
   void dump_error_tables();

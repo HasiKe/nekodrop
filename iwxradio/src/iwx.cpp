@@ -3516,6 +3516,13 @@ int IwxDevice::virtual_sta_associate(unsigned sta, const uint8_t *peer) {
     err = mld_mac_cmd(IWX_FW_CTXT_ACTION_MODIFY);
     if (err) _vsta_assoc = false;
   }
+  if (!err && _be201_txagg) {
+    const int e = mld_cmd::virtual_mac_power(cmd_version(IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE),
+        [&](const auto &pm) { return send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), true, nullptr); });
+    _log(e ? "aggregate: virtual BSS CAM refused (" + std::to_string(e) + ")"
+           : "aggregate: virtual BSS MAC power save off");
+    if (!healthy()) err = EIO;
+  }
   if (!err) {
     /* An associated BSS_STA MAC only lets mDNS and IPv6 NDP multicast through
      * with the pass-all multicast filter for the virtual BSS. */
@@ -3797,6 +3804,10 @@ bool IwxDevice::listener_add(const char *reason) {
     _queue_enabled = err == 0;
     ok = listener_step_ok("SCD_QUEUE_CONFIG ADD", err);
   }
+  if (ok && _be201_txagg) {
+    update_dynamic_quota_priority();
+    ok = healthy();
+  }
   if (ok) {
     _log("listening on channel " + std::to_string(_channel) + " at " + std::to_string(_width) + " MHz");
     _log(std::string("station: listener restored after ") + reason + " (queue " +
@@ -3815,6 +3826,10 @@ bool IwxDevice::listener_add(const char *reason) {
  * link 0, MAC 0. PHY 0 stays. Stops at the first failed command and leaves
  * that object's flag set. Caller holds the NIC lock. */
 bool IwxDevice::listener_drop(bool flush) {
+  if (_be201_txagg) {
+    update_dynamic_quota_priority(true);
+    if (!healthy()) return false;
+  }
   for (unsigned slot = 0; slot < kBzPeers; slot++)
     if (!bz_peer_drop(slot)) return false;
   if (_be201_txagg && (_vsta_assoc || _vsta_queue || _vsta_added)) {

@@ -565,6 +565,8 @@ int main(int argc, char **argv) {
           be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_SCD_QUEUE_CONFIG_CMD) == 3 &&
           mld_cmd::station_tlc_v6(be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD), false) &&
           be201.cmd_version(IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3 &&
+          be201.has_capa(IWX_UCODE_TLV_CAPA_DYNAMIC_QUOTA) &&
+          be201.cmd_version(IWX_MAC_CONF_GROUP, 0x03) == IWX_FW_CMD_VER_UNKNOWN &&
           be201.cmd_version(IWX_LONG_GROUP, IWX_SCAN_REQ_UMAC) == 18;
       std::printf("%s BE201 firmware %s MLD command versions and layouts\n", ok ? "ok  " : "FAIL", be201.version.c_str());
       if (!ok) failures++;
@@ -611,6 +613,44 @@ int main(int argc, char **argv) {
     }                                                                                       \
   } while (0)
     {
+      const int cam = mld_cmd::virtual_mac_power(3, [](const auto &pm) {
+        return sizeof(pm) == 20 && pm.id_and_color == 0 && pm.flags == 0 &&
+               le16toh(pm.keep_alive_seconds) == 25 && le32toh(pm.rx_data_timeout) == 50000 &&
+               le32toh(pm.tx_data_timeout) == 50000 && pm.lprx_rssi_threshold == 0 &&
+               pm.skip_dtim_periods == 0 ? 0 : 1;
+      });
+      CHECK(cam == 0, "BE201 MAC 0 CAM v3 keeps the virtual BSS awake with a 25 s keep-alive");
+      const uint16_t yield_flags = IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
+          IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK | IWX_POWER_FLAGS_SKIP_OVER_DTIM_MSK;
+      const int yield = mld_cmd::mac_power(3, 1, yield_flags, 0, 15, [&](const auto &pm) {
+        return sizeof(pm) == 20 && le32toh(pm.id_and_color) == IWX_FW_CMD_ID_AND_COLOR(1, 0) &&
+               le16toh(pm.flags) == yield_flags && pm.rx_data_timeout == 0 &&
+               pm.tx_data_timeout == 0 && pm.skip_dtim_periods == 15 ? 0 : 1;
+      });
+      CHECK(yield == 0, "BE201 MAC 1 PM yield retains skip-DTIM 15");
+      {
+        using be201::Priority;
+        bool correct = true;
+        for (unsigned state = 0; state < 128; ++state) {
+          const bool txagg = (state & 1) != 0, associated = (state & 2) != 0;
+          const bool sta_mac = (state & 4) != 0, shared = (state & 8) != 0;
+          const bool awdl_mac = (state & 16) != 0, transfer = (state & 32) != 0;
+          const bool paused = (state & 64) != 0;
+          const auto target = be201::low_latency_target(txagg, associated, sta_mac, shared,
+                                                        awdl_mac, transfer, paused);
+          // Only BE201 with an associated, separate STA binding competes.
+          // Index by listener present, transfer active and PM yield.
+          constexpr Priority competing[] = {
+              Priority::Station, Priority::Station, Priority::Station, Priority::Awdl,
+              Priority::Station, Priority::Awdl, Priority::Station, Priority::Awdl};
+          const auto expected = (state & 15) == 7 ? competing[state >> 4] : Priority::None;
+          if (target != expected) {
+            std::printf("FAIL low-latency state %u\n", state);
+            correct = false;
+          }
+        }
+        CHECK(correct, "BE201 MLD quota targets across all 128 binding, transfer and PM states");
+      }
       CHECK(be201::probe_direct(4, true, false, false) && !be201::probe_direct(3, true, false, false) &&
             !be201::probe_direct(4, false, false, false) && !be201::probe_direct(4, true, true, false) &&
             !be201::probe_direct(4, true, false, true),
