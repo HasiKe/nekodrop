@@ -42,7 +42,7 @@ pub fn analysis(s: &Value) -> Value {
             "已到达接收确认阶段",
             "让对端确认接收，再试一个小文件。",
         ),
-        "cancelled" => (
+        "cancelled" | "rx-cancelled" => (
             "传输已取消",
             "本次记录不足以判断连接故障",
             "确认哪一端取消，再重试一次。",
@@ -81,6 +81,31 @@ pub fn analysis(s: &Value) -> Value {
             "接收会话建立异常",
             "数据通道可能未建立",
             "让两端连接同一非隔离网络，再发一个小文件。",
+        ),
+        "rx-declined" => (
+            "已拒绝接收请求",
+            "已到达接收确认阶段",
+            "确认是否由接收端主动拒绝。",
+        ),
+        "tx-gatt-error" => (
+            "发送时蓝牙 GATT 连接或查询失败",
+            "尚未进入 Wi-Fi 直连阶段，不能仅凭这条记录判断是哪个蓝牙控制器",
+            "确认对端仍在互传页面，核对两端蓝牙状态。",
+        ),
+        "lost" => (
+            "接收未完成",
+            "当前记录未指明中断原因",
+            "核对接收提示与同一时段的日志分类。",
+        ),
+        stage if stage.starts_with("rx-") && stage.ends_with("-error") => (
+            "接收阶段出错",
+            "需要核对接收失败的具体阶段",
+            "在最近事件中查看对应的 rx 阶段。",
+        ),
+        stage if stage.starts_with("tx-") && stage.ends_with("-error") => (
+            "发送阶段出错",
+            "需要核对发送失败的具体阶段",
+            "在最近事件中查看对应的 tx 阶段。",
         ),
         "asking" | "offered" => (
             "最近事件是接收请求",
@@ -122,7 +147,7 @@ pub fn analysis(s: &Value) -> Value {
             "当前模式与所选模式不同",
             "核对网卡支持的模式和当前信道。",
         ),
-        _ if bluetooth_failed_start(s) => (
+        "" if bluetooth_failed_start(s) => (
             "Windows 报告 USB 蓝牙控制器启动失败（Code 10）",
             "蓝牙发现可能受影响；Wi-Fi 在线不能排除蓝牙故障，也不能据此确定原因",
             "在设备管理器中核对蓝牙控制器状态。若有多个控制器，请确认实际使用的是哪一个。",
@@ -505,6 +530,24 @@ mod tests {
         s["unix_ms"] = json!(2000);
         s["trace"] = json!([[1900,"airdrop","declined",0,1]]);
         assert_eq!(analysis(&s)["observed"], "发送请求被拒绝");
+        for (stage, expected) in [
+            ("rx-declined", "已拒绝接收请求"),
+            ("rx-handshake-error", "接收阶段出错"),
+            ("tx-gatt-error", "发送时蓝牙 GATT 连接或查询失败"),
+            ("tx-transfer-error", "发送阶段出错"),
+            ("lost", "接收未完成"),
+            ("rx-cancelled", "传输已取消"),
+        ] {
+            s["trace"] = json!([[1900,"mtav1",stage,0,1]]);
+            assert_eq!(analysis(&s)["observed"], expected);
+            assert!(bluetooth_failed_start(&s));
+        }
+        for stage in ["started", "future-stage"] {
+            s["trace"] = json!([[1900,"mtav1",stage,0,1]]);
+            assert!(!analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
+        }
+        s["unix_ms"] = json!(601901);
+        assert!(analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
         for invalid in [
             json!({"CONFIGRET":1,"problem":10,"DN_STARTED":false}),
             json!({"CONFIGRET":0,"problem":10,"DN_STARTED":true}),
