@@ -3617,7 +3617,7 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
 
 bool MtkDevice::close() {
   bool clean = true;
-  if (_dma_running && _proxy.is_open()) {
+  if ((_dma_running || _rings_ready) && _proxy.is_open()) {
     // After sleep the chip can lose the L1 mapping even though this process
     // retained its cached base. Re-select the window before hand-back (#620).
     _l1_base = 0xffffffffu;
@@ -3672,6 +3672,7 @@ bool MtkDevice::close() {
   _split_amsdu.buf.clear();
   _rlm_ch = 0;
   _rlm_width = 0;
+  _rings_ready = false;
   return clean;
 }
 
