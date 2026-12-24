@@ -1,3 +1,11 @@
+# MTA v1 互通参考：如何确认文件已收齐
+
+以下是 [TongWei-TV](https://github.com/TongWei-TV) 在 [#739](https://github.com/zheznanohana/nekodrop/issues/739) 提供的 [MTA-rs《通信方法与数据构造规则》](https://github.com/TongWei-TV/MTA-rs/blob/4eab91bb27b2defb139728d338b74e8b9cf4d773/docs/通信方法与数据构造规则.md) 第 6.5 节，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 转载。仅摘录该节，正文未改动。文中的路径、日志、回执时机及超时值指 Linux 端 MTA-rs。
+
+对照 Windows 端日志时，请看 NekoDrop 的 [`verify_batch`](../rust/crates/nekodrop-mtav1/src/transfer.rs)。它在解压前核对 ZIP 中的非目录条目数和未压缩大小之和；若 `totalSize` 为 0，仍核对文件数。遇到 `MTA batch mismatch` 时，按「文件数/字节数」比较 `expected` 和 `got`，不要拿 ZIP 下载大小作比较。
+
+## MTA-rs 原文
+
 ### 6.5 如何判断文件传输是否成功
 
 **核心原则：传输层读完 ≠ 文件收齐 ≠ 双方都认定成功。** 判定分三层，以业务层的 `fileCount + totalSize` 校验与 WSS `status` 为准。

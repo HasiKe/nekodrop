@@ -6,7 +6,7 @@
 
 感谢提交代码、文档和细致测试报告的各位：
 
-- [@TongWei-TV](https://github.com/TongWei-TV) ：提供 [MTA-rs](https://github.com/TongWei-TV/MTA-rs) 协议文档和魅族 17、魅族 21、红米 Note 11T Pro+ 的双向互传实测经验（[#739](../../../issues/739)）。
+- [@TongWei-TV](https://github.com/TongWei-TV)：提供 [MTA-rs](https://github.com/TongWei-TV/MTA-rs) 协议文档（[文件收齐判据与排障](MTA-rs-TRANSFER.zh-CN.md)，CC BY 4.0）和魅族 17、魅族 21、红米 Note 11T Pro+ 的双向互传实测经验（[#739](../../../issues/739)）。
 - [@BaiBaiAi](https://github.com/BaiBaiAi)：Windows → iPhone 发送不再出示客户端证书（[#13](../../../pull/13)）、AWDL 发送流水线化让大文件能传完（[#15](../../../pull/15)），以及第一份 AX210 实测报告（[#14](../../../issues/14)）。
 - [@XXD051030](https://github.com/XXD051030)：Intel 网卡的蓝牙均衡共存模式，让电脑几秒内就能找到 iPhone 和 Mac，并附了一份 AX200 上的详细前后对照（[#26](../../../pull/26)）。
 - [@GGBond-cer](https://github.com/GGBond-cer)：大量详细的 AX200 实测报告，定位 A-MPDU 和速度问题（[#4](../../../issues/4)）、卸载残留根因（[#22](../../../issues/22)），撰写传输速度测试指南（[#28](../../../pull/28)），修复卸载清理竞态（[#38](../../../pull/38)），实现升级后自动删除安装包（[#44](../../../pull/44)）、多屏不同缩放下窗口不跨屏（[#49](../../../pull/49)）、更新下载实时速率显示（[#64](../../../pull/64)）、更新完成后可选打开主面板或托盘启动（[#71](../../../pull/71)），以及漫画主题（墨色漫画与美漫，[#249](../../../pull/249)）。
