@@ -4,6 +4,7 @@ pub mod atomic;
 pub mod disk;
 pub mod media;
 pub mod names;
+pub mod netif;
 pub mod paths;
 pub mod progress;
 pub mod store;

@@ -522,6 +522,9 @@ impl Share<'_> {
     fn burst(&self, ip: std::net::IpAddr) -> Result<()> {
         thread::sleep(Duration::from_millis(120));
         let udp = std::net::UdpSocket::bind((self.local.ip(), 0))?;
+        if let std::net::IpAddr::V4(local_v4) = self.local.ip() {
+            let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&udp, local_v4);
+        }
         let port = self.local.port().checked_add(1).ok_or("no UDP port")?;
         for i in 0..360 {
             self.work.check()?;
