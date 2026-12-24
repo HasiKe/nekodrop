@@ -662,6 +662,8 @@ async fn run_looking(
     let mut retry_beacon = None::<Instant>;
     let mut beacon_failures = 0u32;
     let mut seen_pulse = 0;
+    let mut reverse_hints = incoming.reverse_hint.subscribe();
+    let mut last_direct = None::<Instant>;
     loop {
         let (own_now, uploading, pulse) = {
             let g = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -721,6 +723,18 @@ async fn run_looking(
                 .map(|(a, (heard, p))| (a.to_string(), (a, p, heard)))
                 .collect()
         };
+        // #694: a phone can reach our listener while multicast discovery is
+        // silent. Ask for its service, not its ephemeral TCP source port.
+        // Only normal mDNS records and /Discover may populate the radar.
+        if let Ok((peer, at)) = reverse_hints.try_recv() {
+            if located.is_empty() && !uploading && !incoming.busy() && !browser.link_faulted()
+                && at.elapsed() < Duration::from_secs(2)
+                && last_direct.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                last_direct = Some(Instant::now());
+                browser.ask_recent_sender(peer).await;
+            }
+        }
         reconcile(&located, &incoming, scope, &stop_rx, &events, &tls, &inner);
         yield_beacon(&inner, &incoming);
         if !uploading && !incoming.busy() {
