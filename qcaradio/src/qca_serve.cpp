@@ -31,7 +31,257 @@ bool is_all_zero(const std::array<uint8_t, 6> &mac) {
   return std::all_of(mac.begin(), mac.end(), [](uint8_t b) { return b == 0u; });
 }
 
+constexpr uint64_t kRxBaTimeoutMs = 2000u;
+constexpr uint16_t kAddbaStatusDeclined = 37u; /* IEEE 802.11 Status Code 37: Request declined */
+constexpr uint64_t kMaxDpBusyHoldMs = 2000u;
+constexpr uint16_t kMaxDpBusyRetries = 512u;
+constexpr uint32_t kBriefIdleSpins = 8u;
+constexpr uint32_t kDpInflightWarnMs = 5000u;
+constexpr uint32_t kDpInflightStuckMs = 15000u;
+
 } // namespace
+
+void VdevRecoveryState::reset(uint64_t now_ms) {
+  last_rx_total = 0u;
+  last_rx_ms = now_ms;
+  last_recover_ms = 0u;
+  has_recovered = false;
+  recover_without_rx = 0u;
+  pending_fw_fault = false;
+  pending_fw_reason.clear();
+}
+
+void VdevRecoveryState::note_rx(uint64_t rx_total, uint64_t now_ms, uint32_t &dp_noack_streak) {
+  if (rx_total > last_rx_total) {
+    last_rx_total = rx_total;
+    last_rx_ms = now_ms;
+    dp_noack_streak = 0u;
+    recover_without_rx = 0u;
+  }
+}
+
+void VdevRecoveryState::note_fw_fault(std::string reason) {
+  pending_fw_fault = true;
+  if (!reason.empty()) pending_fw_reason = std::move(reason);
+}
+
+void VdevRecoveryState::clear_pending() {
+  pending_fw_fault = false;
+  pending_fw_reason.clear();
+}
+
+void VdevRecoveryState::on_clean_rebuild(uint64_t now_ms, bool count_deaf_recover) {
+  last_recover_ms = now_ms;
+  has_recovered = true;
+  pending_fw_fault = false;
+  pending_fw_reason.clear();
+  if (count_deaf_recover) ++recover_without_rx;
+}
+
+VdevRecoveryAction VdevRecoveryState::evaluate(uint64_t now_ms, uint32_t dp_noack_streak,
+                                               bool &is_fw_fault_out,
+                                               std::string &why_out) const {
+  is_fw_fault_out = false;
+  why_out.clear();
+  const bool deaf_after_recover =
+      (recover_without_rx >= 1u && has_recovered && now_ms >= last_recover_ms &&
+       now_ms - last_recover_ms >= kDeafAfterRecoverMs && now_ms >= last_rx_ms &&
+       now_ms - last_rx_ms >= kDeafAfterRecoverMs);
+  if (deaf_after_recover) {
+    why_out = "persistent RX deaf after VDEV recovery";
+    return VdevRecoveryAction::FatalDeaf;
+  }
+  const bool deaf_transfer =
+      (last_rx_total > 0u && dp_noack_streak >= kDeafNoAckStreak && now_ms >= last_rx_ms &&
+       now_ms - last_rx_ms >= kDeafTransferMs);
+  if (!pending_fw_fault && !deaf_transfer) return VdevRecoveryAction::None;
+  const bool cooldown_ready =
+      (!has_recovered || (now_ms >= last_recover_ms && now_ms - last_recover_ms >= kCooldownMs));
+  if (!cooldown_ready) return VdevRecoveryAction::None;
+  if (!pending_fw_fault && recover_without_rx >= 1u) {
+    why_out = "rx-deaf 8s + 8x dp-noack";
+    return VdevRecoveryAction::FatalDeaf;
+  }
+  is_fw_fault_out = pending_fw_fault;
+  why_out = pending_fw_fault
+                ? (pending_fw_reason.empty() ? std::string("firmware VDEV fault")
+                                             : pending_fw_reason)
+                : std::string("rx-deaf 8s + 8x dp-noack");
+  return VdevRecoveryAction::Recover;
+}
+
+uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
+                               std::span<PendingRxBaEntry> entries,
+                               const std::array<uint8_t, 6> &self_mac, uint64_t now_ms,
+                               const std::function<void(std::vector<uint8_t>)> &queue_mgmt_front,
+                               const LogFn &log) {
+  uint32_t handled = 0u;
+  for (PendingRxBaEntry &e : entries) {
+    if (!e.valid) continue;
+    const bool expired = (now_ms >= e.ts_ms && now_ms - e.ts_ms >= kRxBaTimeoutMs);
+    if (dptx.ready_for(e.peer)) {
+      if (dptx.setup_rx_ba_tid_step(ctx, e.peer, e.tid, e.win, e.ssn, e.reo_done, e.wmi_done,
+                                    log)) {
+        uint8_t aresp[33] = {};
+        const uint32_t rlen = build_dot11_addba_response(
+            aresp, e.peer, self_mac, e.bssid, e.token, 0u /* status=SUCCESS */, e.tid, e.win, 0u,
+            e.amsdu);
+        if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
+        if (log) {
+          char rb[160];
+          std::snprintf(rb, sizeof(rb),
+                        "radio: serve: RX ADDBA-RESP queued tok=%u tid=%u win=%u amsdu=%d ssn=%u",
+                        e.token, e.tid, e.win, e.amsdu ? 1 : 0, e.ssn);
+          log(rb);
+        }
+        e.valid = false;
+        ++handled;
+        continue;
+      }
+      if (!expired) continue;
+    } else if (!expired) {
+      continue;
+    }
+    /* Timed out before both REO + WMI succeeded (or before peer became Ready):
+     * explicitly decline so the peer does not assume an active BA window. */
+    uint8_t aresp[33] = {};
+    const uint32_t rlen = build_dot11_addba_response(aresp, e.peer, self_mac, e.bssid, e.token,
+                                                     kAddbaStatusDeclined, e.tid, e.win, 0u,
+                                                     e.amsdu);
+    if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
+    if (log) {
+      char rb[176];
+      std::snprintf(rb, sizeof(rb),
+                    "radio: serve: RX ADDBA-RESP DECLINED (timeout) tok=%u tid=%u reo=%d wmi=%d",
+                    e.token, e.tid, e.reo_done ? 1 : 0, e.wmi_done ? 1 : 0);
+      log(rb);
+    }
+    e.valid = false;
+    ++handled;
+  }
+  return handled;
+}
+
+DpDrainCounters drain_dp_tx_queues(PostReadyContext &ctx, QcaDpTxSession &dptx,
+                                   std::deque<ServePendingRetry> &uc_retries,
+                                   std::deque<ServeQueuedTx> &data_tx_q, uint64_t now_ms,
+                                   uint32_t max_burst, const LogFn &log) {
+  DpDrainCounters out{};
+  uint32_t dp_burst = 0u;
+
+  while (dp_burst < max_burst && !uc_retries.empty() && uc_retries.front().due_ms <= now_ms) {
+    const auto &fr = uc_retries.front().frame;
+    if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
+    std::array<uint8_t, 6> dst{};
+    std::memcpy(dst.data(), fr.data() + 4u, 6u);
+    if (!dptx.ready_for(dst)) break;
+    ServePendingRetry pr = std::move(uc_retries.front());
+    std::string derr;
+    const DpSubmitResult res =
+        dptx.submit_ex(ctx, pr.frame, pr.retries, pr.first_ms, now_ms, derr, log);
+    if (res == DpSubmitResult::Ok) {
+      uc_retries.pop_front();
+      ++out.retry_sent;
+      ++out.did_tx;
+      ++dp_burst;
+    } else if (res == DpSubmitResult::Reject) {
+      uc_retries.pop_front();
+      ++out.rejected;
+      if (out.rejected <= 5u) emit(log, "radio: serve: dp retry rejected: " + derr);
+    } else {
+      ++pr.dp_busy_retries;
+      const bool expired =
+          (now_ms >= pr.first_ms && now_ms - pr.first_ms >= kMaxDpBusyHoldMs) ||
+          pr.dp_busy_retries >= kMaxDpBusyRetries;
+      if (expired) {
+        uc_retries.pop_front();
+        ++out.busy_dropped;
+      } else {
+        uc_retries.front() = std::move(pr);
+        out.hold_retry = true;
+        ++out.busy_holds;
+        break;
+      }
+    }
+  }
+
+  while (dp_burst < max_burst && !data_tx_q.empty()) {
+    const auto &fr = data_tx_q.front().frame;
+    if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
+    std::array<uint8_t, 6> dst{};
+    std::memcpy(dst.data(), fr.data() + 4u, 6u);
+    if (!dptx.ensure_peer(dst, now_ms, log)) break;
+    ServeQueuedTx q = std::move(data_tx_q.front());
+    std::string derr;
+    const DpSubmitResult res = dptx.submit_ex(ctx, q.frame, 0u, now_ms, now_ms, derr, log);
+    if (res == DpSubmitResult::Ok) {
+      data_tx_q.pop_front();
+      ++out.data_sent;
+      ++out.did_tx;
+      ++dp_burst;
+    } else if (res == DpSubmitResult::Reject) {
+      data_tx_q.pop_front();
+      ++out.rejected;
+      if (out.rejected <= 5u) emit(log, "radio: serve: dp frame rejected: " + derr);
+    } else {
+      ++q.dp_busy_retries;
+      const bool expired =
+          (q.enqueued_ms > 0u && now_ms >= q.enqueued_ms &&
+           now_ms - q.enqueued_ms >= kMaxDpBusyHoldMs) ||
+          q.dp_busy_retries >= kMaxDpBusyRetries;
+      if (expired) {
+        data_tx_q.pop_front();
+        ++out.busy_dropped;
+      } else {
+        data_tx_q.front() = std::move(q);
+        out.hold_data = true;
+        ++out.busy_holds;
+        break;
+      }
+    }
+  }
+
+  dptx.flush_doorbell(ctx);
+
+  /* Never spill DP-eligible unicast frames into WMI_MGMT_TX when dp_burst hits max_burst. */
+  if (!out.hold_retry && !uc_retries.empty() && uc_retries.front().due_ms <= now_ms) {
+    const auto &fr = uc_retries.front().frame;
+    if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
+      std::array<uint8_t, 6> dst{};
+      std::memcpy(dst.data(), fr.data() + 4u, 6u);
+      if (dptx.ready_for(dst)) out.hold_retry = true;
+    }
+  }
+  if (!out.hold_data && !data_tx_q.empty()) {
+    const auto &fr = data_tx_q.front().frame;
+    if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
+      std::array<uint8_t, 6> dst{};
+      std::memcpy(dst.data(), fr.data() + 4u, 6u);
+      if (dptx.ready_for(dst)) out.hold_data = true;
+    }
+  }
+  return out;
+}
+
+ServeWaitDecision decide_serve_wait(uint32_t poll_work, uint32_t tx_reqs, uint32_t did_tx,
+                                    bool has_immediate_queue_work, bool has_pending_inflight,
+                                    uint64_t next_retry_due_ms, uint64_t now_ms,
+                                    uint32_t &idle_spins) {
+  if (poll_work > 0u || tx_reqs > 0u || did_tx > 0u) {
+    idle_spins = 0u;
+    return {ServeWaitKind::None, 0u};
+  }
+  ++idle_spins;
+  const bool retry_due_now = (next_retry_due_ms > 0u && next_retry_due_ms <= now_ms);
+  if (!has_immediate_queue_work && !has_pending_inflight && !retry_due_now) {
+    /* Either fully idle or only waiting on a future retry deadline: sleep bounded 1 ms. */
+    return {ServeWaitKind::TimedWait, 1u};
+  }
+  if (idle_spins < kBriefIdleSpins) {
+    return {ServeWaitKind::BriefYield, 0u};
+  }
+  return {ServeWaitKind::TimedWait, 1u};
+}
 
 bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
                      std::atomic<bool> &stop_flag, std::string &error, const LogFn &log) {
@@ -182,27 +432,11 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   std::array<uint8_t, 6> bssid_filter{};
   uint64_t rx_fwd = 0, rx_drop_filt = 0, rx_data_fwd = 0, rx_to_us = 0, tx_sub = 0,
            tx_data_sub = 0, tx_ok = 0, tx_fail = 0, tx_noack = 0, tx_drop = 0, tx_qdrop = 0,
-           tx_retry = 0, tx_retry_ok = 0, tx_gaveup = 0, last_data_ms = 0;
+           tx_retry = 0, tx_retry_ok = 0, tx_gaveup = 0, last_data_ms = 0, dp_busy_holds_win = 0;
   uint32_t logged_rx_data = 0, logged_tx_data = 0, logged_filt = 0, logged_noack = 0,
            logged_rx_ba = 0;
-  struct PendingRxBa {
-    bool valid = false;
-    std::array<uint8_t, 6> peer{};
-    std::array<uint8_t, 6> bssid{};
-    uint8_t token = 0;
-    uint8_t tid = 0;
-    uint16_t win = 64;
-    uint16_t ssn = 0;
-    bool amsdu = true;
-    uint64_t ts_ms = 0;
-  };
-  std::array<PendingRxBa, 8> pending_rx_ba{};
+  std::array<PendingRxBaEntry, 8> pending_rx_ba{};
 
-  struct QueuedTx {
-    std::vector<uint8_t> frame;
-    TxSendParams txp{};
-    bool has_txp = false;
-  };
   struct InflightUc {
     uint32_t desc_id = 0;
     uint8_t retries = 0;
@@ -217,19 +451,11 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     uint64_t ts_ms = 0;
     bool busy = false;
   };
-  struct PendingRetry {
-    uint64_t due_ms = 0;
-    uint64_t first_ms = 0;
-    uint8_t retries = 0;
-    TxSendParams txp{};
-    bool has_txp = false;
-    std::vector<uint8_t> frame;
-  };
   std::array<InflightUc, QcaMonSession::kMgmtSlots> uc_inflight{};
   std::array<DataSlot, QcaMonSession::kMgmtSlots> data_slots{};
-  std::deque<QueuedTx> mgmt_tx_q;
-  std::deque<QueuedTx> data_tx_q;
-  std::deque<PendingRetry> uc_retries;
+  std::deque<ServeQueuedTx> mgmt_tx_q;
+  std::deque<ServeQueuedTx> data_tx_q;
+  std::deque<ServePendingRetry> uc_retries;
   const uint32_t max_data_inflight = std::clamp<uint32_t>(cfg.data_inflight, 1u, 48u);
   constexpr size_t kMaxMgmtTxQueue = 64u;
   const size_t max_data_tx_q = dp_tx_on ? 1024u : 128u;
@@ -276,7 +502,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         }
         if (cfg.sw_retry_data && uc.retries < kMaxUcRetries &&
             now_ms - uc.first_ms < kUcRetryWindowMs && uc_retries.size() < 512u) {
-          PendingRetry pr{};
+          ServePendingRetry pr{};
           pr.due_ms = now_ms + kUcRetryDelayMs;
           pr.first_ms = uc.first_ms;
           pr.retries = static_cast<uint8_t>(uc.retries + 1u);
@@ -315,9 +541,9 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       if (parse_dot11_addba_request(rf.dot11, areq) && areq.dst == self_mac && areq.tid < 16u) {
         const uint64_t now_ba = ctx.bus.now_ms();
         dptx.ensure_peer(areq.src, now_ba, log);
-        PendingRxBa *slot = nullptr;
-        PendingRxBa *oldest = &pending_rx_ba[0];
-        for (PendingRxBa &e : pending_rx_ba) {
+        PendingRxBaEntry *slot = nullptr;
+        PendingRxBaEntry *oldest = &pending_rx_ba[0];
+        for (PendingRxBaEntry &e : pending_rx_ba) {
           if (e.valid && e.peer == areq.src && e.tid == areq.tid) {
             slot = &e;
             break;
@@ -335,6 +561,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         slot->ssn = areq.start_seq;
         slot->amsdu = areq.amsdu_supported;
         slot->ts_ms = now_ba;
+        slot->reo_done = false;
+        slot->wmi_done = false;
       }
     }
     if (have_filter) {
@@ -412,21 +640,23 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   const uint64_t t_start = ctx.bus.now_ms();
   uint64_t t_log = t_start;
   uint64_t t_stop_check = t_start;
-  uint64_t last_rx_total = 0;
-  uint64_t last_rx_ms = t_start;
-  uint64_t last_recover_ms = 0;
+  VdevRecoveryState recovery{};
+  recovery.reset(t_start);
   uint32_t dp_noack_streak = 0;
-  uint32_t recover_without_rx = 0;
+  uint32_t idle_spins = 0;
+  bool dp_stuck_warned = false;
   const uint64_t limit_ms = static_cast<uint64_t>(cfg.run_seconds) * 1000ull;
 
   auto rebuild_vdev = [&](const std::array<uint8_t, 6> &mac, const char *why,
                           std::string &rerr) -> bool {
-    for (PendingRxBa &e : pending_rx_ba) e.valid = false;
+    for (PendingRxBaEntry &e : pending_rx_ba) e.valid = false;
     uc_retries.clear();
     data_tx_q.clear();
     dp_noack_streak = 0u;
+    dp_stuck_warned = false;
     if (dp_tx_on) dptx.reset_peer(ctx, why, log);
     mon.teardown(ctx, log);
+    mon.clear_vdev_fault();
     if (!mon.setup_vdev(ctx, cur_channel.load(), vtype, mac, kAwdlBssid,
                         false /* DBS already configured */, false /* promisc */,
                         false /* mnt_filter */, true /* vif_offload */,
@@ -522,6 +752,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
             ok = false;
             break;
           }
+          recovery.clear_pending();
         }
         self_mac = next_mac;
         if (log) {
@@ -538,7 +769,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         AwdlFrameKind kind = AwdlFrameKind::Other;
         if (strip_radiotap_header(req.payload, dot11) &&
             prepare_awdl_tx_frame(dot11, self_mac, tx_frame, mhdr, kind)) {
-          QueuedTx q{};
+          ServeQueuedTx q{};
+          q.enqueued_ms = now_loop;
           if (cfg.tx_params_data && kind == AwdlFrameKind::DataAwdl) {
             const bool is_mc = (tx_frame[4] & 0x01u) != 0u;
             q.txp.d0 = is_mc ? kAwdlTxpMc0
@@ -564,7 +796,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     uint32_t did_tx = 0;
     /* Priority lane 1: management/AWDL sync Action frames (never starved by Data bursts). */
     for (int m = 0; m < 2 && !mgmt_tx_q.empty() && wmi_credits() > 0u; ++m) {
-      QueuedTx q = std::move(mgmt_tx_q.front());
+      ServeQueuedTx q = std::move(mgmt_tx_q.front());
       mgmt_tx_q.pop_front();
       std::string terr;
       uint32_t did = 0;
@@ -582,30 +814,15 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     const uint64_t now_tx = ctx.bus.now_ms();
     if (dp_tx_on) {
       dptx.tick(ctx, now_tx, mon.current_freq() >= 3000u, log);
-      for (PendingRxBa &e : pending_rx_ba) {
-        if (!e.valid) continue;
-        if (dptx.ready_for(e.peer)) {
-          if (wmi_credits() == 0u) continue;
-          dptx.setup_rx_ba_tid(ctx, e.peer, e.tid, e.win, e.ssn, log);
-          uint8_t aresp[33] = {};
-          const uint32_t rlen = build_dot11_addba_response(
-              aresp, e.peer, self_mac, e.bssid, e.token, 0u /* status=SUCCESS */, e.tid, e.win,
-              0u, e.amsdu);
-          QueuedTx rq{};
-          rq.frame.assign(aresp, aresp + rlen);
-          mgmt_tx_q.push_front(std::move(rq));
-          if (log) {
-            char rb[160];
-            std::snprintf(rb, sizeof(rb),
-                          "radio: serve: RX ADDBA-RESP queued tok=%u tid=%u win=%u amsdu=%d ssn=%u",
-                          e.token, e.tid, e.win, e.amsdu ? 1 : 0, e.ssn);
-            log(rb);
-          }
-          e.valid = false;
-        } else if (now_tx - e.ts_ms >= 2000u) {
-          e.valid = false;
-        }
-      }
+      process_pending_rx_ba(
+          ctx, dptx, pending_rx_ba, self_mac, now_tx,
+          [&](std::vector<uint8_t> resp) {
+            ServeQueuedTx rq{};
+            rq.frame = std::move(resp);
+            rq.enqueued_ms = now_tx;
+            mgmt_tx_q.push_front(std::move(rq));
+          },
+          log);
       if (cfg.dp_host_addba && wmi_credits() > 0u) {
         std::array<uint8_t, 6> hpeer{};
         if (dptx.next_host_addba_peer(hpeer)) {
@@ -622,73 +839,25 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     }
 
     constexpr uint32_t kMaxDpBurst = 128u;
-    uint32_t dp_burst = 0u;
     bool dp_hold_retry = false;
     bool dp_hold_data = false;
     if (dp_tx_on) {
-      while (dp_burst < kMaxDpBurst && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
-        const auto &fr = uc_retries.front().frame;
-        if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
-        std::array<uint8_t, 6> dst{};
-        std::memcpy(dst.data(), fr.data() + 4u, 6u);
-        if (!dptx.ready_for(dst)) break;
-        dp_hold_retry = true;
-        PendingRetry pr = std::move(uc_retries.front());
-        std::string derr;
-        if (!dptx.submit(ctx, pr.frame, pr.retries, pr.first_ms, now_tx, derr, log)) {
-          uc_retries.front() = std::move(pr);
-          break;
-        }
-        uc_retries.pop_front();
-        dp_hold_retry = false;
-        ++tx_retry;
-        ++did_tx;
-        ++dp_burst;
-      }
-      while (dp_burst < kMaxDpBurst && !data_tx_q.empty()) {
-        const auto &fr = data_tx_q.front().frame;
-        if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
-        std::array<uint8_t, 6> dst{};
-        std::memcpy(dst.data(), fr.data() + 4u, 6u);
-        if (!dptx.ensure_peer(dst, now_tx, log)) break;
-        dp_hold_data = true;
-        QueuedTx q = std::move(data_tx_q.front());
-        std::string derr;
-        if (!dptx.submit(ctx, q.frame, 0u, now_tx, now_tx, derr, log)) {
-          data_tx_q.front() = std::move(q);
-          break;
-        }
-        data_tx_q.pop_front();
-        dp_hold_data = false;
-        ++tx_sub;
-        ++tx_data_sub;
-        ++did_tx;
-        ++dp_burst;
-      }
-      dptx.flush_doorbell(ctx);
-      /* Never spill DP-eligible unicast frames into WMI_MGMT_TX when dp_burst hits kMaxDpBurst. */
-      if (!dp_hold_retry && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
-        const auto &fr = uc_retries.front().frame;
-        if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
-          std::array<uint8_t, 6> dst{};
-          std::memcpy(dst.data(), fr.data() + 4u, 6u);
-          if (dptx.ready_for(dst)) dp_hold_retry = true;
-        }
-      }
-      if (!dp_hold_data && !data_tx_q.empty()) {
-        const auto &fr = data_tx_q.front().frame;
-        if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
-          std::array<uint8_t, 6> dst{};
-          std::memcpy(dst.data(), fr.data() + 4u, 6u);
-          if (dptx.ready_for(dst)) dp_hold_data = true;
-        }
-      }
+      const DpDrainCounters dc =
+          drain_dp_tx_queues(ctx, dptx, uc_retries, data_tx_q, now_tx, kMaxDpBurst, log);
+      tx_retry += dc.retry_sent;
+      tx_sub += dc.data_sent;
+      tx_data_sub += dc.data_sent;
+      tx_drop += dc.rejected + dc.busy_dropped;
+      dp_busy_holds_win += dc.busy_holds;
+      did_tx += dc.did_tx;
+      dp_hold_retry = dc.hold_retry;
+      dp_hold_data = dc.hold_data;
     }
 
     uint32_t data_infl = count_data_inflight(now_tx);
     if (!dp_hold_retry && data_infl < max_data_inflight && wmi_credits() > 0u &&
         !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
-      PendingRetry pr = std::move(uc_retries.front());
+      ServePendingRetry pr = std::move(uc_retries.front());
       uc_retries.pop_front();
       std::string rerr;
       uint32_t did = 0;
@@ -715,7 +884,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       }
     }
     if (!dp_hold_data && data_infl < max_data_inflight && wmi_credits() > 0u && !data_tx_q.empty()) {
-      QueuedTx q = std::move(data_tx_q.front());
+      ServeQueuedTx q = std::move(data_tx_q.front());
       data_tx_q.pop_front();
       const TxSendParams *tp = q.has_txp ? &q.txp : nullptr;
       std::string terr;
@@ -764,7 +933,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
               if (cfg.sw_retry_data && retries < kMaxUcRetries &&
                   now_d - first_ms < kUcRetryWindowMs && uc_retries.size() < 512u &&
                   orig.size() >= 24u) {
-                PendingRetry pr{};
+                ServePendingRetry pr{};
                 pr.due_ms = now_d + kUcRetryDelayMs;
                 pr.first_ms = first_ms;
                 pr.retries = static_cast<uint8_t>(retries + 1u);
@@ -781,46 +950,49 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     pipe.flush_send();
 
     const uint64_t now = ctx.bus.now_ms();
+    const uint32_t dp_oldest_inflight_ms = dp_tx_on ? dptx.oldest_inflight_age_ms(now) : 0u;
+    if (dp_tx_on && dp_oldest_inflight_ms >= kDpInflightWarnMs) {
+      if (!dp_stuck_warned) {
+        dp_stuck_warned = true;
+        emit(log, "radio: serve: DP TX inflight age=" + std::to_string(dp_oldest_inflight_ms) +
+                      "ms infl=" + std::to_string(dptx.stats().inflight));
+      }
+      if (dp_oldest_inflight_ms >= kDpInflightStuckMs) {
+        emit(log, "radio: serve: DP TX slot stuck for " + std::to_string(dp_oldest_inflight_ms) +
+                      "ms (infl=" + std::to_string(dptx.stats().inflight) +
+                      "); exiting for clean hardware reset without reusing active DMA slots");
+        error = "DP TX completion stalled";
+        ok = false;
+        break;
+      }
+    } else {
+      dp_stuck_warned = false;
+    }
     {
       const auto &st = mon.stats();
       const uint64_t cur_rx_total = static_cast<uint64_t>(st.wmi_mgmt_rx) + st.rxdma_frames +
                                     st.reo_frames + st.wbm_rx_decoded;
-      if (cur_rx_total > last_rx_total) {
-        last_rx_total = cur_rx_total;
-        last_rx_ms = now;
-        dp_noack_streak = 0u;
-        recover_without_rx = 0u;
-      }
+      recovery.note_rx(cur_rx_total, now, dp_noack_streak);
       std::string vdev_fault;
-      const bool fw_fault = mon.consume_vdev_fault(vdev_fault);
-      const bool deaf_transfer =
-          (last_rx_total > 0u && dp_noack_streak >= 8u && now - last_rx_ms >= 8000u);
-      const bool deaf_after_recover =
-          (recover_without_rx >= 1u && now - last_recover_ms >= 30000u &&
-           now - last_rx_ms >= 30000u);
-      if (deaf_after_recover) {
-        emit(log, "radio: serve: RX remained silent 30s after VDEV recovery; "
-                  "exiting for clean hardware reset");
+      if (mon.consume_vdev_fault(vdev_fault)) {
+        recovery.note_fw_fault(std::move(vdev_fault));
+      }
+      bool is_fw_fault = false;
+      std::string why;
+      const VdevRecoveryAction action = recovery.evaluate(now, dp_noack_streak, is_fw_fault, why);
+      if (action == VdevRecoveryAction::FatalDeaf) {
+        emit(log, "radio: serve: RX remained deaf after VDEV recovery (" + why +
+                      "); exiting for clean hardware reset");
         error = "persistent RX deaf after VDEV recovery";
         ok = false;
         break;
       }
-      if ((fw_fault || deaf_transfer) &&
-          (last_recover_ms == 0u || now - last_recover_ms >= 30000u)) {
-        const std::string why = fw_fault ? vdev_fault : "rx-deaf 8s + 8x dp-noack";
-        if (!fw_fault && recover_without_rx >= 1u) {
-          emit(log, "radio: serve: RX remained deaf after VDEV recovery (" + why +
-                        "); exiting for clean hardware reset");
-          error = "persistent RX deaf after VDEV recovery";
-          ok = false;
-          break;
-        }
-        last_recover_ms = now;
-        if (!fw_fault) ++recover_without_rx;
+      if (action == VdevRecoveryAction::Recover) {
         emit(log, "radio: serve: recovering VDEV (" + why + ") on ch=" +
                       std::to_string(cur_channel.load()));
         std::string rerr;
         if (rebuild_vdev(self_mac, "vdev-recover", rerr)) {
+          recovery.on_clean_rebuild(now, !is_fw_fault);
           emit(log, "radio: serve: VDEV recovery complete on ch=" +
                         std::to_string(cur_channel.load()));
         } else {
@@ -834,7 +1006,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     if (log && now - t_log >= 5000u) {
       t_log = now;
       const auto &st = mon.stats();
-      char dpb[256] = {};
+      char dpb[320] = {};
       if (dp_tx_on) {
         const auto &ds = dptx.stats();
         const uint32_t age_avg =
@@ -843,7 +1015,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         const double ampdu_avg =
             ds.ppdu_cnt ? (static_cast<double>(ds.ampdu_frames) / ds.ppdu_cnt) : 0.0;
         std::snprintf(dpb, sizeof(dpb),
-                      " dp=%u/%llu/%llu/%llu/%llu/%u/%s(0x%X) p=%u age=%u/%u mi=%u m=%u..%u ampdu=%.1f/%u",
+                      " dp=%u/%llu/%llu/%llu/%llu/%u/%s(0x%X) p=%u age=%u/%u mi=%u m=%u..%u "
+                      "ampdu=%.1f/%u rej=%llu bsy=%llu hold=%llu old=%u unm=%u",
                       static_cast<unsigned>(dptx.state()),
                       static_cast<unsigned long long>(ds.sub),
                       static_cast<unsigned long long>(ds.acked),
@@ -851,10 +1024,15 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
                       static_cast<unsigned long long>(ds.other), ds.inflight,
                       format_tx_rate_stats(ds.last_rate).c_str(), ds.last_rate,
                       dptx.ready_peer_count(), age_avg, ds.age_max_ms, ds.max_inflight, m_lo,
-                      ds.max_mcs, ampdu_avg, ds.max_ampdu);
+                      ds.max_mcs, ampdu_avg, ds.max_ampdu,
+                      static_cast<unsigned long long>(ds.sub_reject),
+                      static_cast<unsigned long long>(ds.sub_busy),
+                      static_cast<unsigned long long>(dp_busy_holds_win), dp_oldest_inflight_ms,
+                      ds.peers_unexpected_unmap);
+        dp_busy_holds_win = 0u;
         dptx.reset_window_stats();
       }
-      char sb[720];
+      char sb[768];
       std::snprintf(sb, sizeof(sb),
                     "radio: serve: ch=%u client=%d rx_fwd=%llu rx_dfwd=%llu rx_filt=%llu "
                     "tx_sub=%llu tx_dsub=%llu tx_ok=%llu tx_noack=%llu tx_rt=%llu/%llu/%llu "
@@ -899,24 +1077,28 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       log(std_line);
       log(sb);
     }
-    const bool queues_empty = mgmt_tx_q.empty() && data_tx_q.empty() && uc_retries.empty();
-    const bool dp_busy = dp_tx_on && dptx.stats().inflight > 0u;
-    if (poll_work == 0u && tx_reqs == 0u && did_tx == 0u && queues_empty && !dp_busy) {
+    const bool has_immediate_queue_work = !mgmt_tx_q.empty() || !data_tx_q.empty();
+    const bool has_pending_inflight = dp_tx_on && dptx.stats().inflight > 0u;
+    const uint64_t next_retry_due_ms = uc_retries.empty() ? 0u : uc_retries.front().due_ms;
+    const ServeWaitDecision wait_dec =
+        decide_serve_wait(poll_work, tx_reqs, did_tx, has_immediate_queue_work,
+                          has_pending_inflight, next_retry_due_ms, now, idle_spins);
+    if (wait_dec.kind == ServeWaitKind::TimedWait) {
       HANDLE tx_ev = pipe.shm_tx_event();
       if (tx_ev && hi_res_timer) {
         if (pipe.arm_shm_tx_wait()) {
           LARGE_INTEGER due{};
-          due.QuadPart = -10000LL; /* 1 ms relative */
+          due.QuadPart = -10000LL * static_cast<LONGLONG>(wait_dec.wait_ms ? wait_dec.wait_ms : 1u);
           if (SetWaitableTimer(hi_res_timer, &due, 0, nullptr, nullptr, FALSE)) {
             HANDLE waits[2] = {tx_ev, hi_res_timer};
-            WaitForMultipleObjects(2u, waits, FALSE, 5u);
+            WaitForMultipleObjects(2u, waits, FALSE, (wait_dec.wait_ms ? wait_dec.wait_ms : 1u) + 4u);
           }
           pipe.disarm_shm_tx_wait();
         }
       } else {
         sleep_1ms();
       }
-    } else if (poll_work == 0u && did_tx == 0u) {
+    } else if (wait_dec.kind == ServeWaitKind::BriefYield) {
       SwitchToThread();
     }
   }

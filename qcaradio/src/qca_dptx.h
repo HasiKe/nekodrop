@@ -77,6 +77,12 @@ enum class DpPeerState : uint8_t {
   Failed,
 };
 
+enum class DpSubmitResult : uint8_t {
+  Ok = 0,
+  Busy = 1,   /* Temporary resource/readiness limit: caller may keep/retry */
+  Reject = 2, /* Permanent frame/config rejection: caller must drop and move on */
+};
+
 struct DpTxConfig {
   bool raw_encap = false;    /* TX_ENCAP_TYPE=0 (RAW) instead of NATIVE_WIFI(1) */
   bool encrypt_open = false; /* HAL_ENCRYPT_TYPE_OPEN(7) in TX bank instead of 0 */
@@ -96,6 +102,8 @@ struct DpTxStats {
   uint64_t noack = 0;
   uint64_t other = 0;
   uint64_t sub_err = 0;
+  uint64_t sub_reject = 0;
+  uint64_t sub_busy = 0;
   uint32_t inflight = 0;
   uint32_t max_inflight = 0;
   uint64_t age_sum_ms = 0;
@@ -108,6 +116,7 @@ struct DpTxStats {
   uint32_t max_ampdu = 0;
   uint32_t peers_added = 0;
   uint32_t peers_removed = 0;
+  uint32_t peers_unexpected_unmap = 0;
   uint32_t peer_id = 0xFFFFu;
   uint32_t last_rate = 0;
 };
@@ -183,13 +192,20 @@ public:
    * Returns true if the peer is Ready for submit(); otherwise starts/advances async setup. */
   bool ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t now_ms, const LogFn &log = {});
   bool ready_for(const std::array<uint8_t, 6> &dst_mac) const;
+  DpSubmitResult submit_ex(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
+                           uint8_t retries, uint64_t first_ms, uint64_t now_ms, std::string &error,
+                           const LogFn &log = {});
   bool submit(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame, uint8_t retries,
               uint64_t first_ms, uint64_t now_ms, std::string &error, const LogFn &log = {});
   void flush_doorbell(PostReadyContext &ctx);
   uint32_t poll_completions(PostReadyContext &ctx, const DpTxDoneFn &on_done,
                             const LogFn &log = {});
+  bool setup_rx_ba_tid_step(PostReadyContext &ctx, const std::array<uint8_t, 6> &peer_mac,
+                            uint8_t tid, uint16_t ba_win_sz, uint16_t ssn, bool &reo_done,
+                            bool &wmi_done, const LogFn &log = {});
   bool setup_rx_ba_tid(PostReadyContext &ctx, const std::array<uint8_t, 6> &peer_mac, uint8_t tid,
                        uint16_t ba_win_sz, uint16_t ssn, const LogFn &log = {});
+  uint32_t oldest_inflight_age_ms(uint64_t now_ms) const;
   void tick(PostReadyContext &ctx, uint64_t now_ms, bool is_5ghz, const LogFn &log = {});
   void reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log = {});
   void teardown(PostReadyContext &ctx, const LogFn &log = {});

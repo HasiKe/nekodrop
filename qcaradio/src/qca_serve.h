@@ -3,12 +3,18 @@
  * (live-verified AP + vif_offload + BCN_TMPL profile on WCN7850 17CB:1107). */
 #pragma once
 
+#include "qca_dptx.h"
 #include "qca_mon.h"
 #include "radio_link.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
+#include <functional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace qca {
 
@@ -39,6 +45,106 @@ struct PipeDaemonConfig {
   bool vdev_ndi = false;        /* Stage 4 perf: WMI_VDEV_TYPE_NDI(7) + WMI_PEER_TYPE_NAN_DATA(4) */
   std::string stop_file;        /* Graceful teardown trigger file polled in serve loop */
 };
+
+/* Testable state-machine & scheduling helpers used directly by run_pipe_daemon. */
+enum class VdevRecoveryAction : uint8_t {
+  None = 0,
+  Recover = 1,
+  FatalDeaf = 2,
+};
+
+struct VdevRecoveryState {
+  static constexpr uint64_t kCooldownMs = 30000u;
+  static constexpr uint64_t kDeafTransferMs = 8000u;
+  static constexpr uint32_t kDeafNoAckStreak = 8u;
+  static constexpr uint64_t kDeafAfterRecoverMs = 30000u;
+
+  uint64_t last_rx_total = 0;
+  uint64_t last_rx_ms = 0;
+  uint64_t last_recover_ms = 0;
+  bool has_recovered = false;
+  uint32_t recover_without_rx = 0;
+  bool pending_fw_fault = false;
+  std::string pending_fw_reason;
+
+  void reset(uint64_t now_ms);
+  void note_rx(uint64_t rx_total, uint64_t now_ms, uint32_t &dp_noack_streak);
+  void note_fw_fault(std::string reason);
+  void clear_pending();
+  void on_clean_rebuild(uint64_t now_ms, bool count_deaf_recover);
+  VdevRecoveryAction evaluate(uint64_t now_ms, uint32_t dp_noack_streak, bool &is_fw_fault_out,
+                              std::string &why_out) const;
+};
+
+struct PendingRxBaEntry {
+  bool valid = false;
+  std::array<uint8_t, 6> peer{};
+  std::array<uint8_t, 6> bssid{};
+  uint8_t token = 0;
+  uint8_t tid = 0;
+  uint16_t win = 64;
+  uint16_t ssn = 0;
+  bool amsdu = true;
+  uint64_t ts_ms = 0;
+  bool reo_done = false;
+  bool wmi_done = false;
+};
+
+uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
+                               std::span<PendingRxBaEntry> entries,
+                               const std::array<uint8_t, 6> &self_mac, uint64_t now_ms,
+                               const std::function<void(std::vector<uint8_t>)> &queue_mgmt_front,
+                               const LogFn &log = {});
+
+struct ServeQueuedTx {
+  std::vector<uint8_t> frame;
+  TxSendParams txp{};
+  bool has_txp = false;
+  uint64_t enqueued_ms = 0;
+  uint16_t dp_busy_retries = 0;
+};
+
+struct ServePendingRetry {
+  uint64_t due_ms = 0;
+  uint64_t first_ms = 0;
+  uint8_t retries = 0;
+  uint16_t dp_busy_retries = 0;
+  TxSendParams txp{};
+  bool has_txp = false;
+  std::vector<uint8_t> frame;
+};
+
+struct DpDrainCounters {
+  uint32_t did_tx = 0;
+  uint32_t retry_sent = 0;
+  uint32_t data_sent = 0;
+  uint32_t rejected = 0;
+  uint32_t busy_dropped = 0;
+  uint32_t busy_holds = 0;
+  bool hold_retry = false;
+  bool hold_data = false;
+};
+
+DpDrainCounters drain_dp_tx_queues(PostReadyContext &ctx, QcaDpTxSession &dptx,
+                                   std::deque<ServePendingRetry> &uc_retries,
+                                   std::deque<ServeQueuedTx> &data_tx_q, uint64_t now_ms,
+                                   uint32_t max_burst = 128u, const LogFn &log = {});
+
+enum class ServeWaitKind : uint8_t {
+  None = 0,
+  BriefYield = 1,
+  TimedWait = 2,
+};
+
+struct ServeWaitDecision {
+  ServeWaitKind kind = ServeWaitKind::None;
+  uint32_t wait_ms = 0;
+};
+
+ServeWaitDecision decide_serve_wait(uint32_t poll_work, uint32_t tx_reqs, uint32_t did_tx,
+                                    bool has_immediate_queue_work, bool has_pending_inflight,
+                                    uint64_t next_retry_due_ms, uint64_t now_ms,
+                                    uint32_t &idle_spins);
 
 /* Blocks until stop_flag becomes true, run_seconds expires, or firmware crashes. */
 bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,

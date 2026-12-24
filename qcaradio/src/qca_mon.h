@@ -219,6 +219,10 @@ public:
     _vdev_fault = false;
     return true;
   }
+  void clear_vdev_fault() {
+    _vdev_fault = false;
+    _vdev_fault_reason.clear();
+  }
 
 private:
   void init_lring(PostReadyContext &ctx, size_t idx, const char *name, uint32_t ring_id,

@@ -40,12 +40,13 @@ add_library(qcaradio_core STATIC
   src/qca_mon.cpp
   src/qca_dptx.cpp
   src/qca_bringup.cpp
+  src/qca_serve.cpp
 )
 target_include_directories(qcaradio_core PUBLIC src)
 target_link_libraries(qcaradio_core PUBLIC wcn7850_core radiocommon)
 target_compile_options(qcaradio_core PRIVATE /W4 /permissive- /utf-8 /EHsc)
 
-add_executable(nekodrop-radio-qca src/qcaradio_main.cpp src/qca_serve.cpp)
+add_executable(nekodrop-radio-qca src/qcaradio_main.cpp)
 target_link_libraries(nekodrop-radio-qca PRIVATE qcaradio_core)
 target_compile_options(nekodrop-radio-qca PRIVATE /W4 /permissive- /utf-8 /EHsc)
 

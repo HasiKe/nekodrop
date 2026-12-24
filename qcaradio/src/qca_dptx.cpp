@@ -754,18 +754,29 @@ void QcaDpTxSession::on_htt_event(std::span<const uint8_t> body, const LogFn &lo
     for (uint32_t i = 0u; i < kMaxPeers; ++i) {
       PeerEntry &p = _peers[i];
       if (p.peer_mapped && p.peer_id == ev.peer_id) {
-        emit(log, "radio: dptx: PEER_UNMAP peer_id=" + std::to_string(ev.peer_id) +
-                      " slot=" + std::to_string(i));
-        p.peer_mapped = false;
-        p.peer_id = 0xFFFFu;
         if (p.state == DpPeerState::Deleting) {
+          emit(log, "radio: dptx: PEER_UNMAP peer_id=" + std::to_string(ev.peer_id) +
+                        " slot=" + std::to_string(i));
+          p.peer_mapped = false;
+          p.peer_id = 0xFFFFu;
           if (p.fail_cooldown_until_ms > 0u) {
             p.state = DpPeerState::Failed;
           } else {
             p = PeerEntry{};
           }
+        } else {
+          emit(log, "radio: dptx: unexpected PEER_UNMAP " + mac_str(p.mac) +
+                        " peer_id=" + std::to_string(ev.peer_id) +
+                        " slot=" + std::to_string(i) + "; revoking peer for rebuild");
+          ++_stats.peers_unexpected_unmap;
+          ++_stats.peers_removed;
+          p = PeerEntry{};
         }
         refresh_stats_peer_id();
+        if (ready_peer_count() == 0u) {
+          _have_ppdu_tsf = false;
+          _cur_ampdu_run = 0u;
+        }
         return;
       }
     }
@@ -1176,25 +1187,60 @@ void QcaDpTxSession::tick(PostReadyContext &ctx, uint64_t now_ms, bool is_5ghz, 
   }
 }
 
-bool QcaDpTxSession::submit(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
-                            uint8_t retries, uint64_t first_ms, uint64_t now_ms,
-                            std::string &error, const LogFn &log) {
+DpSubmitResult QcaDpTxSession::submit_ex(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
+                                         uint8_t retries, uint64_t first_ms, uint64_t now_ms,
+                                         std::string &error, const LogFn &log) {
   if (!_inited || dot11_frame.size() < 24u || (dot11_frame[0] & 0x0Cu) != 0x08u) {
     error = "dptx invalid frame or not initialized";
-    return false;
+    ++_stats.sub_err;
+    ++_stats.sub_reject;
+    return DpSubmitResult::Reject;
   }
+  /* Validate framing and transformed length before checking transient ring/slot availability
+   * so an unsendable frame is always classified Reject instead of wedging the queue as Busy. */
+  std::span<const uint8_t> payload = dot11_frame;
+  if (!_cfg.raw_encap) {
+    /* Fast path: non-QoS 802.11 Data frames are already valid NATIVE_WIFI (zero copy). */
+    if ((dot11_frame[0] & 0x80u) != 0u) {
+      if (!encode_nwifi_frame(dot11_frame, _xform_scratch)) {
+        error = "encode_nwifi_frame failed";
+        ++_stats.sub_err;
+        ++_stats.sub_reject;
+        return DpSubmitResult::Reject;
+      }
+      payload = _xform_scratch;
+    }
+  } else if (_cfg.force_qos) {
+    if (!encode_qos_data_frame(dot11_frame, _xform_scratch)) {
+      error = "encode_qos_data_frame failed";
+      ++_stats.sub_err;
+      ++_stats.sub_reject;
+      return DpSubmitResult::Reject;
+    }
+    payload = _xform_scratch;
+  }
+  if (payload.empty() || payload.size() > kSlotBytes) {
+    error = "dptx payload size out of bounds";
+    ++_stats.sub_err;
+    ++_stats.sub_reject;
+    return DpSubmitResult::Reject;
+  }
+
   std::array<uint8_t, 6> dst{};
   std::memcpy(dst.data(), dot11_frame.data() + 4u, 6u);
   const int peer_idx = find_ready_peer_idx(dst);
   if (peer_idx < 0) {
     error = "dptx peer not ready";
-    return false;
+    ++_stats.sub_busy;
+    return DpSubmitResult::Busy;
   }
   PeerEntry &peer = _peers[static_cast<size_t>(peer_idx)];
   DpRing *tcl = ctx.dp.find_ring(kTclRingId);
   if (!tcl) {
     error = "TCL_DATA ring missing";
-    return false;
+    ++_stats.sub_err;
+    ++_stats.sub_reject;
+    return DpSubmitResult::Reject;
   }
   const uint32_t words = tcl->entry_dw * tcl->nent;
   const uint32_t tp = *ctx.dp.rdp_slot(tcl->ring_id) % words;
@@ -1202,7 +1248,8 @@ bool QcaDpTxSession::submit(PostReadyContext &ctx, std::span<const uint8_t> dot1
   if (next_hp == tp) {
     error = "TCL_DATA ring full";
     ++_stats.sub_err;
-    return false;
+    ++_stats.sub_busy;
+    return DpSubmitResult::Busy;
   }
   uint32_t msdu_id = _cur;
   uint32_t scanned = 0u;
@@ -1212,31 +1259,8 @@ bool QcaDpTxSession::submit(PostReadyContext &ctx, std::span<const uint8_t> dot1
   }
   if (scanned >= kNumSlots) {
     error = "dptx slots full";
-    return false;
-  }
-  std::span<const uint8_t> payload = dot11_frame;
-  if (!_cfg.raw_encap) {
-    /* Fast path: non-QoS 802.11 Data frames are already valid NATIVE_WIFI (zero copy). */
-    if ((dot11_frame[0] & 0x80u) != 0u) {
-      if (!encode_nwifi_frame(dot11_frame, _xform_scratch)) {
-        error = "encode_nwifi_frame failed";
-        ++_stats.sub_err;
-        return false;
-      }
-      payload = _xform_scratch;
-    }
-  } else if (_cfg.force_qos) {
-    if (!encode_qos_data_frame(dot11_frame, _xform_scratch)) {
-      error = "encode_qos_data_frame failed";
-      ++_stats.sub_err;
-      return false;
-    }
-    payload = _xform_scratch;
-  }
-  if (payload.empty() || payload.size() > kSlotBytes) {
-    error = "dptx payload size out of bounds";
-    ++_stats.sub_err;
-    return false;
+    ++_stats.sub_busy;
+    return DpSubmitResult::Busy;
   }
   uint8_t *va = _tx_buf.cpu + static_cast<size_t>(msdu_id) * kSlotBytes;
   const uint64_t pa = _tx_buf.pa + static_cast<uint64_t>(msdu_id) * kSlotBytes;
@@ -1281,7 +1305,13 @@ bool QcaDpTxSession::submit(PostReadyContext &ctx, std::span<const uint8_t> dot1
   ++_stats.inflight;
   if (_stats.inflight > _stats.max_inflight) _stats.max_inflight = _stats.inflight;
   ++_pending_doorbell;
-  return true;
+  return DpSubmitResult::Ok;
+}
+
+bool QcaDpTxSession::submit(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
+                            uint8_t retries, uint64_t first_ms, uint64_t now_ms,
+                            std::string &error, const LogFn &log) {
+  return submit_ex(ctx, dot11_frame, retries, first_ms, now_ms, error, log) == DpSubmitResult::Ok;
 }
 
 void QcaDpTxSession::flush_doorbell(PostReadyContext &ctx) {
@@ -1389,44 +1419,72 @@ uint32_t QcaDpTxSession::poll_completions(PostReadyContext &ctx, const DpTxDoneF
   return processed;
 }
 
-bool QcaDpTxSession::setup_rx_ba_tid(PostReadyContext &ctx, const std::array<uint8_t, 6> &peer_mac,
-                                     uint8_t tid, uint16_t ba_win_sz, uint16_t ssn,
-                                     const LogFn &log) {
+bool QcaDpTxSession::setup_rx_ba_tid_step(PostReadyContext &ctx,
+                                          const std::array<uint8_t, 6> &peer_mac, uint8_t tid,
+                                          uint16_t ba_win_sz, uint16_t ssn, bool &reo_done,
+                                          bool &wmi_done, const LogFn &log) {
   if (!_inited || tid >= kReoNonQosTid) return false;
   const int slot_idx = find_ready_peer_idx(peer_mac);
   if (slot_idx < 0) return false;
   const uint32_t win = std::clamp<uint32_t>(ba_win_sz, 2u, 256u);
   const uint64_t qpa = _reo_qdesc_buf.pa +
                        static_cast<uint64_t>(slot_idx) * _peer_qdesc_stride + _qdesc_off[tid];
-  bool reo_ok = false;
-  DpRing *reo = ctx.dp.find_ring(kReoCmdRingId);
-  if (reo && reo->entry_dw == 12u) {
-    const uint32_t words = reo->entry_dw * reo->nent;
-    const uint32_t tp = *ctx.dp.rdp_slot(reo->ring_id) % words;
-    const uint32_t next_hp = (reo->hp + reo->entry_dw) % words;
-    if (next_hp != tp) {
-      uint8_t *ent = reo->buf.cpu + static_cast<size_t>(reo->hp) * 4u;
-      build_hal_reo_update_rx_queue(ent, qpa, win, ssn);
-      ctx.dma.barrier();
-      reo->hp = next_hp;
-      ctx.bus.write32(DpRuntime::kHalShadowBase + 4u * reo->shadow, reo->hp);
-      reo_ok = true;
+  if (!reo_done) {
+    DpRing *reo = ctx.dp.find_ring(kReoCmdRingId);
+    if (reo && reo->entry_dw == 12u) {
+      const uint32_t words = reo->entry_dw * reo->nent;
+      const uint32_t tp = *ctx.dp.rdp_slot(reo->ring_id) % words;
+      const uint32_t next_hp = (reo->hp + reo->entry_dw) % words;
+      if (next_hp != tp) {
+        uint8_t *ent = reo->buf.cpu + static_cast<size_t>(reo->hp) * 4u;
+        build_hal_reo_update_rx_queue(ent, qpa, win, ssn);
+        ctx.dma.barrier();
+        reo->hp = next_hp;
+        ctx.bus.write32(DpRuntime::kHalShadowBase + 4u * reo->shadow, reo->hp);
+        reo_done = true;
+      }
+    }
+    if (!reo_done) return false;
+  }
+  if (!wmi_done) {
+    if (!ctx.wmi_credits || ctx.wmi_credits() > 0u) {
+      uint8_t buf[40] = {};
+      const uint32_t len = build_wmi_peer_reorder_queue_setup(buf, sizeof(buf), _vdev_id, peer_mac,
+                                                              tid, qpa, win);
+      if (len > 0u &&
+          ctx.send_wmi(kWmiCmdPeerReorderSetup, buf, len, "REORDER_Q_SETUP(rx-ba)")) {
+        wmi_done = true;
+      }
     }
   }
-  uint8_t buf[40] = {};
-  const uint32_t len = build_wmi_peer_reorder_queue_setup(buf, sizeof(buf), _vdev_id, peer_mac,
-                                                          tid, qpa, win);
-  const bool wmi_ok =
-      (len > 0u) && ctx.send_wmi(kWmiCmdPeerReorderSetup, buf, len, "REORDER_Q_SETUP(rx-ba)");
-  if (log) {
+  if (log && reo_done && wmi_done) {
     char rb[176];
     std::snprintf(rb, sizeof(rb),
-                  "radio: dptx: rx-ba setup %s slot=%d tid=%u win=%u ssn=%u reo_cmd=%d wmi=%d",
-                  mac_str(peer_mac).c_str(), slot_idx, tid, win, ssn, reo_ok ? 1 : 0,
-                  wmi_ok ? 1 : 0);
+                  "radio: dptx: rx-ba setup %s slot=%d tid=%u win=%u ssn=%u reo_cmd=1 wmi=1",
+                  mac_str(peer_mac).c_str(), slot_idx, tid, win, ssn);
     log(rb);
   }
-  return reo_ok && wmi_ok;
+  return reo_done && wmi_done;
+}
+
+bool QcaDpTxSession::setup_rx_ba_tid(PostReadyContext &ctx, const std::array<uint8_t, 6> &peer_mac,
+                                     uint8_t tid, uint16_t ba_win_sz, uint16_t ssn,
+                                     const LogFn &log) {
+  bool reo_done = false;
+  bool wmi_done = false;
+  return setup_rx_ba_tid_step(ctx, peer_mac, tid, ba_win_sz, ssn, reo_done, wmi_done, log);
+}
+
+uint32_t QcaDpTxSession::oldest_inflight_age_ms(uint64_t now_ms) const {
+  if (!_inited || _stats.inflight == 0u) return 0u;
+  uint32_t oldest = 0u;
+  for (const Slot &s : _slots) {
+    if (s.busy && now_ms >= s.ts_ms) {
+      const uint32_t age = static_cast<uint32_t>(now_ms - s.ts_ms);
+      if (age > oldest) oldest = age;
+    }
+  }
+  return oldest;
 }
 
 void QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log) {
@@ -1449,9 +1507,15 @@ void QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const Lo
   };
   while (any_deleting() && !ctx.is_fw_crashed() && ctx.bus.now_ms() - t0 < 500u) {
     ctx.poll_ce([&](uint32_t id, std::span<const uint8_t> body) { on_wmi_event(id, body, log); });
+    poll_completions(ctx, {}, log);
     ctx.bus.sleep_ms(2u);
   }
-  reset_peer_slots();
+  poll_completions(ctx, {}, log);
+  /* Only reclaim busy DMA slots once hardware has confirmed peer unmap (or all slots drained);
+   * if hardware is still potentially reading an unreturned slot, keep it reserved until reset. */
+  if (!any_deleting() && !ctx.is_fw_crashed()) {
+    reset_peer_slots();
+  }
   for (PeerEntry &p : _peers) {
     p = PeerEntry{};
   }
