@@ -194,6 +194,9 @@ public:
   bool ready_for(const std::array<uint8_t, 6> &dst_mac) const;
   uint64_t active_peer_gen(const std::array<uint8_t, 6> &dst_mac) const;
   uint64_t ready_peer_gen(const std::array<uint8_t, 6> &dst_mac) const;
+  uint64_t begin_rx_ba_req(const std::array<uint8_t, 6> &dst_mac, uint8_t tid, uint64_t now_ms,
+                           const LogFn &log = {});
+  uint64_t active_rx_ba_seq(const std::array<uint8_t, 6> &dst_mac, uint8_t tid) const;
   DpSubmitResult submit_ex(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
                            uint8_t retries, uint64_t first_ms, uint64_t now_ms, std::string &error,
                            const LogFn &log = {});
@@ -267,6 +270,7 @@ private:
     bool addba_clear_sent = false;
     bool addba_sent = false;
     bool host_addba_sent = false;
+    std::array<uint64_t, 16> rx_ba_seq{};
   };
 
   int find_peer_idx(const std::array<uint8_t, 6> &mac) const;
@@ -297,6 +301,7 @@ private:
 
   std::array<PeerEntry, kMaxPeers> _peers{};
   uint64_t _next_peer_gen = 1;
+  uint64_t _next_rx_ba_seq = 1;
   uint64_t _last_done_ms = 0;
   uint32_t _last_ppdu_tsf = 0;
   uint32_t _cur_ampdu_run = 0;

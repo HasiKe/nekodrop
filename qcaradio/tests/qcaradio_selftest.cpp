@@ -1951,6 +1951,58 @@ void test_serve_and_dptx_robustness() {
   dptx.tick(ctx, 23020u, true);
   send_peer_unmap(37u);
 
+  /* 3l. Same-connection duplicate ADDBA renegotiation: old win=64 queued, then new win=16
+   *     arrives and queues on same (peer, tid) -> MUST transmit ONLY new win=16 and drop
+   *     superseded old win=64, without disturbing an independent TID on the same peer. */
+  bus.clock_ms = 24000u;
+  bring_up(macD, 38u);
+  *dp.rdp_slot(reo->ring_id) = reo->hp;
+  credits = 32u;
+  auto make_addba_req_win = [&](const std::array<uint8_t, 6> &src, uint8_t tok, uint8_t tid,
+                                uint16_t win, uint16_t ssn) {
+    qca::Dot11AddbaReq r = make_addba_req(src, tok, tid, ssn);
+    r.buf_size = win;
+    return r;
+  };
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req_win(macD, 19u, 0u, 64u, 800u),
+                                       24000u));
+  assert(qca::process_pending_rx_ba(
+             ctx, dptx, rxba, self_mac, 24010u,
+             [&](qca::ServeQueuedTx rq) { mgmt_q.push_front(std::move(rq)); }) == 1u);
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req_win(macD, 21u, 1u, 32u, 900u),
+                                       24015u));
+  assert(qca::process_pending_rx_ba(
+             ctx, dptx, rxba, self_mac, 24020u,
+             [&](qca::ServeQueuedTx rq) { mgmt_q.push_front(std::move(rq)); }) == 1u);
+  /* Renegotiate tid=0 with win=16 on the exact same peer_gen before mgmt_q drains. */
+  assert(qca::enqueue_rx_addba_request(dptx, rxba, make_addba_req_win(macD, 20u, 0u, 16u, 810u),
+                                       24025u));
+  assert(qca::process_pending_rx_ba(
+             ctx, dptx, rxba, self_mac, 24030u,
+             [&](qca::ServeQueuedTx rq) { mgmt_q.push_front(std::move(rq)); }) == 1u);
+  assert(mgmt_q.size() == 3u); /* front: tid=0 win=16, mid: tid=1 win=32, back: stale tid=0 win=64 */
+  wmi_cmds.clear();
+  m_drop = 0u;
+  m_stale = 0u;
+  bus.clock_ms = 24040u;
+  /* Drain with budget=3: sends tid=0 win=16 and tid=1 win=32, drops superseded tid=0 win=64. */
+  assert(qca::drain_mgmt_tx_queue(ctx, mon, &dptx, mgmt_q, 3u, m_drop, m_stale) == 2u);
+  assert(m_stale == 1u && m_drop == 0u && mgmt_q.empty() && wmi_cmds.size() == 2u);
+  /* Inspect inline 802.11 payload (after WMI_MGMT_TX_SEND fixed/buf TLV headers) for tokens:
+   * tok=20 (win=16) and tok=21 (tid=1 win=32) were sent, NEVER tok=19 (win=64). */
+  auto find_addba_tok = [](const std::vector<uint8_t> &wmi_body) -> uint8_t {
+    /* ADDBA-RESP is 33 B; look for Action(0xD0) + Cat=3 + Act=1 (ADDBA-RESP) */
+    for (size_t i = 0; i + 29u < wmi_body.size(); ++i) {
+      if (wmi_body[i] == 0xD0u && wmi_body[i + 24u] == 3u && wmi_body[i + 25u] == 1u) {
+        return wmi_body[i + 26u];
+      }
+    }
+    return 0xFFu;
+  };
+  assert(find_addba_tok(wmi_cmds[0].body) == 20u);
+  assert(find_addba_tok(wmi_cmds[1].body) == 21u);
+  send_peer_unmap(38u);
+
   /* 4. DP TX queue tri-state prevents HOL blocking on oversized frames (including force_qos)
    *    while keeping temporary TCL-ring-full frames queued until space returns. */
   std::deque<qca::ServePendingRetry> retries_q;
@@ -2204,7 +2256,121 @@ void test_serve_and_dptx_robustness() {
     dptx_rb.teardown(ctx, {}, [&]() { mon_rb.poll(ctx, {}); });
   }
 
-  pass("Serve & DP TX robustness (cooldown fault retention, unexpected PEER_UNMAP, RX ADDBA, tri-state queue, bounded wait, rebuild event dispatch & DMA slot safety)");
+  /* 8. MAC switch / VDEV rebuild drops stale old-MAC management frames both via
+   *    reset_serve_queues_for_rebuild() and via TA == mon.vdev_mac() guard in drain_mgmt_tx_queue(). */
+  {
+    const std::array<uint8_t, 6> old_mac = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    const std::array<uint8_t, 6> new_mac = {0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+    auto make_mgmt_with_ta = [&](const std::array<uint8_t, 6> &ta) {
+      qca::ServeQueuedTx q{};
+      q.frame.assign(44u, 0u);
+      q.frame[0] = 0xD0u;
+      std::memset(q.frame.data() + 4u, 0xFF, 6u);
+      std::memcpy(q.frame.data() + 10u, ta.data(), 6u);
+      std::memcpy(q.frame.data() + 16u, bssid.data(), 6u);
+      q.enqueued_ms = 210000u;
+      return q;
+    };
+
+    /* 8a. reset_serve_queues_for_rebuild clears mgmt_tx_q along with data/retry/rxba queues. */
+    std::array<qca::PendingRxBaEntry, 2> rb_rxba{};
+    rb_rxba[0].valid = true;
+    std::deque<qca::ServeQueuedTx> rb_mgmt_q;
+    rb_mgmt_q.push_back(make_mgmt_with_ta(old_mac));
+    std::deque<qca::ServePendingRetry> rb_retries;
+    rb_retries.push_back({});
+    std::deque<qca::ServeQueuedTx> rb_data_q;
+    rb_data_q.push_back(make_mgmt_with_ta(old_mac));
+    qca::reset_serve_queues_for_rebuild(rb_rxba, rb_mgmt_q, rb_retries, rb_data_q);
+    assert(!rb_rxba[0].valid && rb_mgmt_q.empty() && rb_retries.empty() && rb_data_q.empty());
+
+    /* 8b. Even if an old-MAC management frame sits ahead of a new-MAC frame after VDEV MAC
+     *     changes to new_mac, drain_mgmt_tx_queue submits ONLY the new-MAC frame. */
+    qca::QcaMonSession mon_mac;
+    assert(mon_mac.setup_rx_datapath(ctx, false, false, err));
+    ctx.poll_ce = [&](const std::function<void(uint32_t, std::span<const uint8_t>)> &on_wmi) {
+      uint8_t vsr[20] = {};
+      p32(vsr + 0u, (0x28u << 16) | 16u); /* WMI_TAG_VDEV_START_RESPONSE_EVENT */
+      p32(vsr + 4u, 0u);                  /* vdev_id */
+      p32(vsr + 16u, 0u);                 /* status = 0 */
+      on_wmi(0x5001u, vsr);
+    };
+    credits = 64u;
+    assert(mon_mac.setup_vdev(ctx, 44u, qca::MonVdevType::Monitor, new_mac, bssid, false, false,
+                              false, false, false, err));
+    assert(mon_mac.vdev_mac() == new_mac);
+    rb_mgmt_q.push_back(make_mgmt_with_ta(old_mac));
+    rb_mgmt_q.push_back(make_mgmt_with_ta(new_mac));
+    wmi_cmds.clear();
+    m_drop = 0u;
+    m_stale = 0u;
+    assert(qca::drain_mgmt_tx_queue(ctx, mon_mac, nullptr, rb_mgmt_q, 2u, m_drop, m_stale) == 1u);
+    assert(m_stale == 1u && m_drop == 0u && rb_mgmt_q.empty() && wmi_cmds.size() == 1u);
+    /* Verify the lone transmitted frame carries new_mac (never old_mac) in 802.11 TA. */
+    bool found_new_ta = false, found_old_ta = false;
+    for (size_t i = 0; i + 16u <= wmi_cmds[0].body.size(); ++i) {
+      if (wmi_cmds[0].body[i] == 0xD0u) {
+        if (std::memcmp(wmi_cmds[0].body.data() + i + 10u, new_mac.data(), 6u) == 0)
+          found_new_ta = true;
+        if (std::memcmp(wmi_cmds[0].body.data() + i + 10u, old_mac.data(), 6u) == 0)
+          found_old_ta = true;
+      }
+    }
+    assert(found_new_ta && !found_old_ta);
+  }
+
+  /* 9. Low-level CE3/WMI send atomicity: CE3 ring full does NOT burn HTC credits/seq, and
+   *    doorbell bus.write32 failure returns false and rolls back credits/seq/posted cleanly. */
+  {
+    WcnCeLayout ce_layout{};
+    WcnCeMakeLayout(&ce_layout);
+    qca::DmaRegion ce_arena{};
+    assert(dma.alloc(ce_layout.bytes, 4096u, 1ULL << 32, ce_arena));
+    WcnMappedBuffer ce_mb{ce_arena.cpu, ce_arena.pa, ce_arena.bytes};
+    assert(WcnCePrepare(&ce_layout, ce_mb) == 1);
+
+    WcnHtc htc{};
+    WcnHtcReady ready{4u, 256u, 9u};
+    WcnHtcStart(&htc, ready);
+    htc.wmi = 2u;
+    htc.endpoints[2].connected = 1u;
+    htc.endpoints[2].limit = 2048u;
+    htc.endpoints[2].flow = 1u;
+    htc.endpoints[2].credits = 4u;
+    htc.endpoints[2].sequence = 7u;
+
+    WcnCeRing &ce3 = ce_layout.rings[5];
+    const uint8_t wmi_body[16] = {1, 2, 3, 4};
+    std::string serr;
+
+    /* 9a. Force CE3_SRC ring full (posted == slots - 1, writeback == 0): repeated failures
+     *     must NEVER decrement HTC WMI credits or advance sequence/posted. */
+    ce3.posted = ce3.slots - 1u;
+    ce3.consumer = 0u;
+    p32(ce_arena.cpu + ce3.writeback, 0u);
+    for (int k = 0; k < 5; ++k) {
+      assert(!qca::submit_ce_wmi_cmd(htc, ce3, ce_arena.cpu, ce_arena.pa, 0x7001u, wmi_body,
+                                     sizeof(wmi_body), bus, dma, &serr));
+      assert(htc.endpoints[2].credits == 4u && htc.endpoints[2].sequence == 7u &&
+             ce3.posted == ce3.slots - 1u);
+    }
+
+    /* 9b. Free CE3_SRC ring, then fail doorbell bus.write32: MUST return false and roll back
+     *     credits, sequence, and CE3 posted index. */
+    p32(ce_arena.cpu + ce3.writeback, ce3.posted * ce3.words);
+    bus.fail_next_writes = 1u;
+    assert(!qca::submit_ce_wmi_cmd(htc, ce3, ce_arena.cpu, ce_arena.pa, 0x7001u, wmi_body,
+                                   sizeof(wmi_body), bus, dma, &serr));
+    assert(htc.endpoints[2].credits == 4u && htc.endpoints[2].sequence == 7u &&
+           ce3.posted == ce3.slots - 1u);
+
+    /* 9c. Once bus.write32 succeeds, command submits cleanly with intact credit/seq state. */
+    assert(qca::submit_ce_wmi_cmd(htc, ce3, ce_arena.cpu, ce_arena.pa, 0x7001u, wmi_body,
+                                  sizeof(wmi_body), bus, dma, &serr));
+    assert(htc.endpoints[2].credits == 3u && htc.endpoints[2].sequence == 8u && ce3.posted == 0u);
+  }
+
+  pass("Serve & DP TX robustness (cooldown fault retention, unexpected PEER_UNMAP, RX ADDBA, tri-state queue, bounded wait, rebuild/MAC-switch & CE3/WMI atomicity)");
 }
 
 } // namespace

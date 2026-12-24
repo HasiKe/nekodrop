@@ -123,6 +123,13 @@ struct BringupResult {
 /* Shadow register list for WCN7850 (29 UMAC + 7 CE = 36 entries, matches ath12k/QcProbe). */
 std::vector<uint32_t> build_wcn7850_shadow_list();
 
+/* Atomically submit one HTC/WMI command on CE3_SRC (ring 5).
+ * Checks CE3 slot availability BEFORE consuming HTC credits/sequence, and rolls back
+ * HTC credits/sequence and CE posted index if descriptor setup or doorbell write fails. */
+bool submit_ce_wmi_cmd(WcnHtc &htc, WcnCeRing &ce3_tx, uint8_t *arena_cpu, uint64_t arena_pa,
+                       uint32_t cmd_id, const void *body, size_t body_len, IQcaMmio &bus,
+                       IDmaHost &dma, std::string *err_out = nullptr);
+
 /* Run Checkpoints 1..9 sequentially with stage-labelled logging. */
 BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator &wlfw_alloc,
                                  const FirmwareBundle &fw, const BringupConfig &cfg,
