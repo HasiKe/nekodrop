@@ -512,7 +512,7 @@ Donations are dedicated primarily to subsidizing Wi-Fi card purchases for commun
 ## Contributors
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
-  <img alt="nekodrop · GitHub Contributors" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+  <img alt="nekodrop · GitHub Contributors" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500&amp;v=8e08cdf5" width="100%" />
 </a>
 
 ## Star History
