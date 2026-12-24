@@ -57,6 +57,23 @@ void RxReorder::open_now(unsigned baid, uint16_t ssn, uint16_t window, uint64_t 
   _buf[baid] = std::move(b);
 }
 
+bool RxReorder::session_state(unsigned baid, uint16_t &ssn, uint16_t &window) const {
+  if (!is_open(baid)) return false;
+  const Buffer &b = *_buf[baid];
+  window = b.size;
+  ssn = b.head_sn;
+  if (b.stored) {
+    // Search in reverse flush_all() order, including across sequence wrap.
+    for (unsigned i = b.size; i > 0; --i) {
+      if (!b.entries[sn_add(b.head_sn, i - 1) % b.size].frames.empty()) {
+        ssn = sn_add(b.head_sn, i);
+        break;
+      }
+    }
+  }
+  return true;
+}
+
 void RxReorder::close_now(unsigned baid) {
   if (!_buf[baid]) return;
   std::unique_ptr<Buffer> b = std::move(_buf[baid]);

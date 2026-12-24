@@ -19,6 +19,7 @@ if (args.Contains("--selftest"))
 // --dump-radio-launches: every card's radio command line (RadioLaunchDump.cs), to diff across refactors.
 if (args.Contains("--dump-radio-launches"))
 {
+    Console.Out.NewLine = "\n"; // Match the Rust dump byte for byte on Windows.
     foreach (var line in RadioLaunchDump.Lines()) Console.WriteLine(line);
     return;
 }

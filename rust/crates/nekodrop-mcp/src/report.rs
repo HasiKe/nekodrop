@@ -13,16 +13,43 @@ pub fn bluetooth_failed_start(s: &Value) -> bool {
         }))
 }
 
+fn near_airdrop(trace: &Value, row: &Value) -> bool {
+    trace[1] == "airdrop"
+        && trace[0].as_u64().is_some_and(|at| {
+            ["near_trace_ms", "last_ms", "unix_ms"]
+                .iter()
+                .filter_map(|key| row[*key].as_u64())
+                // Service logs can arrive just after the trace over a separate IPC pipe.
+                .any(|ms| ms <= at.saturating_add(5_000) && at <= ms.saturating_add(60_000))
+                && (row["signal"] != "awdl_yield_bursts"
+                    || row["first_ms"].as_u64().is_none_or(|first| {
+                        let last = row["last_ms"].as_u64().unwrap_or(at);
+                        last.saturating_sub(first) <= 120_000
+                    }))
+        })
+}
+
 /// One observed signal and one check. The most recent event is not necessarily
 /// the incident the user meant; the client matches time and direction in chat.
 pub fn analysis(s: &Value) -> Value {
     let trace = current(s);
     let stage = trace[2].as_str().unwrap_or_default();
     let r = &s["radio"];
-    let cause = s["recent_diagnostics"]
+    let diagnostics = s["recent_diagnostics"]
         .as_array()
-        .into_iter()
-        .flatten()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let signal_count = |name: &str, nearby: bool| {
+        diagnostics
+            .iter()
+            .filter(|e| e["signal"] == name && (!nearby || near_airdrop(trace, e)))
+            .map(|e| e["count"].as_u64().unwrap_or(1))
+            .fold(0, u64::saturating_add)
+    };
+    let has_signal = |name: &str, minimum| signal_count(name, false) >= minimum;
+    let nearby_signal = |name: &str, minimum| signal_count(name, true) >= minimum;
+    let cause = diagnostics
+        .iter()
         .find(|e| {
             e["source"] == trace[1]
                 && e.get("near_trace_ms")
@@ -66,6 +93,11 @@ pub fn analysis(s: &Value) -> Value {
             "发送失败，同协议附近有权限错误",
             "文件访问可能被拒绝",
             "核对源文件读取权限和接收目录写入权限。",
+        ),
+        "failed" if nearby_signal("rx_ba_restore_failed", 1) => (
+            "发送失败，同时间段无线电接收端 Block Ack 恢复失败",
+            "切换对端后双方的接收聚合状态可能失步",
+            "切换对端再切回，比较立即重试与等待约一分钟后的结果。",
         ),
         "failed" => (
             "发送失败",
@@ -117,11 +149,31 @@ pub fn analysis(s: &Value) -> Value {
             "仅凭进度不能判断是否中断",
             "再次读取传输字节数，确认是否继续增加。",
         ),
+        "sent" if nearby_signal("tx_ba_fallback", 1) => (
+            "最近一次 AirDrop 发送已完成，同期发送端 Block Ack 聚合回退或停滞",
+            "发送速度可能受限于单帧传输速率",
+            "向同一对端重发文件，检查聚合是否恢复、Block Ack 计数是否继续增长。",
+        ),
+        "sent" | "stored" if nearby_signal("awdl_yield_bursts", 3) => (
+            "最近一次 AirDrop 传输已完成，同期 AWDL 频繁为 Windows 流量让出发送时段",
+            "可用发送时间缩短，可能限制并发模式（Concurrent）的吞吐量",
+            "暂停后台同步和下载，再对比同信道并发模式或按需模式（On-Demand）下的速度。",
+        ),
         "sent" | "stored" => (
             "最近一次收发已完成",
             "这条记录未显示失败",
             "按故障时间和收发方向查找失败记录。",
         ),
+        _ if s["service_connected"] != false
+            && r["radio"] != "on"
+            && has_signal("fw_nvm_or_boot_failed", 1) =>
+        {
+            (
+                "近期有无线电启动失败记录",
+                "可能卡在固件启动或 NVM 读取阶段",
+                "核对完整硬件 ID、固件版本和板级数据是否匹配，并确认重试后是否就绪。",
+            )
+        }
         _ if s["online"] == false => (
             "没有运行中的传输协议",
             "设备发现可能尚未启动",
@@ -156,6 +208,21 @@ pub fn analysis(s: &Value) -> Value {
             "客户端报告错误",
             "需定位错误发生的阶段",
             "按发生时间核对日志分类。",
+        ),
+        _ if has_signal("rx_ba_restore_failed", 1) => (
+            "近期有接收端 Block Ack 恢复失败记录",
+            "切换对端或重建站点后，双方的接收聚合状态可能失步",
+            "切换对端再切回，比较立即重试和等待约一分钟后重试的结果。",
+        ),
+        _ if has_signal("tx_ba_fallback", 1) => (
+            "近期有发送端 Block Ack 聚合停滞或回退记录",
+            "发送可能已回退到单帧模式，导致吞吐下降",
+            "核对该对端的 HE 或 VHT 能力，重试时检查聚合状态和 Block Ack 计数是否恢复增长。",
+        ),
+        _ if has_signal("awdl_yield_bursts", 3) => (
+            "近期多次因 Windows 发送流量而缩短 AWDL 发送时段",
+            "并发模式下，后台流量可能挤占 AirDrop 传输时间",
+            "暂停后台同步和下载，再对比同信道并发模式或按需模式下的速度。",
         ),
         _ => (
             "当前状态未定位到故障",
@@ -558,6 +625,126 @@ mod tests {
             assert!(!bluetooth_failed_start(&s));
         }
         assert!(!bluetooth_failed_start(&json!({})));
+    }
+
+    #[test]
+    fn radio_analysis_uses_only_static_advice() {
+        for (signal, count, expected) in [
+            ("fw_nvm_or_boot_failed", 1, "NVM"),
+            ("rx_ba_restore_failed", 1, "失步"),
+            ("tx_ba_fallback", 1, "单帧"),
+            ("awdl_yield_bursts", 3, "后台流量"),
+        ] {
+            let mut s = json!({"recent_diagnostics":[{
+                "source":"service","category":"radio","signal":signal,"count":count,"raw":"secret"
+            }]});
+            let result = analysis(&s);
+            assert!(result["assessment"].as_str().unwrap().contains(expected));
+            assert!(!result.to_string().contains("secret"));
+            assert!(!render(&s).contains("secret"));
+            s["unix_ms"] = json!(1000);
+            s["trace"] = json!([[999, "airdrop", "failed"]]);
+            assert_eq!(analysis(&s)["observed"], "发送失败");
+        }
+    }
+
+    #[test]
+    fn boot_failure_precedes_generic_errors_only_while_radio_is_down() {
+        let mut s = json!({"unix_ms":3000000,"service_connected":true,"online":false,
+            "error_present":true,"radio":{"mode":"off","radio":"off"},
+            "recent_diagnostics":[{"signal":"fw_nvm_or_boot_failed","last_ms":600000}]});
+        assert_eq!(
+            analysis(&s)["assessment"],
+            "可能卡在固件启动或 NVM 读取阶段"
+        );
+        s["online"] = json!(true);
+        s["service_connected"] = json!(false);
+        assert_eq!(analysis(&s)["observed"], "本机服务未连接");
+        s["service_connected"] = json!(true);
+        s["radio"] = json!({"radio":"on","deaf":true});
+        assert_eq!(analysis(&s)["observed"], "无线电接收停滞");
+    }
+
+    #[test]
+    fn nearby_airdrop_allows_brief_ipc_delay() {
+        let trace = json!([100000, "airdrop", "sent"]);
+        assert!(near_airdrop(&trace, &json!({"unix_ms":102000})));
+        assert!(!near_airdrop(&trace, &json!({"unix_ms":120000})));
+    }
+
+    #[test]
+    fn completed_airdrop_requires_concentrated_yields() {
+        for stage in ["sent", "stored"] {
+            let mut s = json!({"unix_ms":3100000,"trace":[[3100000,"airdrop",stage]],
+                "recent_diagnostics":[{"signal":"awdl_yield_bursts","count":3,
+                    "first_ms":99000,"last_ms":3099000}]});
+            assert_eq!(analysis(&s)["observed"], "最近一次收发已完成");
+            s["recent_diagnostics"][0]["first_ms"] = json!(3070000);
+            assert!(analysis(&s)["observed"].as_str().unwrap().contains("AWDL"));
+        }
+    }
+
+    #[test]
+    fn tx_fallback_requires_a_nearby_airdrop_send() {
+        let mut s = json!({"unix_ms":200000,"trace":[[190000,"airdrop","sent"]]});
+        let completed = analysis(&s);
+        assert_eq!(completed["observed"], "最近一次收发已完成");
+        s["recent_diagnostics"] = json!([{"signal":"tx_ba_fallback","last_ms":129999}]);
+        assert_eq!(analysis(&s), completed);
+        s["recent_diagnostics"][0]["last_ms"] = json!(130000);
+        assert!(analysis(&s)["assessment"].as_str().unwrap().contains("单帧"));
+        s["trace"][0][2] = json!("stored");
+        assert_eq!(analysis(&s), completed);
+        s["trace"] = json!([[190000,"localsend","sent"]]);
+        assert_eq!(analysis(&s), completed);
+    }
+
+    #[test]
+    fn completed_airdrop_counts_only_nearby_yield_groups() {
+        for stage in ["sent", "stored"] {
+            let mut s = json!({"unix_ms":200000,"trace":[[190000,"airdrop",stage]],
+                "recent_diagnostics":[
+                    {"signal":"awdl_yield_bursts","unix_ms":180000,"count":2},
+                    {"signal":"awdl_yield_bursts","last_ms":100000}
+                ]});
+            assert_eq!(analysis(&s)["observed"], "最近一次收发已完成");
+            s["recent_diagnostics"][1]["last_ms"] = json!(195000);
+            assert!(analysis(&s)["observed"].as_str().unwrap().contains("AWDL"));
+            s["trace"] = json!([]);
+            assert!(analysis(&s)["observed"].as_str().unwrap().contains("AWDL"));
+        }
+    }
+
+    #[test]
+    fn failed_airdrop_prefers_protocol_cause_over_rx_restore_failure() {
+        let mut s = json!({"unix_ms":200000,"trace":[[190000,"airdrop","failed"]],
+            "recent_diagnostics":[{"signal":"rx_ba_restore_failed","near_trace_ms":189000}]});
+        assert_eq!(
+            analysis(&s)["observed"],
+            "发送失败，同时间段无线电接收端 Block Ack 恢复失败"
+        );
+        s["recent_diagnostics"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":"airdrop","category":"certificate","unix_ms":190000}));
+        assert_eq!(analysis(&s)["observed"], "发送失败，同协议附近有证书错误");
+    }
+
+    #[test]
+    fn repeated_yields_rank_below_radio_failures() {
+        let mut s = json!({"recent_diagnostics":[{"signal":"awdl_yield_bursts","count":2}]});
+        assert_eq!(analysis(&s), analysis(&json!({})));
+        s["recent_diagnostics"][0]["count"] = json!(3);
+        s["recent_diagnostics"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"signal":"tx_ba_fallback"}));
+        assert!(analysis(&s)["assessment"]
+            .as_str()
+            .unwrap()
+            .contains("单帧"));
+        s["radio"] = json!({"deaf":true});
+        assert_eq!(analysis(&s)["observed"], "无线电接收停滞");
     }
 
     #[test]

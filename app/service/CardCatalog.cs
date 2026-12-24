@@ -91,7 +91,10 @@ public static class CardCatalog
     static readonly AdapterCapabilities Be200Caps = new(true, true, true, 0x2000, SupportsHotMacRotation: false);
     // BE201 (FM radio, integrated CNVi): iwxradio creates the AWDL listener only after the
     // station associates, which is what lets the firmware run both (docs/BE200.md).
-    static readonly AdapterCapabilities Be201Caps = new(true, false, false, 0x2000, SupportsHotMacRotation: false);
+    // Only A840 has verified c107 TX A-MPDU via --aggregate.
+    // --he80 is derived from the 80 MHz width, not advertised as the generic option.
+    static readonly AdapterCapabilities Be201Caps = new(true, false, true, 0x2000, SupportsHotMacRotation: false);
+    static readonly AdapterCapabilities Be201ArlCaps = Be201Caps with { SupportsAggregate = false };
     /* Be211Caps: the BE211 (Panther Lake CNVi, 8086:E440, WH radio) runs the Bz/MLD path in
      * iwxradio, so it inherits BE200's concurrency: the AWDL listener is created after the
      * station associates (late_listener) and radio_main gives it the buffered macro-TDMA
@@ -351,13 +354,14 @@ public static class CardCatalog
     static readonly System.Text.RegularExpressions.Regex Be201ArlId = new(
         @"^PCI\\VEN_8086&DEV_7740&SUBSYS_00E[048C]8086(?=&|\\|$)",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-    internal static readonly AdapterProfile Be201Arl = new AdapterProfile("8086", "7740", "Intel", "BE201 (experimental)", ChipKind.Iwx, Be201Caps,
+    internal static readonly AdapterProfile Be201Arl = new AdapterProfile("8086", "7740", "Intel", "BE201 (experimental)", ChipKind.Iwx, Be201ArlCaps,
         ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true);
     /// <summary>8086:E440 on subsystem 0094 is Intel's AX211 (GF radio), not the BE211 (WH).</summary>
     internal static readonly AdapterProfile Ax211Sc = Intel("E440", "AX211 (Panther Lake GF, experimental)");
     public static bool IsBe201(AdapterProfile profile) =>
         profile.Chip == ChipKind.Iwx && profile.VendorId == "8086" &&
-        profile.DeviceId is "7740" or "A840" && profile.Capabilities == Be201Caps;
+        ((profile.DeviceId == "A840" && profile.Capabilities == Be201Caps) ||
+         (profile.DeviceId == "7740" && profile.Capabilities == Be201ArlCaps));
     /// <summary>Whether the profile is the BE211 (WH radio), not the AX211 that shares 8086:E440.</summary>
     public static bool IsBe211(AdapterProfile profile) => profile.VendorId == "8086" && profile.DeviceId == "E440" && profile != Ax211Sc;
     /// <summary>Whether the profile is the BE200: 8086:272B, or the BE200 model chosen in settings.</summary>
@@ -1218,21 +1222,25 @@ public static class CardCatalog
 
         // Integrated BE201 uses its PCI ID for detection, with no --family override.
         var be201 = MatchActive(@"PCI\VEN_8086&DEV_A840");
-        Check(be201 is { FamilyName: "BE201 (experimental)", RadioFamily: null } &&
+        Check(be201 is { FamilyName: "BE201 (experimental)", RadioFamily: null } && be201.Capabilities.SupportsAggregate &&
               SameLaunch(BuildRadioLaunch(be201, 6, "", null, true, false),
-                         "nekodrop-radio.exe", "6", "--width", "20", "--bz-block-ack"),
+                         "nekodrop-radio.exe", "6", "--width", "20", "--aggregate", "--bz-block-ack"),
               "8086:A840 launch args must use PCI detection");
         Check(be201 is not null && EffectiveMode(NetMode.Concurrent, be201.Capabilities) == NetMode.Concurrent,
               "8086:A840 Concurrent changed");
         Check(be201 is not null &&
               SameLaunch(BuildRadioLaunch(be201, 149, "JP", @"C:\run\sta.conf", true, false),
                          "nekodrop-radio.exe", "149", "--width", "80", "--country", "JP",
-                         "--sta-config", @"C:\run\sta.conf", "--he80", "--bz-block-ack"),
+                         "--sta-config", @"C:\run\sta.conf", "--aggregate", "--he80", "--bz-block-ack"),
               "8086:A840 concurrent launch args");
+        Check(be201 is not null &&
+              SameLaunch(BuildRadioLaunch(be201, 149, "", null, false, false),
+                         "nekodrop-radio.exe", "149", "--width", "80", "--he80", "--bz-block-ack"),
+              "8086:A840 disabling TX aggregation must preserve RX options");
         var be201All = be201 is null ? null : BuildRadioLaunch(be201, 149, "JP", @"C:\run\sta.conf", true, true, true, true, true);
         Check(be201All is not null &&
               SameLaunch(be201All, "nekodrop-radio.exe", "149", "--width", "80", "--country", "JP", "--sta-config", @"C:\run\sta.conf",
-                         "--fast-unlock", "--coex-plan", "--bt-coex", "1", "--he80", "--bz-block-ack") &&
+                         "--aggregate", "--fast-unlock", "--coex-plan", "--bt-coex", "1", "--he80", "--bz-block-ack") &&
               be201All.AwdlHe80Override is false,
               "8086:A840 experimental options");
         Check(be201 is not null &&
@@ -1250,16 +1258,17 @@ public static class CardCatalog
         Check(MatchActive(@"PCI\VEN_8086&DEV_77400&SUBSYS_00E48086") is null, "5-digit DEV_77400 matched as 7740");
         var arlBe201 = MatchActive(@"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1");
         Check(arlBe201 is { FamilyName: "BE201 (experimental)", DeviceId: "7740", RadioFamily: null } &&
-              arlBe201.Capabilities == Be201Caps &&
+              IsBe201(arlBe201) && !arlBe201.Capabilities.SupportsAggregate &&
               EffectiveMode(NetMode.Concurrent, arlBe201.Capabilities) == NetMode.Concurrent &&
               be201 is not null && SupportedOptions(arlBe201) == SupportedOptions(be201),
-              "8086:7740 BE201 capabilities/options must match 8086:A840 BE201");
-        Check(arlBe201 is not null && be201 is not null &&
+              "8086:7740 BE201 must preserve Phase 1 capabilities/options");
+        Check(arlBe201 is not null &&
               SameLaunch(BuildRadioLaunch(arlBe201, 6, "", null, true, false),
                          "nekodrop-radio.exe", "6", "--width", "20", "--bz-block-ack") &&
-              BuildRadioLaunch(arlBe201, 149, "JP", @"C:\run\sta.conf", true, true, true, true, true)
-                  .Args.SequenceEqual(BuildRadioLaunch(be201, 149, "JP", @"C:\run\sta.conf", true, true, true, true, true).Args),
-              "8086:7740 BE201 launch args must match 8086:A840 BE201");
+              SameLaunch(BuildRadioLaunch(arlBe201, 149, "JP", @"C:\run\sta.conf", true, true, true, true, true),
+                         "nekodrop-radio.exe", "149", "--width", "80", "--country", "JP", "--sta-config", @"C:\run\sta.conf",
+                         "--fast-unlock", "--coex-plan", "--bt-coex", "1", "--he80", "--bz-block-ack"),
+              "8086:7740 BE201 must preserve Phase 1 launch args");
         Check(bz7740Default is not null && arlBe201 is not null &&
               bz7740Default.Capabilities == AdapterCapabilities.IntelDefault &&
               SupportedOptions(bz7740Default) == (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.HighThroughput |

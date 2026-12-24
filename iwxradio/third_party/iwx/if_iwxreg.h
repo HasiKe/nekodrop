@@ -8048,7 +8048,7 @@ iwx_cmd_groupid(uint32_t cmdid)
 static inline uint8_t
 iwx_cmd_version(uint32_t cmdid)
 {
-    return ((cmdid & 0xff0000) >> 16);
+    return (uint8_t)((cmdid & 0xff0000) >> 16);
 }
 
 static inline uint32_t
