@@ -38,6 +38,7 @@ constexpr uint32_t kWmiCmdMntFilter = 0x39001u;
 constexpr uint32_t kWmiEvHwModeResp = 0x4010u;
 constexpr uint32_t kWmiEvVdevStartResp = 0x5001u;
 constexpr uint32_t kWmiEvVdevStopped = 0x5002u;
+constexpr uint32_t kWmiEvVdevDeleteResp = 0x5006u;
 constexpr uint32_t kWmiEvPeerKickout = 0x6001u;
 constexpr uint32_t kWmiEvPeerAssocConf = 0x6006u;
 constexpr uint32_t kWmiEvPeerDeleteResp = 0x6007u;
@@ -78,9 +79,12 @@ constexpr uint32_t kWmiTagTxSendParams = 0x284u; /* qwzreg.h 0x288 - 4 alias shi
 constexpr uint32_t kWmiTagPdevSetPromiscCmd = 0x2BAu;
 constexpr uint32_t kWmiTagMloPeerCreateParams = 0x3D5u;
 
+constexpr uint32_t kWmiVdevParamBeaconInterval = 0x03u;
 constexpr uint32_t kWmiVdevParamBmissCountMax = 0x11u;
 constexpr uint32_t kWmiVdevParamBmissFirstBcnt = 0x12u;
 constexpr uint32_t kWmiVdevParamBmissFinalBcnt = 0x13u;
+constexpr uint32_t kWmiVdevParamStaQuickKickout = 0x18u;
+constexpr uint32_t kWmiVdevParamEarlyRxAdjustEnable = 0x32u;
 constexpr uint32_t kWmiVdevParamRoamFwOffload = 0x3Au;
 constexpr uint32_t kWmiVdevParamIsPowerCollapseAllowed = 0x43u;
 constexpr uint32_t kWmiVdevParamIsAwakeOnTxrxEnabled = 0x44u;
@@ -661,9 +665,12 @@ bool QcaMonSession::setup_rx_datapath(PostReadyContext &ctx, bool fp_only, bool 
     error = "allocating RX data buffer pool failed (tried 4096..1024 x 2048 B)";
     return false;
   }
-  if (!ctx.dma.alloc(2u * kMonBufsPerRing * kRxBufBytes, 4096u, ctx.dma_limit, _mon_data_buf)) {
-    error = "allocating monitor status buffer pool failed";
-    return false;
+  _mon_status_enabled = en_rxmon;
+  if (_mon_status_enabled) {
+    if (!ctx.dma.alloc(2u * kMonBufsPerRing * kRxBufBytes, 4096u, ctx.dma_limit, _mon_data_buf)) {
+      error = "allocating monitor status buffer pool failed";
+      return false;
+    }
   }
   if (!ctx.dma.alloc(kMgmtSlots * kMgmtSlotBytes, 4096u, ctx.dma_limit, _mgmt_tx_buf)) {
     error = "allocating WMI MGMT TX DMA buffer failed";
@@ -671,15 +678,20 @@ bool QcaMonSession::setup_rx_datapath(PostReadyContext &ctx, bool fp_only, bool 
   }
   std::memset(_rx_ring_buf.cpu, 0, kRxRingBytes);
   std::memset(_rx_data_buf.cpu, 0, static_cast<size_t>(_rx_nbufs) * kRxBufBytes);
-  std::memset(_mon_data_buf.cpu, 0, 2u * kMonBufsPerRing * kRxBufBytes);
+  if (_mon_status_enabled) {
+    std::memset(_mon_data_buf.cpu, 0, 2u * kMonBufsPerRing * kRxBufBytes);
+  }
   std::memset(_mgmt_tx_buf.cpu, 0, kMgmtSlots * kMgmtSlotBytes);
+  _rebuilt_scratch.reserve(kRxBufBytes);
 
   init_lring(ctx, 0, "rx_refill_buf", 160u, 0x01000u, 2u, 8192u, false);
   init_lring(ctx, 1, "rx_mac_buf0", 161u, 0x11000u, 2u, 4096u, false);
   init_lring(ctx, 2, "rx_mac_buf1", 169u, 0x19000u, 2u, 4096u, false);
   init_lring(ctx, 3, "rxdma_err_dst", 186u, 0x21000u, 8u, 1024u, true);
-  init_lring(ctx, 4, "rx_mon_status0", 185u, 0x29000u, 2u, 1024u, false);
-  init_lring(ctx, 5, "rx_mon_status1", 193u, 0x2B000u, 2u, 1024u, false);
+  if (_mon_status_enabled) {
+    init_lring(ctx, 4, "rx_mon_status0", 185u, 0x29000u, 2u, 1024u, false);
+    init_lring(ctx, 5, "rx_mon_status1", 193u, 0x2B000u, 2u, 1024u, false);
+  }
 
   auto *spt = reinterpret_cast<uint64_t *>(ctx.dp.spt_buf.cpu);
   for (uint32_t i = 0; i < _rx_nbufs; ++i) {
@@ -689,17 +701,26 @@ bool QcaMonSession::setup_rx_datapath(PostReadyContext &ctx, bool fp_only, bool 
     spt[page * kSptEntries + slot] = pa;
     put_lring_buf(_lring[0], pa, (page << 9) | slot, kRbmSw1Bm);
   }
-  for (uint32_t i = 0; i < 2u; ++i) {
-    LmacRing &r = _lring[4u + i];
-    for (uint32_t s = 0; s < r.nent - 1u; ++s) {
-      const uint64_t pa = _mon_data_buf.pa +
-                          static_cast<uint64_t>(i * kMonBufsPerRing + (s % kMonBufsPerRing)) *
-                              kRxBufBytes;
-      put_lring_buf(r, pa, s, kRbmSw1Bm);
+  if (_mon_status_enabled) {
+    /* Populate ALL r.nent slots (including slot nent-1) so advancing hp on wrap never
+     * exposes a zeroed PA=0 descriptor to RXDMA hardware. */
+    for (uint32_t i = 0; i < 2u; ++i) {
+      LmacRing &r = _lring[4u + i];
+      for (uint32_t s = 0; s < r.nent; ++s) {
+        const uint64_t pa = _mon_data_buf.pa +
+                            static_cast<uint64_t>(i * kMonBufsPerRing + (s % kMonBufsPerRing)) *
+                                kRxBufBytes;
+        uint8_t *e = r.va + static_cast<size_t>(s) * r.entry_dw * 4u;
+        put32_at(e, static_cast<uint32_t>(pa));
+        put32_at(e + 4u, static_cast<uint32_t>((pa >> 32) & 0xFFu) |
+                             ((kRbmSw1Bm & 0xFu) << 8) | ((s & 0xFFFFFu) << 12));
+      }
+      r.hp = (r.nent - 1u) * r.entry_dw;
     }
   }
   ctx.dma.barrier();
-  for (uint32_t i = 0; i < 6u; ++i) *wrp_slot(_lring[i].wrp_idx) = _lring[i].hp;
+  const uint32_t ring_cnt = _mon_status_enabled ? 6u : 4u;
+  for (uint32_t i = 0; i < ring_cnt; ++i) *wrp_slot(_lring[i].wrp_idx) = _lring[i].hp;
 
   auto send_sring = [&](const LmacRing &r, uint32_t pdev, uint32_t ht_type, uint32_t ht_id,
                         uint32_t batch, uint32_t timer_us, uint32_t low_thresh) -> bool {
@@ -717,9 +738,12 @@ bool QcaMonSession::setup_rx_datapath(PostReadyContext &ctx, bool fp_only, bool 
   if (!send_sring(_lring[0], 0u, 2u, 5u, 0u, 200u, (8192u >> 3) * 2u) ||
       !send_sring(_lring[1], 1u, 1u, 0u, 0u, 200u, (4096u >> 3) * 2u) ||
       !send_sring(_lring[2], 2u, 1u, 0u, 0u, 200u, (4096u >> 3) * 2u) ||
-      !send_sring(_lring[3], 1u, 0u, 7u, 1u, 256u, 0u) ||
-      !send_sring(_lring[4], 1u, 1u, 1u, 1u, 200u, (1024u >> 3) * 2u) ||
-      !send_sring(_lring[5], 2u, 1u, 1u, 1u, 200u, (1024u >> 3) * 2u)) {
+      !send_sring(_lring[3], 1u, 0u, 7u, 1u, 256u, 0u)) {
+    return false;
+  }
+  if (_mon_status_enabled &&
+      (!send_sring(_lring[4], 1u, 1u, 1u, 1u, 200u, (1024u >> 3) * 2u) ||
+       !send_sring(_lring[5], 2u, 1u, 1u, 1u, 200u, (1024u >> 3) * 2u))) {
     return false;
   }
 
@@ -773,11 +797,13 @@ void QcaMonSession::handle_wmi_event(uint32_t id, std::span<const uint8_t> body,
                     "  mon-wmi-ev id=0xB001 (ROAM_EVENT) vdev=%u reason=%u rssi=%d",
                     get32(body.data() + 4u), get32(body.data() + 8u),
                     static_cast<int32_t>(get32(body.data() + 12u)));
-    } else if (id == kWmiEvPeerKickout && body.size() >= 16u) {
+    } else if (id == kWmiEvPeerKickout && body.size() >= 12u) {
+      /* wmi_peer_sta_kickout_event: +0 TLV hdr, +4 wmi_mac_addr (8 B), +12 reason, +16 rssi. */
       std::snprintf(eb, sizeof(eb),
-                    "  mon-wmi-ev id=0x6001 (PEER_STA_KICKOUT) mac=%02X:%02X:%02X:%02X:%02X:%02X rsn=%u",
-                    body[8], body[9], body[10], body[11], body[12], body[13],
-                    body.size() >= 20u ? get32(body.data() + 16u) : 0u);
+                    "  mon-wmi-ev id=0x6001 (PEER_STA_KICKOUT) mac=%02X:%02X:%02X:%02X:%02X:%02X rsn=%u rssi=%d",
+                    body[4], body[5], body[6], body[7], body[8], body[9],
+                    body.size() >= 16u ? get32(body.data() + 12u) : 0u,
+                    body.size() >= 20u ? static_cast<int32_t>(get32(body.data() + 16u)) : 0);
     } else if (id == kWmiEvVdevStopped) {
       std::snprintf(eb, sizeof(eb), "  mon-wmi-ev id=0x5002 (VDEV_STOPPED) vdev=%u vdev_up=%d",
                     body.size() >= 8u ? get32(body.data() + 4u) : 0u, _vdev_up ? 1 : 0);
@@ -794,11 +820,11 @@ void QcaMonSession::handle_wmi_event(uint32_t id, std::span<const uint8_t> body,
     log(eb);
   }
   if (_vdev_up) {
-    if (id == kWmiEvRoam && body.size() >= 12u) {
-      _vdev_fault = true;
-      _vdev_fault_reason = "WMI_ROAM_EVENT(reason=" + std::to_string(get32(body.data() + 8u)) + ")";
-    } else if (id == kWmiEvPeerKickout && body.size() >= 14u && _self_peer_created &&
-               std::memcmp(body.data() + 8u, _self_peer_mac.data(), 6u) == 0) {
+    /* Log WMI_ROAM_EVENT(BMISS) above for visibility, but do not tear down the VDEV on it:
+     * WCN7850 STA VDEV continues forwarding AWDL RX/TX after BMISS on a non-beaconing BSSID,
+     * whereas rebuilding VDEV mid-transfer deletes the active TDLS peer and RX-BA session. */
+    if (id == kWmiEvPeerKickout && body.size() >= 10u && _self_peer_created &&
+        std::memcmp(body.data() + 4u, _self_peer_mac.data(), 6u) == 0) {
       _vdev_fault = true;
       _vdev_fault_reason = "self BSS PEER_STA_KICKOUT";
     }
@@ -868,6 +894,15 @@ void QcaMonSession::handle_wmi_event(uint32_t id, std::span<const uint8_t> body,
       }
       return;
     }
+    if (id == kWmiEvVdevDeleteResp) {
+      _vdev_deleted = true;
+      return;
+    }
+    if (id == kWmiEvPeerDeleteResp && !_self_peer_created && body.size() >= 14u &&
+        std::memcmp(body.data() + 8u, _self_peer_mac.data(), 6u) == 0) {
+      _self_peer_deleted = true;
+      return;
+    }
     if (id == kWmiEvPeerAssocConf && !_vdev_up) {
       _bss_assoc_conf = true;
       return;
@@ -930,8 +965,7 @@ uint32_t QcaMonSession::poll_rxdma_err(PostReadyContext &ctx, const RxFrameFn &o
   const uint32_t hp = *ctx.dp.rdp_slot(r.ring_id) % words;
   uint32_t refilled = 0, returned = 0, processed = 0;
   DpRing *rel = nullptr;
-  std::vector<uint8_t> rebuilt;
-  rebuilt.reserve(2048u);
+  std::vector<uint8_t> &rebuilt = _rebuilt_scratch;
   int budget = 256;
   while (r.tp != hp && budget-- > 0) {
     ++processed;
@@ -1026,8 +1060,7 @@ uint32_t QcaMonSession::poll_rxdma_err(PostReadyContext &ctx, const RxFrameFn &o
 
 uint32_t QcaMonSession::poll_reo_dst(PostReadyContext &ctx, const RxFrameFn &on_frame,
                                      const LogFn &log) {
-  std::vector<uint8_t> rebuilt;
-  rebuilt.reserve(2048u);
+  std::vector<uint8_t> &rebuilt = _rebuilt_scratch;
   uint32_t processed = 0;
   DpRing *rel = nullptr;
   auto resolve_buf_idx = [&](uint32_t &cookie_io, uint64_t va_or_pa) -> uint32_t {
@@ -1214,7 +1247,7 @@ uint32_t QcaMonSession::poll_wbm_rxrel(PostReadyContext &ctx, const RxFrameFn &o
   const uint32_t words = s->entry_dw * s->nent;
   const uint32_t hp = *ctx.dp.rdp_slot(s->ring_id) % words;
   uint32_t refilled = 0, processed = 0;
-  std::vector<uint8_t> rebuilt;
+  std::vector<uint8_t> &rebuilt = _rebuilt_scratch;
   int budget = 128;
   while (s->tp != hp && budget-- > 0) {
     ++processed;
@@ -1335,21 +1368,23 @@ uint32_t QcaMonSession::poll(PostReadyContext &ctx, const RxFrameFn &on_frame, c
   });
   if (!_rx_ready) return 0u;
   uint32_t work = 0u;
-  for (size_t k = 4; k < 6; ++k) {
-    LmacRing &r = _lring[k];
-    const uint32_t words = r.entry_dw * r.nent;
-    const uint32_t tp = *ctx.dp.rdp_slot(r.ring_id) % words;
-    const uint32_t want = (tp + words - r.entry_dw) % words;
-    if (tp != r.tp) {
-      const uint32_t n = ((tp + words - r.tp) % words) / r.entry_dw;
-      _stats.mon_status_used += n;
-      work += n;
-      r.tp = tp;
-    }
-    if (want != r.hp) {
-      r.hp = want;
-      ctx.dma.barrier();
-      *wrp_slot(r.wrp_idx) = r.hp;
+  if (_mon_status_enabled) {
+    for (size_t k = 4; k < 6; ++k) {
+      LmacRing &r = _lring[k];
+      const uint32_t words = r.entry_dw * r.nent;
+      const uint32_t tp = *ctx.dp.rdp_slot(r.ring_id) % words;
+      const uint32_t want = (tp + words - r.entry_dw) % words;
+      if (tp != r.tp) {
+        const uint32_t n = ((tp + words - r.tp) % words) / r.entry_dw;
+        _stats.mon_status_used += n;
+        work += n;
+        r.tp = tp;
+      }
+      if (want != r.hp) {
+        r.hp = want;
+        ctx.dma.barrier();
+        *wrp_slot(r.wrp_idx) = r.hp;
+      }
     }
   }
   work += poll_rxdma_err(ctx, on_frame, log);
@@ -1560,7 +1595,8 @@ bool QcaMonSession::setup_vdev(PostReadyContext &ctx, uint16_t channel, MonVdevT
   }
   if (vdev_type == MonVdevType::Sta && enable_tdls) {
     /* Suppress STA BEACON_MISS & FW roam/power-collapse on non-beaconing AWDL BSSID.
-     * Set 255 first (proven accepted), then attempt 65535 (3.7h if 16/32-bit in FW). */
+     * Keep BMISS counts at the valid 8-bit max (255) and stretch BEACON_INTERVAL to
+     * 30000 TU (~30.7 s) so (255+255) missed beacons takes >4 hours instead of 52 s. */
     auto send_vdev_param = [&](uint32_t pid, uint32_t val, const char *name) {
       uint8_t bbuf[16] = {};
       uint8_t *bp = bbuf;
@@ -1570,16 +1606,17 @@ bool QcaMonSession::setup_vdev(PostReadyContext &ctx, uint16_t channel, MonVdevT
       put32(bp, val);
       ctx.send_wmi(kWmiCmdVdevSetParam, bbuf, 16u, name);
     };
+    send_vdev_param(kWmiVdevParamBeaconInterval, 30000u, "VDEV_SET_PARAM(BEACON_INTERVAL=30000)");
+    send_vdev_param(kWmiVdevParamEarlyRxAdjustEnable, 0u, "VDEV_SET_PARAM(EARLY_RX_ADJUST=0)");
+    send_vdev_param(kWmiVdevParamStaQuickKickout, 0u, "VDEV_SET_PARAM(STA_QUICKKICKOUT=0)");
     send_vdev_param(kWmiVdevParamRoamFwOffload, 0u, "VDEV_SET_PARAM(ROAM_FW_OFFLOAD=0)");
     send_vdev_param(kWmiVdevParamIsPowerCollapseAllowed, 0u, "VDEV_SET_PARAM(POWER_COLLAPSE=0)");
     send_vdev_param(kWmiVdevParamIsAwakeOnTxrxEnabled, 1u, "VDEV_SET_PARAM(AWAKE_ON_TXRX=1)");
-    for (uint32_t bval : {255u, 65535u}) {
-      for (uint32_t bpid : {kWmiVdevParamBmissCountMax, kWmiVdevParamBmissFirstBcnt,
-                            kWmiVdevParamBmissFinalBcnt}) {
-        send_vdev_param(bpid, bval, "VDEV_SET_PARAM(BMISS)");
-      }
+    for (uint32_t bpid : {kWmiVdevParamBmissCountMax, kWmiVdevParamBmissFirstBcnt,
+                          kWmiVdevParamBmissFinalBcnt}) {
+      send_vdev_param(bpid, 255u, "VDEV_SET_PARAM(BMISS=255)");
     }
-    emit(log, "radio: mon: STA ROAM_OFFLOAD=0 POWER_COLLAPSE=0 BMISS=255->65535 sent");
+    emit(log, "radio: mon: STA BCN_INT=30000 EARLY_RX=0 ROAM_OFFLOAD=0 POWER_COLLAPSE=0 BMISS=255 sent");
 
     uint8_t tbuf[68] = {};
     const uint32_t tlen = build_wmi_tdls_set_state(tbuf, 0u, 1u /* WMI_TDLS_ENABLE_PASSIVE */);
@@ -1843,22 +1880,21 @@ void QcaMonSession::teardown(PostReadyContext &ctx, const LogFn &log) {
     put32(p, 0u);
     for (uint8_t b : _self_peer_mac) put8(p, b);
     put16(p, 0u);
-    ctx.send_wmi(kWmiCmdPeerDelete, pb, 16u, "PEER_DELETE(self)");
     _self_peer_created = false;
+    _self_peer_deleted = false;
+    if (ctx.send_wmi(kWmiCmdPeerDelete, pb, 16u, "PEER_DELETE(self)")) {
+      poll_until(ctx, _self_peer_deleted, 1000u, {}, log);
+    }
   }
   if (_vdev_created) {
     uint8_t b[8] = {};
     uint8_t *p = b;
     put32(p, (kWmiTagVdevDelete << 16) | 4u);
     put32(p, 0u);
-    ctx.send_wmi(kWmiCmdVdevDelete, b, 8u, "VDEV_DELETE");
     _vdev_created = false;
-    if (!ctx.is_fw_crashed()) {
-      const uint64_t t0 = ctx.bus.now_ms();
-      while (ctx.bus.now_ms() - t0 < 30u) {
-        poll(ctx, {}, log);
-        ctx.bus.sleep_ms(2u);
-      }
+    _vdev_deleted = false;
+    if (ctx.send_wmi(kWmiCmdVdevDelete, b, 8u, "VDEV_DELETE")) {
+      poll_until(ctx, _vdev_deleted, 1000u, {}, log);
     }
   }
 }

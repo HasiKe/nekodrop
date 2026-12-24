@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Stage 4: WCN7850 hardware Data-Path TX (TCL_DATA + WBM2SW_TXCOMP) for a single
- * authorized peer on the AP AWDL vdev (modeled on qwz_mon.c W4/W5/W6 celldata=2). */
+/* Stage 4: WCN7850 hardware Data-Path TX (TCL_DATA + WBM2SW_TXCOMP) for up to
+ * kMaxPeers concurrent authorized TDLS/AP peers on the AWDL vdev. */
 #pragma once
 
 #include "qca_mon.h"
@@ -157,10 +157,11 @@ std::string format_tx_rate_stats(uint32_t rate_stats);
 
 using DpTxDoneFn = std::function<void(bool acked, uint32_t tqm_reason, uint8_t try_cnt,
                                       uint32_t rate_stats, uint8_t retries, uint64_t first_ms,
-                                      std::vector<uint8_t> &&orig_frame)>;
+                                      std::span<const uint8_t> orig_frame)>;
 
 class QcaDpTxSession {
 public:
+  static constexpr uint32_t kMaxPeers = 4u;
   static constexpr uint32_t kNumSlots = 512u;
   static constexpr uint32_t kSlotBytes = 2048u;
   static constexpr uint32_t kTclRingId = 24u;
@@ -178,25 +179,26 @@ public:
   void on_htt_event(std::span<const uint8_t> body, const LogFn &log = {});
   void on_wmi_event(uint32_t id, std::span<const uint8_t> body, const LogFn &log = {});
 
-  /* Notify that a unicast DataAwdl frame wants to reach `dst_mac`.
+  /* Notify that a unicast DataAwdl frame or RX ADDBA-REQ wants to reach `dst_mac`.
    * Returns true if the peer is Ready for submit(); otherwise starts/advances async setup. */
   bool ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t now_ms, const LogFn &log = {});
-  bool ready_for(const std::array<uint8_t, 6> &dst_mac) const {
-    return _state == DpPeerState::Ready && _peer_mac == dst_mac;
-  }
+  bool ready_for(const std::array<uint8_t, 6> &dst_mac) const;
   bool submit(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame, uint8_t retries,
               uint64_t first_ms, uint64_t now_ms, std::string &error, const LogFn &log = {});
   void flush_doorbell(PostReadyContext &ctx);
   uint32_t poll_completions(PostReadyContext &ctx, const DpTxDoneFn &on_done,
                             const LogFn &log = {});
-  bool setup_rx_ba_tid(PostReadyContext &ctx, uint8_t tid, uint16_t ba_win_sz, uint16_t ssn,
-                       const LogFn &log = {});
+  bool setup_rx_ba_tid(PostReadyContext &ctx, const std::array<uint8_t, 6> &peer_mac, uint8_t tid,
+                       uint16_t ba_win_sz, uint16_t ssn, const LogFn &log = {});
   void tick(PostReadyContext &ctx, uint64_t now_ms, bool is_5ghz, const LogFn &log = {});
   void reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log = {});
   void teardown(PostReadyContext &ctx, const LogFn &log = {});
 
-  DpPeerState state() const { return _state; }
-  const std::array<uint8_t, 6> &peer_mac() const { return _peer_mac; }
+  DpPeerState state() const;
+  uint32_t ready_peer_count() const;
+  bool next_host_addba_peer(std::array<uint8_t, 6> &mac_out) const;
+  void mark_host_addba_sent(const std::array<uint8_t, 6> &mac);
+  const std::array<uint8_t, 6> &peer_mac() const;
   const DpTxStats &stats() const { return _stats; }
   void reset_window_stats() {
     _stats.max_inflight = _stats.inflight;
@@ -221,7 +223,35 @@ private:
     std::vector<uint8_t> orig;
   };
 
-  void start_delete_peer(PostReadyContext &ctx, const char *why, const LogFn &log);
+  struct PeerEntry {
+    DpPeerState state = DpPeerState::Idle;
+    std::array<uint8_t, 6> mac{};
+    uint64_t state_ts_ms = 0;
+    uint64_t last_tx_ms = 0;
+    uint64_t fail_cooldown_until_ms = 0;
+    uint32_t next_tid = 0;
+    uint16_t peer_id = 0xFFFFu;
+    uint16_t hw_peer_id = 0;
+    uint16_t ast_hash = 0;
+    bool peer_mapped = false;
+    bool assoc_conf = false;
+    uint32_t assoc_status = 0xFFFFFFFFu;
+    bool kickout = false;
+    bool ampdu_sent = false;
+    bool tdls_peering_sent = false;
+    bool tdls_connected_sent = false;
+    bool addba_clear_sent = false;
+    bool addba_sent = false;
+    bool host_addba_sent = false;
+  };
+
+  int find_peer_idx(const std::array<uint8_t, 6> &mac) const;
+  int find_ready_peer_idx(const std::array<uint8_t, 6> &mac) const;
+  void refresh_stats_peer_id();
+  void start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx, const char *why, uint64_t now_ms,
+                         const LogFn &log);
+  void tick_peer(PostReadyContext &ctx, uint32_t slot_idx, uint64_t now_ms, bool is_5ghz,
+                 uint32_t &burst_sent, const LogFn &log);
   void reset_peer_slots();
 
   bool _inited = false;
@@ -236,31 +266,13 @@ private:
   DmaRegion _tx_buf{};
   DmaRegion _reo_qdesc_buf{};
   uint32_t _qdesc_off[17]{};
+  uint32_t _peer_qdesc_stride = 0;
   std::array<Slot, kNumSlots> _slots{};
+  std::vector<uint8_t> _xform_scratch;
   uint32_t _cur = 0;
   uint32_t _pending_doorbell = 0;
 
-  DpPeerState _state = DpPeerState::Idle;
-  std::array<uint8_t, 6> _peer_mac{};
-  std::array<uint8_t, 6> _alt_mac{};
-  uint64_t _alt_since_ms = 0;
-  uint32_t _alt_hits = 0;
-  uint64_t _state_ts_ms = 0;
-  uint64_t _last_tx_ms = 0;
-  uint64_t _fail_cooldown_until_ms = 0;
-  uint32_t _next_tid = 0;
-  uint16_t _peer_id = 0xFFFFu;
-  uint16_t _hw_peer_id = 0;
-  uint16_t _ast_hash = 0;
-  bool _peer_mapped = false;
-  bool _assoc_conf = false;
-  uint32_t _assoc_status = 0xFFFFFFFFu;
-  bool _kickout = false;
-  bool _ampdu_sent = false;
-  bool _tdls_peering_sent = false;
-  bool _tdls_connected_sent = false;
-  bool _addba_clear_sent = false;
-  bool _addba_sent = false;
+  std::array<PeerEntry, kMaxPeers> _peers{};
   uint64_t _last_done_ms = 0;
   uint32_t _last_ppdu_tsf = 0;
   uint32_t _cur_ampdu_run = 0;

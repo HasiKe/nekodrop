@@ -243,6 +243,7 @@ private:
   LmacRing _lring[6]{};
   uint32_t _rx_nbufs = 0;
   bool _rx_ready = false;
+  bool _mon_status_enabled = false;
   bool _vdev_created = false;
   bool _self_peer_created = false;
   bool _vdev_started = false;
@@ -271,6 +272,8 @@ private:
   uint32_t _vdev_start_status = 0xFFFFFFFFu;
   bool _bss_assoc_conf = false;
   bool _vdev_stopped = false;
+  bool _self_peer_deleted = false;
+  bool _vdev_deleted = false;
   bool _vdev_fault = false;
   std::string _vdev_fault_reason;
   uint32_t _logged_wmi_evs = 0;
@@ -280,6 +283,7 @@ private:
   uint32_t _logged_reo_frames = 0;
   uint32_t _logged_reo_exc = 0;
   RxProbeStats _stats{};
+  std::vector<uint8_t> _rebuilt_scratch;
   std::vector<std::array<uint8_t, 6>> _seen_bssids;
 };
 

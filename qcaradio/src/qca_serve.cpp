@@ -185,8 +185,6 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
            tx_retry = 0, tx_retry_ok = 0, tx_gaveup = 0, last_data_ms = 0;
   uint32_t logged_rx_data = 0, logged_tx_data = 0, logged_filt = 0, logged_noack = 0,
            logged_rx_ba = 0;
-  std::array<uint8_t, 6> host_addba_peer{};
-  bool host_addba_done = false;
   struct PendingRxBa {
     bool valid = false;
     std::array<uint8_t, 6> peer{};
@@ -198,7 +196,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     bool amsdu = true;
     uint64_t ts_ms = 0;
   };
-  PendingRxBa pending_rx_ba{};
+  std::array<PendingRxBa, 8> pending_rx_ba{};
 
   struct QueuedTx {
     std::vector<uint8_t> frame;
@@ -317,15 +315,26 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       if (parse_dot11_addba_request(rf.dot11, areq) && areq.dst == self_mac && areq.tid < 16u) {
         const uint64_t now_ba = ctx.bus.now_ms();
         dptx.ensure_peer(areq.src, now_ba, log);
-        pending_rx_ba.valid = true;
-        pending_rx_ba.peer = areq.src;
-        pending_rx_ba.bssid = areq.bssid;
-        pending_rx_ba.token = areq.dialog_token;
-        pending_rx_ba.tid = areq.tid;
-        pending_rx_ba.win = std::clamp<uint16_t>(areq.buf_size ? areq.buf_size : 64u, 2u, 256u);
-        pending_rx_ba.ssn = areq.start_seq;
-        pending_rx_ba.amsdu = areq.amsdu_supported;
-        pending_rx_ba.ts_ms = now_ba;
+        PendingRxBa *slot = nullptr;
+        PendingRxBa *oldest = &pending_rx_ba[0];
+        for (PendingRxBa &e : pending_rx_ba) {
+          if (e.valid && e.peer == areq.src && e.tid == areq.tid) {
+            slot = &e;
+            break;
+          }
+          if (!e.valid && !slot) slot = &e;
+          if (e.ts_ms < oldest->ts_ms) oldest = &e;
+        }
+        if (!slot) slot = oldest;
+        slot->valid = true;
+        slot->peer = areq.src;
+        slot->bssid = areq.bssid;
+        slot->token = areq.dialog_token;
+        slot->tid = areq.tid;
+        slot->win = std::clamp<uint16_t>(areq.buf_size ? areq.buf_size : 64u, 2u, 256u);
+        slot->ssn = areq.start_seq;
+        slot->amsdu = areq.amsdu_supported;
+        slot->ts_ms = now_ba;
       }
     }
     if (have_filter) {
@@ -408,14 +417,11 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   uint64_t last_recover_ms = 0;
   uint32_t dp_noack_streak = 0;
   uint32_t recover_without_rx = 0;
-  bool deferred_roam_recover = false;
-  std::string deferred_roam_reason;
   const uint64_t limit_ms = static_cast<uint64_t>(cfg.run_seconds) * 1000ull;
 
   auto rebuild_vdev = [&](const std::array<uint8_t, 6> &mac, const char *why,
                           std::string &rerr) -> bool {
-    pending_rx_ba.valid = false;
-    host_addba_done = false;
+    for (PendingRxBa &e : pending_rx_ba) e.valid = false;
     uc_retries.clear();
     data_tx_q.clear();
     dp_noack_streak = 0u;
@@ -576,49 +582,51 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     const uint64_t now_tx = ctx.bus.now_ms();
     if (dp_tx_on) {
       dptx.tick(ctx, now_tx, mon.current_freq() >= 3000u, log);
-      if (pending_rx_ba.valid) {
-        if (dptx.ready_for(pending_rx_ba.peer)) {
-          dptx.setup_rx_ba_tid(ctx, pending_rx_ba.tid, pending_rx_ba.win, pending_rx_ba.ssn, log);
+      for (PendingRxBa &e : pending_rx_ba) {
+        if (!e.valid) continue;
+        if (dptx.ready_for(e.peer)) {
+          if (wmi_credits() == 0u) continue;
+          dptx.setup_rx_ba_tid(ctx, e.peer, e.tid, e.win, e.ssn, log);
           uint8_t aresp[33] = {};
           const uint32_t rlen = build_dot11_addba_response(
-              aresp, pending_rx_ba.peer, self_mac, pending_rx_ba.bssid, pending_rx_ba.token,
-              0u /* status=SUCCESS */, pending_rx_ba.tid, pending_rx_ba.win, 0u,
-              pending_rx_ba.amsdu);
+              aresp, e.peer, self_mac, e.bssid, e.token, 0u /* status=SUCCESS */, e.tid, e.win,
+              0u, e.amsdu);
           QueuedTx rq{};
           rq.frame.assign(aresp, aresp + rlen);
           mgmt_tx_q.push_front(std::move(rq));
           if (log) {
-            char rb[144];
+            char rb[160];
             std::snprintf(rb, sizeof(rb),
                           "radio: serve: RX ADDBA-RESP queued tok=%u tid=%u win=%u amsdu=%d ssn=%u",
-                          pending_rx_ba.token, pending_rx_ba.tid, pending_rx_ba.win,
-                          pending_rx_ba.amsdu ? 1 : 0, pending_rx_ba.ssn);
+                          e.token, e.tid, e.win, e.amsdu ? 1 : 0, e.ssn);
             log(rb);
           }
-          pending_rx_ba.valid = false;
-        } else if (now_tx - pending_rx_ba.ts_ms >= 2000u) {
-          pending_rx_ba.valid = false;
+          e.valid = false;
+        } else if (now_tx - e.ts_ms >= 2000u) {
+          e.valid = false;
         }
       }
-      if (cfg.dp_host_addba && dptx.state() == DpPeerState::Ready &&
-          (!host_addba_done || host_addba_peer != dptx.peer_mac()) && wmi_credits() > 0u) {
-        uint8_t areq[33] = {};
-        const uint32_t alen = build_dot11_addba_request(
-            areq, dptx.peer_mac(), self_mac, kAwdlBssid, 0u, 1u, 64u, 0u);
-        std::string aerr;
-        if (mon.submit_mgmt_tx_async(ctx, {areq, alen}, 0u, aerr)) {
-          host_addba_peer = dptx.peer_mac();
-          host_addba_done = true;
-          emit(log, "radio: serve: host ADDBA-REQ sent (tid=0 win=64)");
+      if (cfg.dp_host_addba && wmi_credits() > 0u) {
+        std::array<uint8_t, 6> hpeer{};
+        if (dptx.next_host_addba_peer(hpeer)) {
+          uint8_t areq[33] = {};
+          const uint32_t alen = build_dot11_addba_request(
+              areq, hpeer, self_mac, kAwdlBssid, 0u, 1u, 64u, 0u);
+          std::string aerr;
+          if (mon.submit_mgmt_tx_async(ctx, {areq, alen}, 0u, aerr)) {
+            dptx.mark_host_addba_sent(hpeer);
+            emit(log, "radio: serve: host ADDBA-REQ sent (tid=0 win=64)");
+          }
         }
       }
     }
 
+    constexpr uint32_t kMaxDpBurst = 128u;
     uint32_t dp_burst = 0u;
     bool dp_hold_retry = false;
     bool dp_hold_data = false;
     if (dp_tx_on) {
-      while (dp_burst < 64u && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
+      while (dp_burst < kMaxDpBurst && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
         const auto &fr = uc_retries.front().frame;
         if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
         std::array<uint8_t, 6> dst{};
@@ -637,7 +645,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         ++did_tx;
         ++dp_burst;
       }
-      while (dp_burst < 64u && !data_tx_q.empty()) {
+      while (dp_burst < kMaxDpBurst && !data_tx_q.empty()) {
         const auto &fr = data_tx_q.front().frame;
         if (fr.size() < 24u || (fr[4] & 0x01u) != 0u) break;
         std::array<uint8_t, 6> dst{};
@@ -658,7 +666,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         ++dp_burst;
       }
       dptx.flush_doorbell(ctx);
-      /* Never spill DP-eligible unicast frames into WMI_MGMT_TX when dp_burst hits 64. */
+      /* Never spill DP-eligible unicast frames into WMI_MGMT_TX when dp_burst hits kMaxDpBurst. */
       if (!dp_hold_retry && !uc_retries.empty() && uc_retries.front().due_ms <= now_tx) {
         const auto &fr = uc_retries.front().frame;
         if (fr.size() >= 24u && (fr[4] & 0x01u) == 0u) {
@@ -744,7 +752,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       poll_work += dptx.poll_completions(
           ctx,
           [&](bool acked, uint32_t /*reason*/, uint8_t /*try_cnt*/, uint32_t /*rate_stats*/,
-              uint8_t retries, uint64_t first_ms, std::vector<uint8_t> &&orig) {
+              uint8_t retries, uint64_t first_ms, std::span<const uint8_t> orig) {
             if (acked) {
               ++tx_ok;
               dp_noack_streak = 0u;
@@ -756,12 +764,12 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
               if (cfg.sw_retry_data && retries < kMaxUcRetries &&
                   now_d - first_ms < kUcRetryWindowMs && uc_retries.size() < 512u &&
                   orig.size() >= 24u) {
-                orig[1] |= 0x08u; /* IEEE80211_FC1_RETRY; keep seq_ctrl */
                 PendingRetry pr{};
                 pr.due_ms = now_d + kUcRetryDelayMs;
                 pr.first_ms = first_ms;
                 pr.retries = static_cast<uint8_t>(retries + 1u);
-                pr.frame = std::move(orig);
+                pr.frame.assign(orig.begin(), orig.end());
+                pr.frame[1] |= 0x08u; /* IEEE80211_FC1_RETRY; keep seq_ctrl */
                 uc_retries.push_back(std::move(pr));
               } else if (cfg.sw_retry_data) {
                 ++tx_gaveup;
@@ -784,37 +792,22 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         recover_without_rx = 0u;
       }
       std::string vdev_fault;
-      bool fw_fault = mon.consume_vdev_fault(vdev_fault);
-      if (fw_fault && vdev_fault.rfind("WMI_ROAM_EVENT", 0) == 0) {
-        /* If BMISS ever fires during an active transfer, defer the 80 ms VDEV refresh
-         * until data traffic pauses for 1.5 s (unless RX actually stalls). */
-        if (last_data_ms > 0u && now - last_data_ms < 1500u) {
-          deferred_roam_recover = true;
-          deferred_roam_reason = vdev_fault;
-          fw_fault = false;
-        }
-      }
-      if (!fw_fault && deferred_roam_recover &&
-          (last_data_ms == 0u || now - last_data_ms >= 1500u)) {
-        fw_fault = true;
-        vdev_fault = deferred_roam_reason;
-        deferred_roam_recover = false;
-      }
+      const bool fw_fault = mon.consume_vdev_fault(vdev_fault);
       const bool deaf_transfer =
-          (last_rx_total > 0u && dp_noack_streak >= 8u && now - last_rx_ms >= 3000u);
+          (last_rx_total > 0u && dp_noack_streak >= 8u && now - last_rx_ms >= 8000u);
       const bool deaf_after_recover =
-          (recover_without_rx >= 1u && now - last_recover_ms >= 15000u &&
-           now - last_rx_ms >= 15000u);
+          (recover_without_rx >= 1u && now - last_recover_ms >= 30000u &&
+           now - last_rx_ms >= 30000u);
       if (deaf_after_recover) {
-        emit(log, "radio: serve: RX remained silent 15s after VDEV recovery; "
+        emit(log, "radio: serve: RX remained silent 30s after VDEV recovery; "
                   "exiting for clean hardware reset");
         error = "persistent RX deaf after VDEV recovery";
         ok = false;
         break;
       }
       if ((fw_fault || deaf_transfer) &&
-          (last_recover_ms == 0u || now - last_recover_ms >= 10000u)) {
-        const std::string why = fw_fault ? vdev_fault : "rx-deaf + 8x dp-noack";
+          (last_recover_ms == 0u || now - last_recover_ms >= 30000u)) {
+        const std::string why = fw_fault ? vdev_fault : "rx-deaf 8s + 8x dp-noack";
         if (!fw_fault && recover_without_rx >= 1u) {
           emit(log, "radio: serve: RX remained deaf after VDEV recovery (" + why +
                         "); exiting for clean hardware reset");
@@ -823,7 +816,6 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
           break;
         }
         last_recover_ms = now;
-        deferred_roam_recover = false;
         if (!fw_fault) ++recover_without_rx;
         emit(log, "radio: serve: recovering VDEV (" + why + ") on ch=" +
                       std::to_string(cur_channel.load()));
@@ -842,7 +834,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     if (log && now - t_log >= 5000u) {
       t_log = now;
       const auto &st = mon.stats();
-      char dpb[240] = {};
+      char dpb[256] = {};
       if (dp_tx_on) {
         const auto &ds = dptx.stats();
         const uint32_t age_avg =
@@ -851,23 +843,24 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         const double ampdu_avg =
             ds.ppdu_cnt ? (static_cast<double>(ds.ampdu_frames) / ds.ppdu_cnt) : 0.0;
         std::snprintf(dpb, sizeof(dpb),
-                      " dp=%u/%llu/%llu/%llu/%llu/%u/%s(0x%X) age=%u/%u mi=%u m=%u..%u ampdu=%.1f/%u",
+                      " dp=%u/%llu/%llu/%llu/%llu/%u/%s(0x%X) p=%u age=%u/%u mi=%u m=%u..%u ampdu=%.1f/%u",
                       static_cast<unsigned>(dptx.state()),
                       static_cast<unsigned long long>(ds.sub),
                       static_cast<unsigned long long>(ds.acked),
                       static_cast<unsigned long long>(ds.noack),
                       static_cast<unsigned long long>(ds.other), ds.inflight,
-                      format_tx_rate_stats(ds.last_rate).c_str(), ds.last_rate, age_avg,
-                      ds.age_max_ms, ds.max_inflight, m_lo, ds.max_mcs, ampdu_avg, ds.max_ampdu);
+                      format_tx_rate_stats(ds.last_rate).c_str(), ds.last_rate,
+                      dptx.ready_peer_count(), age_avg, ds.age_max_ms, ds.max_inflight, m_lo,
+                      ds.max_mcs, ampdu_avg, ds.max_ampdu);
         dptx.reset_window_stats();
       }
-      char sb[640];
+      char sb[720];
       std::snprintf(sb, sizeof(sb),
                     "radio: serve: ch=%u client=%d rx_fwd=%llu rx_dfwd=%llu rx_filt=%llu "
                     "tx_sub=%llu tx_dsub=%llu tx_ok=%llu tx_noack=%llu tx_rt=%llu/%llu/%llu "
                     "tx_fail=%llu tx_drop=%llu tx_qdrop=%llu infl=%u dinfl=%u dq=%zu | "
-                    "wmi=%u rxdma=%u reo=%u reo_exc=%u wbm=%u/%u/%u rf=%u/%u bck=%u blnk=%u lrf=%u tr=%u "
-                    "bcn=%u act=%u data=%u/%u%s",
+                    "wmi=%u rxdma=%u reo=%u reo_exc=%u wbm=%u/%u/%u rf=%u/%u m0=%u m1=%u ms=%u nd=%u "
+                    "bck=%u blnk=%u lrf=%u tr=%u bcn=%u act=%u data=%u/%u%s",
                     cur_channel.load(), client_connected.load() ? 1 : 0,
                     static_cast<unsigned long long>(rx_fwd),
                     static_cast<unsigned long long>(rx_data_fwd),
@@ -885,7 +878,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
                     count_data_inflight(now), data_tx_q.size(),
                     st.wmi_mgmt_rx, st.rxdma_frames, st.reo_frames, st.reo_exc,
                     st.wbm_rx_rel, st.wbm_rx_msdu, st.wbm_rx_decoded,
-                    mon.refill_hp(), *ctx.dp.rdp_slot(160u),
+                    mon.refill_hp(), *ctx.dp.rdp_slot(160u), *ctx.dp.rdp_slot(161u),
+                    *ctx.dp.rdp_slot(169u), st.mon_status_used, dp_noack_streak,
                     st.bad_cookie, st.bad_link, st.linkret_fail, st.trunc_frames,
                     st.beacons, st.awdl_action, st.data_frames, st.awdl_data, dpb);
       const uint64_t total_rx = static_cast<uint64_t>(st.wmi_mgmt_rx) + st.rxdma_frames +
