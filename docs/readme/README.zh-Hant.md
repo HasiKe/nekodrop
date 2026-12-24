@@ -255,10 +255,6 @@
 
 歡迎加入 nekodrop 使用者 QQ 群交流與回報實機測試結果：**1137780084**
 
-<p>
-  <img src="../community/qq-group.jpg" width="240" alt="nekodrop 使用者 QQ 群 QR Code，群號 1137780084">
-</p>
-
 社群友站：[LINUX DO](https://linux.do/)。
 
 ## 貢獻者

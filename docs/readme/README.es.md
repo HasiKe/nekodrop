@@ -252,10 +252,6 @@ Más capturas y guía completa: [Cómo usar nekodrop](../USAGE.md).
 
 Únete al grupo QQ de usuarios de nekodrop para conversar y compartir registros de pruebas reales: **1137780084**
 
-<p>
-  <img src="../community/qq-group.jpg" width="240" alt="Código QR del grupo QQ de nekodrop, número 1137780084">
-</p>
-
 Enlace comunitario: [LINUX DO](https://linux.do/).
 
 ## Colaboradores

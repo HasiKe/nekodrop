@@ -252,10 +252,6 @@
 
 실기기 테스트 결과 공유 및 소통을 위한 nekodrop 사용자 QQ 그룹: **1137780084**
 
-<p>
-  <img src="../community/qq-group.jpg" width="240" alt="nekodrop QQ 그룹 QR 코드, 번호 1137780084">
-</p>
-
 커뮤니티 링크: [LINUX DO](https://linux.do/).
 
 ## 기여자

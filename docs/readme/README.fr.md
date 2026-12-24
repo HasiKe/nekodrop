@@ -252,10 +252,6 @@ Plus de captures et toutes les fonctionnalités : [Guide d'utilisation](../USAGE
 
 Rejoignez le groupe QQ des utilisateurs nekodrop pour échanger et partager vos journaux matériels : **1137780084**
 
-<p>
-  <img src="../community/qq-group.jpg" width="240" alt="QR code du groupe QQ nekodrop, numéro 1137780084">
-</p>
-
 Lien communautaire : [LINUX DO](https://linux.do/).
 
 ## Contributeurs
