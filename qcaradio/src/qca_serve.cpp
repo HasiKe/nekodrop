@@ -118,46 +118,59 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
   uint32_t handled = 0u;
   for (PendingRxBaEntry &e : entries) {
     if (!e.valid) continue;
-    const bool expired = (now_ms >= e.ts_ms && now_ms - e.ts_ms >= kRxBaTimeoutMs);
-    if (dptx.ready_for(e.peer)) {
-      if (dptx.setup_rx_ba_tid_step(ctx, e.peer, e.tid, e.win, e.ssn, e.reo_done, e.wmi_done,
-                                    log)) {
-        uint8_t aresp[33] = {};
-        const uint32_t rlen = build_dot11_addba_response(
-            aresp, e.peer, self_mac, e.bssid, e.token, 0u /* status=SUCCESS */, e.tid, e.win, 0u,
-            e.amsdu);
-        if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
-        if (log) {
-          char rb[160];
-          std::snprintf(rb, sizeof(rb),
-                        "radio: serve: RX ADDBA-RESP queued tok=%u tid=%u win=%u amsdu=%d ssn=%u",
-                        e.token, e.tid, e.win, e.amsdu ? 1 : 0, e.ssn);
-          log(rb);
-        }
-        e.valid = false;
-        ++handled;
-        continue;
+    const uint64_t cur_gen = dptx.ready_peer_gen(e.peer);
+    /* If already bound to a specific peer session and that session disconnected or rebuilt,
+     * discard the stale negotiation immediately so reset REO descriptors are never skipped. */
+    if (e.peer_gen != 0u && cur_gen != e.peer_gen) {
+      if (log) {
+        char rb[160];
+        std::snprintf(rb, sizeof(rb),
+                      "radio: serve: RX ADDBA cancelled (peer session changed) tok=%u tid=%u",
+                      e.token, e.tid);
+        log(rb);
       }
-      if (!expired) continue;
-    } else if (!expired) {
+      e.valid = false;
       continue;
     }
-    /* Timed out before both REO + WMI succeeded (or before peer became Ready):
-     * explicitly decline so the peer does not assume an active BA window. */
-    uint8_t aresp[33] = {};
-    const uint32_t rlen = build_dot11_addba_response(aresp, e.peer, self_mac, e.bssid, e.token,
-                                                     kAddbaStatusDeclined, e.tid, e.win, 0u,
-                                                     e.amsdu);
-    if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
-    if (log) {
-      char rb[176];
-      std::snprintf(rb, sizeof(rb),
-                    "radio: serve: RX ADDBA-RESP DECLINED (timeout) tok=%u tid=%u reo=%d wmi=%d",
-                    e.token, e.tid, e.reo_done ? 1 : 0, e.wmi_done ? 1 : 0);
-      log(rb);
+    /* Check the 2 s negotiation deadline BEFORE attempting setup so an expired request
+     * always gets declined even if credits/ring space return after the deadline. */
+    const bool expired = (now_ms >= e.ts_ms && now_ms - e.ts_ms >= kRxBaTimeoutMs);
+    if (expired) {
+      uint8_t aresp[33] = {};
+      const uint32_t rlen = build_dot11_addba_response(aresp, e.peer, self_mac, e.bssid, e.token,
+                                                       kAddbaStatusDeclined, e.tid, e.win, 0u,
+                                                       e.amsdu);
+      if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
+      if (log) {
+        char rb[176];
+        std::snprintf(rb, sizeof(rb),
+                      "radio: serve: RX ADDBA-RESP DECLINED (timeout) tok=%u tid=%u reo=%d wmi=%d",
+                      e.token, e.tid, e.reo_done ? 1 : 0, e.wmi_done ? 1 : 0);
+        log(rb);
+      }
+      e.valid = false;
+      ++handled;
+      continue;
     }
-    e.valid = false;
-    ++handled;
+    if (cur_gen == 0u) continue;
+    if (e.peer_gen == 0u) e.peer_gen = cur_gen;
+    if (dptx.setup_rx_ba_tid_step(ctx, e.peer, e.tid, e.win, e.ssn, e.reo_done, e.wmi_done,
+                                  log)) {
+      uint8_t aresp[33] = {};
+      const uint32_t rlen = build_dot11_addba_response(
+          aresp, e.peer, self_mac, e.bssid, e.token, 0u /* status=SUCCESS */, e.tid, e.win, 0u,
+          e.amsdu);
+      if (queue_mgmt_front) queue_mgmt_front(std::vector<uint8_t>(aresp, aresp + rlen));
+      if (log) {
+        char rb[160];
+        std::snprintf(rb, sizeof(rb),
+                      "radio: serve: RX ADDBA-RESP queued tok=%u tid=%u win=%u amsdu=%d ssn=%u",
+                      e.token, e.tid, e.win, e.amsdu ? 1 : 0, e.ssn);
+        log(rb);
+      }
+      e.valid = false;
+      ++handled;
+    }
   }
   return handled;
 }
@@ -563,6 +576,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
         slot->ts_ms = now_ba;
         slot->reo_done = false;
         slot->wmi_done = false;
+        slot->peer_gen = dptx.ready_peer_gen(areq.src);
       }
     }
     if (have_filter) {
@@ -654,7 +668,11 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     data_tx_q.clear();
     dp_noack_streak = 0u;
     dp_stuck_warned = false;
-    if (dp_tx_on) dptx.reset_peer(ctx, why, log);
+    if (dp_tx_on && !dptx.reset_peer(ctx, why, log)) {
+      rerr = "DP TX peers or inflight DMA slots did not drain cleanly (infl=" +
+             std::to_string(dptx.stats().inflight) + "); hardware reset required";
+      return false;
+    }
     mon.teardown(ctx, log);
     mon.clear_vdev_fault();
     if (!mon.setup_vdev(ctx, cur_channel.load(), vtype, mac, kAwdlBssid,

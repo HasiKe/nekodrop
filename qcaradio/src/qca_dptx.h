@@ -192,6 +192,7 @@ public:
    * Returns true if the peer is Ready for submit(); otherwise starts/advances async setup. */
   bool ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t now_ms, const LogFn &log = {});
   bool ready_for(const std::array<uint8_t, 6> &dst_mac) const;
+  uint64_t ready_peer_gen(const std::array<uint8_t, 6> &dst_mac) const;
   DpSubmitResult submit_ex(PostReadyContext &ctx, std::span<const uint8_t> dot11_frame,
                            uint8_t retries, uint64_t first_ms, uint64_t now_ms, std::string &error,
                            const LogFn &log = {});
@@ -207,7 +208,9 @@ public:
                        uint16_t ba_win_sz, uint16_t ssn, const LogFn &log = {});
   uint32_t oldest_inflight_age_ms(uint64_t now_ms) const;
   void tick(PostReadyContext &ctx, uint64_t now_ms, bool is_5ghz, const LogFn &log = {});
-  void reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log = {});
+  /* Deletes active peers and drains completions. Returns true ONLY when every mapped peer
+   * was deleted & unmapped cleanly and zero DMA slots remain in flight. */
+  bool reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log = {});
   void teardown(PostReadyContext &ctx, const LogFn &log = {});
 
   DpPeerState state() const;
@@ -242,6 +245,7 @@ private:
   struct PeerEntry {
     DpPeerState state = DpPeerState::Idle;
     std::array<uint8_t, 6> mac{};
+    uint64_t peer_gen = 0;
     uint64_t state_ts_ms = 0;
     uint64_t last_tx_ms = 0;
     uint64_t fail_cooldown_until_ms = 0;
@@ -264,11 +268,10 @@ private:
   int find_peer_idx(const std::array<uint8_t, 6> &mac) const;
   int find_ready_peer_idx(const std::array<uint8_t, 6> &mac) const;
   void refresh_stats_peer_id();
-  void start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx, const char *why, uint64_t now_ms,
+  bool start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx, const char *why, uint64_t now_ms,
                          const LogFn &log);
   void tick_peer(PostReadyContext &ctx, uint32_t slot_idx, uint64_t now_ms, bool is_5ghz,
                  uint32_t &burst_sent, const LogFn &log);
-  void reset_peer_slots();
 
   bool _inited = false;
   DpTxConfig _cfg{};
@@ -289,6 +292,7 @@ private:
   uint32_t _pending_doorbell = 0;
 
   std::array<PeerEntry, kMaxPeers> _peers{};
+  uint64_t _next_peer_gen = 1;
   uint64_t _last_done_ms = 0;
   uint32_t _last_ppdu_tsf = 0;
   uint32_t _cur_ampdu_run = 0;

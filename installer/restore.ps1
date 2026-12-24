@@ -213,6 +213,44 @@ function Get-RestoreBindPlan($Device, [string[]]$NekodropPublishedInfs = @()) {
   }
 }
 
+# Evaluates the post-restore driver state. Reports success ONLY when the target
+# device is still present, running a non-proxy vendor service, and Status is OK.
+function Get-RestoreOutcome($Device, [string]$Service, $Profile) {
+  $svc = "$Service".Trim()
+  $status = if ($Device) { "$($Device.Status)".Trim() } else { '' }
+  $vendorName = if ($Profile -and $Profile.Name) { $Profile.Name } else { 'the vendor' }
+  $hint = if ($Profile -and $Profile.DownloadHint) { $Profile.DownloadHint } else { 'your PC maker or Windows Update' }
+  if (-not $Device) {
+    return [pscustomobject]@{
+      Succeeded = $false
+      Reason    = 'missing'
+      Message   = 'The target Wi-Fi adapter is not present (unplugged or disabled), so Windows Wi-Fi driver recovery could not be confirmed.'
+    }
+  }
+  if ($svc -and ($ProxyServices -contains $svc)) {
+    $msg = if ($Profile -and $Profile.VendorId -eq '8086') {
+      'The card is still not on Intel''s driver. Restart the PC; if Wi-Fi is still missing, install Intel''s Wi-Fi driver from intel.com or Windows Update.'
+    } else {
+      "The card is still not on $vendorName's driver. Restart the PC; if Wi-Fi is still missing, install $vendorName's Wi-Fi driver from $hint."
+    }
+    return [pscustomobject]@{ Succeeded = $false; Reason = 'proxy'; Message = $msg }
+  }
+  if (-not $svc -or ($status -ne 'OK')) {
+    $svcLabel = if ($svc) { $svc } else { 'none' }
+    $stLabel = if ($status) { $status } else { 'unknown' }
+    return [pscustomobject]@{
+      Succeeded = $false
+      Reason    = 'driver-error'
+      Message   = "The Windows Wi-Fi driver did not start cleanly (service: $svcLabel, status: $stLabel). Restart the PC; if Wi-Fi is still missing, install $vendorName's Wi-Fi driver from $hint."
+    }
+  }
+  return [pscustomobject]@{
+    Succeeded = $true
+    Reason    = 'ok'
+    Message   = 'Done: the Windows Wi-Fi driver is running again (network connectivity is checked separately). A restart is not needed, but does no harm.'
+  }
+}
+
 $RestoreNativeCode = @'
 using System;
 using System.Runtime.InteropServices;
@@ -752,6 +790,19 @@ if ($SelfTest) {
       $fail += 'BindInstance must fail closed for a missing device instance'
     }
   }
+  # 9g. Post-restore outcome verification: never claim success on Error, empty service,
+  #     proxy service, or unplugged/missing target.
+  $qcaProfile = Get-VendorProfile '17CB'
+  $outOk = Get-RestoreOutcome $qcaANative 'qcwlan' $qcaProfile
+  if (-not $outOk.Succeeded -or $outOk.Reason -ne 'ok') { $fail += "healthy qcwlan OK should succeed: $($outOk | Out-String)" }
+  $outErr = Get-RestoreOutcome $qcaAErr 'qcwlan' $qcaProfile
+  if ($outErr.Succeeded -or $outErr.Reason -ne 'driver-error') { $fail += "qcwlan with Status=Error must not report success: $($outErr | Out-String)" }
+  $outNoSvc = Get-RestoreOutcome (Dev $qcaAId '' 'oem28.inf' 'Qualcomm Technologies, Inc.' 'Qualcomm FastConnect 7800' 'OK') '' $qcaProfile
+  if ($outNoSvc.Succeeded -or $outNoSvc.Reason -ne 'driver-error') { $fail += "empty service must not report success: $($outNoSvc | Out-String)" }
+  $outProxy = Get-RestoreOutcome $qcaBProxy 'WUDFRd' $qcaProfile
+  if ($outProxy.Succeeded -or $outProxy.Reason -ne 'proxy') { $fail += "proxy service WUDFRd must not report success: $($outProxy | Out-String)" }
+  $outMissing = Get-RestoreOutcome $null '' $qcaProfile
+  if ($outMissing.Succeeded -or $outMissing.Reason -ne 'missing') { $fail += "missing/unplugged target must report failure: $($outMissing | Out-String)" }
 
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
   Write-Host 'restore.ps1 self-test: target resolution, multi-vendor driver selection and poisoned-INF guards passed'
@@ -943,20 +994,19 @@ if (-not $after -and $dev -and (-not $bindPlan -or $bindPlan.Mode -ne 'instance'
     $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).Key -eq $busInfo.Key
   } | Select-Object -First 1
 }
-if ($after) {
-  $afterBus = Get-BusVendorDevice $after.InstanceId
-  $afterProfile = Get-VendorProfile $(if ($afterBus) { $afterBus.VendorId } else { '' })
-  $service = (Get-PnpDeviceProperty -InstanceId $after.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
-  "Wi-Fi card: $($after.FriendlyName), driver service $service, status $($after.Status)"
-  if ($service -in $ProxyServices) {
-    if ($afterProfile.VendorId -eq '8086') {
-      'The card is still not on Intel''s driver. Restart the PC; if Wi-Fi is still missing, install Intel''s Wi-Fi driver from intel.com or Windows Update.'
-    } else {
-      "The card is still not on $($afterProfile.Name)'s driver. Restart the PC; if Wi-Fi is still missing, install $($afterProfile.Name)'s Wi-Fi driver from $($afterProfile.DownloadHint)."
-    }
+if ($dev) {
+  $afterProfile = if ($after) {
+    $afterBus = Get-BusVendorDevice $after.InstanceId
+    Get-VendorProfile $(if ($afterBus) { $afterBus.VendorId } else { '' })
   } else {
-    'Done: Windows Wi-Fi is back. A restart is not needed, but does no harm.'
+    $profile
   }
+  $service = if ($after) { (Get-PnpDeviceProperty -InstanceId $after.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data } else { '' }
+  if ($after) {
+    "Wi-Fi card: $($after.FriendlyName), driver service $service, status $($after.Status)"
+  }
+  $outcome = Get-RestoreOutcome $after "$service" $afterProfile
+  $outcome.Message
 }
 if ($Uninstall) {
   $un = Join-Path $env:ProgramFiles 'nekodrop\uninstall.ps1'

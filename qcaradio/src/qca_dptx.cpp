@@ -739,6 +739,7 @@ void QcaDpTxSession::on_htt_event(std::span<const uint8_t> body, const LogFn &lo
         p.hw_peer_id = ev.hw_peer_id;
         p.ast_hash = ev.ast_hash;
         p.peer_mapped = true;
+        p.peer_gen = _next_peer_gen++;
         _stats.peer_id = ev.peer_id;
         if (log) {
           char b[144];
@@ -891,15 +892,12 @@ bool QcaDpTxSession::ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t
   return false;
 }
 
-void QcaDpTxSession::reset_peer_slots() {
-  for (Slot &s : _slots) {
-    s.busy = false;
-    s.orig.clear();
-  }
-  _stats.inflight = 0u;
+uint64_t QcaDpTxSession::ready_peer_gen(const std::array<uint8_t, 6> &dst_mac) const {
+  const int idx = find_ready_peer_idx(dst_mac);
+  return (idx >= 0) ? _peers[static_cast<size_t>(idx)].peer_gen : 0u;
 }
 
-void QcaDpTxSession::start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx, const char *why,
+bool QcaDpTxSession::start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx, const char *why,
                                        uint64_t now_ms, const LogFn &log) {
   PeerEntry &p = _peers[slot_idx];
   const bool wait_unmap = p.peer_mapped && p.peer_id != 0xFFFFu;
@@ -941,6 +939,7 @@ void QcaDpTxSession::start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx,
     _have_ppdu_tsf = false;
     _cur_ampdu_run = 0u;
   }
+  return sent;
 }
 
 void QcaDpTxSession::tick_peer(PostReadyContext &ctx, uint32_t slot_idx, uint64_t now_ms,
@@ -1439,9 +1438,10 @@ bool QcaDpTxSession::setup_rx_ba_tid_step(PostReadyContext &ctx,
         uint8_t *ent = reo->buf.cpu + static_cast<size_t>(reo->hp) * 4u;
         build_hal_reo_update_rx_queue(ent, qpa, win, ssn);
         ctx.dma.barrier();
-        reo->hp = next_hp;
-        ctx.bus.write32(DpRuntime::kHalShadowBase + 4u * reo->shadow, reo->hp);
-        reo_done = true;
+        if (ctx.bus.write32(DpRuntime::kHalShadowBase + 4u * reo->shadow, next_hp)) {
+          reo->hp = next_hp;
+          reo_done = true;
+        }
       }
     }
     if (!reo_done) return false;
@@ -1487,16 +1487,19 @@ uint32_t QcaDpTxSession::oldest_inflight_age_ms(uint64_t now_ms) const {
   return oldest;
 }
 
-void QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log) {
-  if (!_inited) return;
+bool QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log) {
+  if (!_inited) return true;
   const uint64_t t0 = ctx.bus.now_ms();
+  bool all_delete_sent = true;
   for (uint32_t i = 0u; i < kMaxPeers; ++i) {
     PeerEntry &p = _peers[i];
     p.fail_cooldown_until_ms = 0u;
     if (p.state == DpPeerState::WaitPeerMap || p.state == DpPeerState::WaitDefaultRoute ||
         p.state == DpPeerState::WaitTidSetup || p.state == DpPeerState::WaitAssocConf ||
         p.state == DpPeerState::WaitAuthorize || p.state == DpPeerState::Ready) {
-      if (!ctx.is_fw_crashed()) start_delete_peer(ctx, i, why, t0, log);
+      if (ctx.is_fw_crashed() || !start_delete_peer(ctx, i, why, t0, log)) {
+        all_delete_sent = false;
+      }
     }
   }
   auto any_deleting = [&]() -> bool {
@@ -1505,23 +1508,24 @@ void QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const Lo
     }
     return false;
   };
-  while (any_deleting() && !ctx.is_fw_crashed() && ctx.bus.now_ms() - t0 < 500u) {
+  while ((any_deleting() || _stats.inflight > 0u) && !ctx.is_fw_crashed() &&
+         ctx.bus.now_ms() - t0 < 500u) {
     ctx.poll_ce([&](uint32_t id, std::span<const uint8_t> body) { on_wmi_event(id, body, log); });
     poll_completions(ctx, {}, log);
     ctx.bus.sleep_ms(2u);
   }
   poll_completions(ctx, {}, log);
-  /* Only reclaim busy DMA slots once hardware has confirmed peer unmap (or all slots drained);
-   * if hardware is still potentially reading an unreturned slot, keep it reserved until reset. */
-  if (!any_deleting() && !ctx.is_fw_crashed()) {
-    reset_peer_slots();
-  }
+  const bool clean_drain =
+      all_delete_sent && !any_deleting() && !ctx.is_fw_crashed() && (_stats.inflight == 0u);
+  /* Busy DMA slots are NEVER forcibly reclaimed here: only real WBM completions free a slot.
+   * Returning false tells callers to abort soft VDEV rebuild and perform a full HW reset. */
   for (PeerEntry &p : _peers) {
     p = PeerEntry{};
   }
   _stats.peer_id = 0xFFFFu;
   _have_ppdu_tsf = false;
   _cur_ampdu_run = 0u;
+  return clean_drain;
 }
 
 void QcaDpTxSession::teardown(PostReadyContext &ctx, const LogFn &log) {

@@ -88,6 +88,7 @@ struct PendingRxBaEntry {
   uint64_t ts_ms = 0;
   bool reo_done = false;
   bool wmi_done = false;
+  uint64_t peer_gen = 0;
 };
 
 uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
