@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Owned, native feedback dialog. No networking until the explicit submit action.
+use crate::*;
+use std::sync::Arc;
+use crate::input::Edit;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn tr(zh: &'static str, en: &'static str) -> &'static str {
+    if L::code().starts_with("zh") { zh } else { en }
+}
+
+struct Form {
+    fields: [Entity<Edit>; 3],
+    photos: Vec<Arc<Image>>,
+    attachments: Vec<String>,
+    diagnostics: Value,
+    ai: bool,
+    preview: bool,
+    busy: bool,
+    message: String,
+    receipt: Option<String>,
+    pending: Option<Vec<u8>>,
+    id: String,
+    key: String,
+}
+
+fn background<T: Send + 'static>(
+    cx: &mut Context<Form>,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut Form, T) + 'static,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || { let _ = tx.send(work()); });
+    cx.spawn(async move |weak, cx| {
+        let value = rx.await;
+        let _ = weak.update(cx, |s, cx| {
+            s.busy = false;
+            s.message.clear();
+            match value {
+                Ok(result) => done(s, result),
+                Err(_) => s.message = L::t("about.failed"),
+            }
+            cx.notify();
+        });
+    }).detach();
+}
+
+pub(super) fn open(ui: &mut Ui, owner: &mut Window, cx: &mut Context<Ui>) {
+    let Some(live) = ui.live.clone() else { return };
+    let handle = placement::handle(owner);
+    let pos = Bounds::new(owner.bounds().center() - point(px(262.), px(284.)), size(px(524.), px(568.)));
+    let result = cx.open_window(WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(pos)),
+        titlebar: None, is_resizable: false, is_minimizable: false,
+        kind: WindowKind::PopUp, ..Default::default()
+    }, move |win, cx| {
+        if let Some(rect) = chrome::owned_dialog_rect(handle, 524, 568) {
+            placement::place(win, rect);
+        }
+        placement::install_caption(win, false, false);
+        win.set_window_title(&L::t("about.bug"));
+        cx.new(|cx| {
+            cx.on_release(move |_: &mut Form, _| chrome::set_owner_enabled(handle, true)).detach();
+            let fields: [_; 3] = std::array::from_fn(|_| {
+                let f = Edit::make(cx, String::new(), false);
+                f.update(cx, |e, _| e.limit = Some(800));
+                f
+            });
+            fields[0].read(cx).focus.as_ref().unwrap().focus(win);
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            live.send(live::Action::Feedback(tx));
+            background(cx, move || {
+                let mut data = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_|
+                    json!({"schema":1,"version":nekodrop_core::APP_VERSION,"snapshot_unavailable":true}));
+                data["system"] = live::mcp::feedback_system();
+                data
+            }, |s, data| s.diagnostics = data);
+            let random = || uuid::Uuid::new_v4().simple().to_string();
+            Form {
+                fields, attachments: vec![], photos: vec![], diagnostics: Value::Null,
+                preview: false, ai: false, busy: true, receipt: None, pending: None,
+                message: tr("正在整理诊断记录…","Collecting diagnostics…").into(),
+                id: random(), key: random() + &random(),
+            }
+        })
+    });
+    if result.is_ok() { chrome::set_owner_enabled(handle, false); }
+    else { ui.prefs.message = L::t("about.failed"); }
+}
+
+fn pick() -> Result<Option<Vec<u8>>, ()> {
+    use std::io::Read;
+    let Some(path) = rfd::FileDialog::new().add_filter("PNG / JPEG / WebP", &["png","jpg","jpeg","webp"]).pick_file()
+        else { return Ok(None) };
+    let mut data = Vec::new();
+    std::fs::File::open(path).map_err(|_| ())?.take(16_777_217).read_to_end(&mut data).map_err(|_| ())?;
+    if data.len() > 16_777_216 { return Err(()); }
+    let mut reader = ::image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(|_| ())?;
+    if !matches!(reader.format(), Some(::image::ImageFormat::Png | ::image::ImageFormat::Jpeg | ::image::ImageFormat::WebP)) {
+        return Err(());
+    }
+    let mut limits = ::image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 << 20);
+    reader.limits(limits);
+    let picture = reader.decode().map_err(|_| ())?;
+    for size in [1600, 1024] {
+        let mut out = vec![];
+        let rgb = picture.thumbnail(size, size).to_rgb8();
+        ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&rgb).map_err(|_| ())?;
+        if out.len() <= 1_048_576 { return Ok(Some(out)); }
+    }
+    Err(())
+}
+
+fn send(body: Vec<u8>) -> Result<(), u16> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| 0u16)?;
+    rt.block_on(async {
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45))
+            .build().map_err(|_| 0u16)?;
+        for attempt in 0..3 {
+            if attempt != 0 { tokio::time::sleep(Duration::from_secs(1 << attempt)).await; }
+            if let Ok(r) = client.post("https://nekodrop.studiozhe.com/api/feedback/submit")
+                .header("Content-Type", "application/json").body(body.clone()).send().await {
+                if r.status().is_client_error() { return Err(r.status().as_u16()); }
+                if r.status().is_success() {
+                    if let Ok(bytes) = r.bytes().await {
+                        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["ok"] == true) { return Ok(()); }
+                    }
+                }
+            }
+        }
+        Err(0)
+    })
+}
+
+impl Form {
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.diagnostics.is_null() { return; }
+        if self.pending.is_none() {
+            let fields = self.fields.each_ref().map(|f| f.read(cx).text.trim().to_string());
+            if fields[0].is_empty() {
+                self.message = tr("请填写问题描述","Describe the problem first").into();
+                cx.notify();
+                return;
+            }
+            self.pending = serde_json::to_vec(&json!({
+                "id":self.id,"key":self.key,"fields":fields,"ai":self.ai,
+                "logs":self.diagnostics,"images":self.attachments
+            })).ok();
+        }
+        let Some(body) = self.pending.clone() else { return };
+        self.busy = true;
+        self.message = tr("正在上传，请勿关闭窗口…","Uploading — keep this window open…").into();
+        cx.notify();
+        background(cx, move || send(body), |s, result| match result {
+            Ok(()) => {
+                s.receipt = Some(format!("{}feedback/#{}.{}", super::SITE, s.id, s.key));
+                s.pending = None;
+            }
+            Err(status) => {
+                if status != 0 { s.pending = None; }
+                s.message = match status {
+                    429 => tr("提交过于频繁，请稍后再试","Rate limited. Try later."),
+                    0 => tr("结果未知，请重试原提交","No receipt. Retry same report."),
+                    _ => tr("未提交，请检查内容或稍后再试","Check report or retry later."),
+                }.into();
+            }
+        });
+    }
+}
+
+impl Render for Form {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut d = div().size_full().relative().bg(material::background(w, cx)).font_family(ui_face())
+            .child(at(0.,0.,480.,42.).window_control_area(WindowControlArea::Drag))
+            .child(strong(txt(20.,21.,438.,L::t("about.bug"),14.,INK)))
+            .child(at(0.,42.,524.,1.).bg(rgb(EDGE)))
+            .child(click(at(481.,0.,43.,42.).child(icon(20.,21.,"\u{e8bb}",11.,SUB)),1,cx,|_,w,_|w.remove_window()));
+        if let Some(link) = self.receipt.clone() {
+            let copy = link.clone();
+            return d.child(icon(34.,100.,"\u{e73e}",24.,TEAL))
+                .child(strong(txt(58.,100.,418.,tr("已收到你的反馈","Report received"),19.,INK)))
+                .child(txt(20.,157.,484.,format!("#{}",self.id),14.,INK))
+                .child(at(20.,190.,484.,90.).text_color(rgb(SUB)).text_size(px(14.)).child(tr(
+                    "关闭前请保存私密链接，凭链接可查询进度和维护者回复。请勿公开分享。","Save the private link before closing. Anyone with it can see progress and maintainer replies.")))
+                .child(click(button(20.,292.,216.,38.,tr("复制私密链接","Copy private link"),false),2,cx,move |s,_,cx|{
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    s.message = tr("已复制","Copied").into();
+                    cx.notify();
+                }))
+                .child(click(button(246.,292.,220.,38.,tr("查询进度","Track progress"),true),3,cx,move |_,_,cx|cx.open_url(&link)))
+                .child(txt(20.,360.,484.,self.message.clone(),13.,TEAL));
+        }
+        if self.preview {
+            let logs = serde_json::to_string_pretty(&self.diagnostics).unwrap_or_default();
+            return d.child(at(16.,54.,492.,445.).id("bug-log").overflow_y_scroll().overflow_x_scroll()
+                .text_color(rgb(INK)).text_size(px(12.)).line_height(px(17.)).child(logs.clone()))
+                .child(click(button(20.,514.,200.,36.,tr("复制记录","Copy diagnostics"),false),4,cx,move |_,_,cx|{
+                    cx.write_to_clipboard(ClipboardItem::new_string(logs.clone()));
+                }))
+                .child(click(button(350.,514.,154.,36.,tr("返回","Back"),true),5,cx,|s,_,cx|{
+                    s.preview = false; cx.notify();
+                }));
+        }
+        let labels = [tr("遇到了什么问题？ *","What went wrong? *"),tr("复现步骤 / 对端设备","Steps to reproduce / peer device"),tr("预期结果 / 其他信息","Expected result / extra details")];
+        for (i, label) in labels.into_iter().enumerate() {
+            let y = 63. + i as f32 * 68.;
+            d = d.child(txt(20.,y,484.,label,13.,INK))
+                .child(at(20.,y+13.,484.,36.).child(self.fields[i].clone()));
+        }
+        d = d.child(click(button(20.,263.,164.,38.,format!("{}  {}/3",tr("添加截图","Screenshot"),self.photos.len()),false),6,cx,|s,_,cx|{
+            if s.photos.len() >= 3 { return; }
+            s.busy = true; cx.notify();
+            background(cx, pick, |s, result| match result {
+                Ok(Some(bytes)) => {
+                    s.attachments.push(STANDARD.encode(&bytes));
+                    s.photos.push(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)));
+                }
+                Ok(None) => (),
+                Err(_) => s.message = tr("请选用较小的 PNG/JPG/WebP","Choose a smaller PNG/JPG/WebP").into(),
+            });
+        }));
+        for (i, p) in self.photos.iter().enumerate() {
+            d = d.child(click(at(201.+i as f32*98.,254.,88.,54.).child(img(p.clone()).size_full())
+                .child(at(68.,0.,20.,20.).rounded(px(10.)).bg(rgb(CARD)).child(icon(10.,10.,"\u{e8bb}",10.,INK))),
+                10+i,cx,move |s,_,cx|{ s.photos.remove(i); s.attachments.remove(i); cx.notify(); }));
+        }
+        d = d.child(at(20.,321.,484.,1.).bg(rgb(EDGE)))
+            .child(txt(20.,351.,280.,tr("已附带脱敏诊断日志","Diagnostic logs attached"),13.,INK))
+            .child(click(button(326.,333.,178.,34.,tr("预览诊断日志","Review logs"),false),7,cx,|s,_,cx|{
+                s.preview = true; cx.notify();
+            }))
+            .child(at(20.,379.,484.,56.).text_color(rgb(SUB)).text_size(px(12.)).line_height(px(17.)).child(tr(
+                "提交将把描述、诊断记录和截图发送至 NekoDrop 官网（Cloudflare），供授权维护者排查。记录保留 90 天，截图 30 天。请先遮挡个人信息。",
+                "Send text, logs and screenshots via Cloudflare to NekoDrop maintainers. Reports: 90 days; images: 30 days. Hide personal details first.")))
+            .child(click(at(20.,438.,484.,54.)
+                .child(icon(10.,15.,if self.ai {"\u{e73d}"} else {"\u{e739}"},15.,TEAL))
+                .child(at(28.,5.,456.,46.).text_color(rgb(INK)).text_size(px(12.)).line_height(px(17.)).child(tr(
+                    "允许 Cloudflare AI 分析全部描述、日志和截图，并检索相似反馈（可选）",
+                    "Allow Cloudflare AI to analyze all text, logs and images, and retrieve similar reports (optional)"))),8,cx,|s,_,cx|{
+                    s.ai = !s.ai; cx.notify();
+                }));
+        if self.busy || self.pending.is_some() {
+            d = d.child(at(0.,43.,524.,450.).bg(rgb(BG)).occlude()
+                .child(txt(20.,190.,484.,self.message.clone(),14.,INK)));
+        }
+        d = d.child(txt(20.,532.,310.,self.message.clone(),12.,SUB));
+        if !self.busy {
+            d = d.child(click(button(340.,513.,164.,38.,if self.pending.is_some() {tr("重试","Retry")} else {tr("确认提交","Submit report")},true),9,cx,|s,_,cx|s.submit(cx)));
+        }
+        d
+    }
+}
+

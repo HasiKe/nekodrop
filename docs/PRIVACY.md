@@ -1,8 +1,13 @@
 # Privacy / 隐私说明
 
-**nekodrop does not collect telemetry and has no server of its own.** It does not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The connections it can make are listed below.
+**nekodrop does not automatically upload diagnostics.** It does not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The connections it can make are listed below.
 
-**nekodrop 不收集任何遥测数据，也没有自己的服务器。** 除非用户（或安装、操作它的人）明确要求，它不会把任何信息发送到其他联网系统。它可能建立的所有连接全部列在下面。
+**nekodrop 不会自动上传诊断数据。** 除非用户（或安装、操作它的人）明确要求，它不会把任何信息发送到其他联网系统。它可能建立的所有连接全部列在下面。
+
+## Bug 反馈 / Bug reports
+仅在反馈窗口点击确认提交时，描述、结构化诊断（包括设备和驱动、传输事件、错误分类）和选定的截图才会通过 HTTPS 发送到官网 Cloudflare 服务，供 GitHub 白名单维护者使用。提交前请预览日志并遮挡敏感内容。仅单独勾选才允许使用 Workers AI 分析文字、日志和截图，以及检索相似反馈。D1 反馈有效期 90 天，私有 R2 截图 30 天；过期后停止提供访问，按请求清理数据库。请私下保存查询链接，持有人可查状态和公开回复。管理者可导出副本，导出不受服务端过期控制。
+
+Only explicit submission sends your text, structured diagnostics (hardware, drivers, transfer events and error categories) and selected images over HTTPS to our Cloudflare service for allowlisted maintainers. Inspect logs and hide sensitive details first. Workers AI processing of text, logs and images and similar-case retrieval require separate opt-in. Reports expire in 90 days and private images in 30; expired records are inaccessible and database cleanup runs on requests. Keep the receipt private: its holder can see status and public replies. Maintainer exports are outside server retention controls.
 
 ## English
 

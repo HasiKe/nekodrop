@@ -267,6 +267,7 @@ impl Access {
             "service.log" => "service",
             "protocol.log" | "protocol.failed" | "protocol.stopped" | "protocol.event" => {
                 let Some(p) = v["protocol"].as_str().and_then(|id| {
+                    if id == "mtav1" { return Some("mtav1"); }
                     nekodrop_transfer::tuning::PROTOCOLS
                         .into_iter()
                         .find(|p| *p == id)
@@ -379,6 +380,27 @@ impl Access {
         groups.truncate(32);
         data["log_window"] = window;
         data["recent_diagnostics"] = Value::Array(groups);
+    }
+    pub(in crate::live) fn note_feedback_gap(&mut self) {
+        self.dropped += 1;
+    }
+    pub(in crate::live) fn feedback_snapshot(&self, s: &Snapshot, trace: &TransferTrace) -> Value {
+        let at = now();
+        let mut data = json!({
+            "schema":1, "version":nekodrop_core::APP_VERSION, "unix_ms":at,
+            "radio":radio(&s.wifi), "online":s.online, "device_count":s.devices.len(),
+            "error_present":!s.error.is_empty(), "lost_windows":self.dropped,
+            "preview_updates":s.update_preview, "samples":self.samples,
+            "active_protocols":s.protocols.iter().filter(|p| p.as_str()=="mtav1" || nekodrop_transfer::tuning::PROTOCOLS.contains(&p.as_str())).collect::<Vec<_>>(),
+            "trace":trace.entries.iter().rev().collect::<Vec<_>>(),
+            "log_entries":self.logs.iter().rev().filter(|x|at.saturating_sub(x.at)<=HOUR)
+                .take(512).map(Log::value).collect::<Vec<_>>()
+        });
+        self.diagnostic_window(&mut data);
+        data["recent_failures"] = history(&s.history, &json!({"status":"failed","limit":50}))
+            .unwrap_or_default()["entries"].clone();
+        data["log_entries_omitted"] = json!(data["log_window"]["events"].as_u64().unwrap_or(0).saturating_sub(512));
+        data
     }
     pub(super) fn query_logs(&self, args: &Value) -> Result<Value, &'static str> {
         let source = filter(args, "source")?;
