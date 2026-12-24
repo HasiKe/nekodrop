@@ -1140,7 +1140,7 @@ fn run_send_job(
     } else {
         Duration::from_secs(3)
     };
-    let ap = match WifiDirectAp::start_with_retry(&req_ssid, &req_psk, &cancel, retry_window) {
+    let mut ap = match WifiDirectAp::start_with_retry(&req_ssid, &req_psk, &cancel, retry_window) {
         Ok(ap) => ap,
         Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
         Err(e) => return SendOutcome::Failed(e),
@@ -1158,13 +1158,19 @@ fn run_send_job(
     let Some(go_index) = adapter.if_index else {
         return SendOutcome::Failed("Wi-Fi Direct interface unavailable".into());
     };
+    ap.remember_interface(go_index, &local_mac);
+    let group_mac = local_mac.clone();
     *stage = "server";
     let server = match SenderServer::start(
         device_name,
         sender_id.clone(),
         prepared,
         &adapter.ipv4_addrs,
-        Arc::new(move |local| super::wfd::is_go_address(&list_wifi_adapters(), go_index, local)),
+        Arc::new(move |local| {
+            let adapters = list_wifi_adapters();
+            super::wfd::is_go_address(&adapters, go_index, local)
+                && adapters.iter().any(|a| a.if_index == go_index && a.mac.as_ref() == Some(&group_mac))
+        }),
         Arc::clone(&cancel),
         Arc::new(move |done, total| {
             send_event(

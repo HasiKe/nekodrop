@@ -53,11 +53,22 @@ pub struct WifiDirectAp {
     listener: Option<WiFiDirectConnectionListener>,
     conn_token: Option<EventRegistrationToken>,
     accepted_peers: Arc<Mutex<Vec<WiFiDirectDevice>>>,
+    owned_interface: Option<(u32, String)>,
     pub ssid: String,
     pub psk: String,
 }
 
 type StatusSignal = Arc<(Mutex<(bool, Option<WiFiDirectError>)>, Condvar)>;
+
+// Windows can keep the previous GO up briefly after Stop. Keep only its
+// interface identity, never credentials, and only for this worker process.
+struct RecentGroup {
+    index: u32,
+    mac: String,
+    stopped: Instant,
+}
+
+static LAST_GROUP: Mutex<Option<RecentGroup>> = Mutex::new(None);
 
 impl WifiDirectAp {
     pub fn start_with_retry(
@@ -137,11 +148,16 @@ impl WifiDirectAp {
             listener,
             conn_token,
             accepted_peers,
+            owned_interface: None,
             ssid: ssid.to_owned(),
             psk: psk.to_owned(),
         };
         ap.wait_until_started(&signal)?;
         Ok(ap)
+    }
+
+    pub fn remember_interface(&mut self, index: u32, mac: &str) {
+        self.owned_interface = Some((index, mac.to_owned()));
     }
 
     fn wait_until_started(&mut self, signal: &StatusSignal) -> Result<(), String> {
@@ -188,7 +204,13 @@ impl Drop for WifiDirectAp {
             guard.clear();
         }
         let _ = self.publisher.RemoveStatusChanged(self.status_token);
-        let _ = self.publisher.Stop();
+        if self.publisher.Stop().is_ok() {
+            if let Some((index, mac)) = self.owned_interface.take() {
+                if let Ok(mut last) = LAST_GROUP.lock() {
+                    *last = Some(RecentGroup { index, mac, stopped: Instant::now() });
+                }
+            }
+        }
     }
 }
 
@@ -331,17 +353,43 @@ pub fn wait_for_active_adapter_diff(
         .collect();
     let start = Instant::now();
     let deadline = start + timeout;
-
+    let previous = LAST_GROUP.lock().ok().and_then(|mut last| last.take());
     loop {
         let snapshots = list_wifi_adapters();
         let info = resolve_wfd_info(&snapshots, &before_up);
         // Some drivers defer IPv4 configuration until the phone associates.
         // Never infer the GO from a different (possibly idle) adapter number.
-        if info.is_up || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        if info.is_up || cancel.load(Ordering::Relaxed) {
             return info;
+        }
+        if start.elapsed() >= Duration::from_secs(1) {
+            if let Some(prev) = &previous {
+                if let Some(reused) = reused_group(&snapshots, &before_up, prev) {
+                    return reused;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return HostWifiDirectInfo::default();
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn reused_group(
+    snapshots: &[WifiAdapterSnapshot],
+    before_up: &BTreeSet<u32>,
+    previous: &RecentGroup,
+) -> Option<HostWifiDirectInfo> {
+    if previous.stopped.elapsed() > Duration::from_secs(30) || !before_up.contains(&previous.index) {
+        return None;
+    }
+    // With an empty exclusion set, resolve_wfd_info requires exactly one
+    // active virtual adapter across the machine. An index alone is not proof.
+    let active = resolve_wfd_info(snapshots, &BTreeSet::new());
+    (active.if_index == Some(previous.index)
+        && active.p2p_mac.as_deref() == Some(previous.mac.as_str()))
+        .then_some(active)
 }
 
 fn resolve_wfd_info(
@@ -532,8 +580,20 @@ mod tests {
         assert_eq!(info.if_index, Some(102));
         assert_eq!(info.p2p_mac.as_deref(), Some("b2:a4:60:33:6d:dc"));
         assert!(resolve_wfd_info(&snapshots, &BTreeSet::from([102])).if_index.is_none());
+        let mut prev = RecentGroup {
+            index: 102, mac: info.p2p_mac.unwrap(), stopped: Instant::now(),
+        };
+        let before = BTreeSet::from([102]);
+        assert!(reused_group(&snapshots, &before, &prev).is_some());
+        prev.stopped = Instant::now() - Duration::from_secs(31);
+        assert!(reused_group(&snapshots, &before, &prev).is_none());
+        prev.stopped = Instant::now();
+        prev.mac = "02:00:00:00:00:02".into();
+        assert!(reused_group(&snapshots, &before, &prev).is_none());
+        prev.mac = snapshots[0].mac.clone().unwrap();
         snapshots[1].is_up = true;
         assert!(resolve_wfd_info(&snapshots, &BTreeSet::new()).if_index.is_none());
         assert_eq!(resolve_wfd_info(&snapshots, &BTreeSet::from([92])).if_index, Some(102));
+        assert!(reused_group(&snapshots, &before, &prev).is_none());
     }
 }

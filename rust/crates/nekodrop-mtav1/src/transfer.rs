@@ -790,13 +790,10 @@ fn run_sender_ws(
         };
         let lower = parsed.name.to_ascii_lowercase();
         match parsed.msg_type.as_str() {
-            "ack" if lower == "versionnegotiation" && parsed.id == ver_msg.id && !offered => {
-                if parsed.payload.as_ref().and_then(|v| v["version"].as_u64())
-                    .is_some_and(|v| v != u64::from(PROTOCOL_VERSION))
-                {
-                    let _ = shared.outcome_tx.send(SendOutcome::Failed("incompatible MTA version".into()));
-                    return;
-                }
+            // This socket has exactly one pending negotiation. Some receivers
+            // use their own counter or report a higher maximum version. Stay
+            // on the advertised v1 and never emit two offers for duplicate ACKs.
+            "ack" if lower == "versionnegotiation" && !offered => {
                 offered = true;
                 let req = build_send_request(shared);
                 let mut req_msg = make_send_request(ver_msg.id + 1, &req);
@@ -1363,7 +1360,7 @@ where
             .to_owned();
         let final_total = text.len().max(1) as u64;
         on_progress(final_total, final_total);
-        let status_wire = compact_status_frame(0, &offer.task_id, STATUS_OK);
+        let status_wire = compact_status_frame(1, &offer.task_id, STATUS_OK);
         if let Err(e) = ws.send(Message::Text(status_wire.into())) {
             eprintln!("mtav1: rx inline text saved; completion status send failed: {e}");
         }
@@ -1616,7 +1613,8 @@ fn verify_batch(file: &mut File, count: usize, bytes: u64) -> Result<(), String>
             actual.1 = actual.1.checked_add(entry.size()).ok_or("MTA size overflow")?;
         }
     }
-    if actual != (count, bytes) {
+    // MTA-rs treats totalSize=0 as unknown; count remains authoritative.
+    if actual.0 != count || (bytes != 0 && actual.1 != bytes) {
         return Err(format!("MTA batch mismatch: expected {count}/{bytes}, got {}/{}", actual.0, actual.1));
     }
     Ok(())
@@ -1630,6 +1628,8 @@ fn incomplete_batch_and_stale_status_are_not_success() {
     writer.write_all(b"abc").unwrap();
     writer.finish().unwrap();
     assert!(verify_batch(&mut tmp, 1, 3).is_ok());
+    assert!(verify_batch(&mut tmp, 1, 0).is_ok());
+    assert!(verify_batch(&mut tmp, 2, 0).is_err());
     assert!(verify_batch(&mut tmp, 2, 3).is_err());
     assert!(verify_batch(&mut tmp, 1, 4).is_err());
     let task = "-355403191669629663";
@@ -1862,12 +1862,11 @@ mod tests {
 
             let ver = WsMessage::parse(ws.read().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(ver.name, "versionNegotiation");
-            ws.send(Message::Text(
-                ver.make_ack(Some(serde_json::json!({"version": 1})))
-                    .serialize()
-                    .into(),
-            ))
-            .unwrap();
+            let mut ack = ver.make_ack(Some(serde_json::json!({"version": 2})));
+            ack.id = 42;
+            for _ in 0..2 {
+                ws.send(Message::Text(ack.serialize().into())).unwrap();
+            }
 
             let req = WsMessage::parse(ws.read().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(req.name, "sendRequest");
