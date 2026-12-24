@@ -282,7 +282,7 @@
 ## 貢獻者
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
-  <img alt="nekodrop · GitHub 貢獻者" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500&amp;v=8e08cdf5" width="100%" />
+  <img alt="nekodrop · GitHub 貢獻者" src="https://contrib.rocks/image?repo=zheznanohana/NekoDrop&amp;columns=21&amp;max=500" width="100%" />
 </a>
 
 ## Star 趨勢
