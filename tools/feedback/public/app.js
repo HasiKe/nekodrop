@@ -88,13 +88,31 @@ async function admin() {
       if(login && confirm('允许 @'+login+' 查看全部用户反馈和附件？')){await post('grant',{login}); location.reload()}
     })
   }
-  click('issue',async()=>{
-    const r=await post('token')
-    $('secret').hidden=false
-    $('secret').value=r.secret
-    $('secret').select()
-  })
-  click('revoke',async()=>{await post('revoke');$('secret').value='';$('secret').hidden=true;$('notice').textContent='凭证已撤销。'})
+  const keyStatus=$('keyStatus')
+  async function manageKey(button,task) {
+    const other=$(button==='issue'?'revoke':'issue')
+    other.disabled=true
+    keyStatus.textContent=''
+    try {await task()} catch(e) {keyStatus.textContent=e.message}
+    finally {other.disabled=false}
+  }
+  click('issue',()=>manageKey('issue',async()=>{
+    if(!confirm('生成新的只读密钥文件？之前签发的 CLI 密钥会立即失效。'))return
+    const {secret,expires}=await post('token')
+    if(!/^[a-f0-9]{64}$/.test(secret)||!Number.isSafeInteger(expires))throw Error('签发结果不完整，请重新生成。')
+    const json=JSON.stringify({format:'nekodrop-feedback-v1',token:secret,expires})
+    const a=node('a')
+    a.download='nekodrop-feedback.key.json'
+    a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}))
+    document.body.append(a)
+    try {a.click()} finally {a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+    keyStatus.textContent='已签发，有效至 '+date(expires)+'。请在浏览器下载列表中确认文件名。'
+  }))
+  click('revoke',()=>manageKey('revoke',async()=>{
+    if(!confirm('撤销本账号当前的 CLI 密钥？'))return
+    await post('revoke')
+    keyStatus.textContent='密钥已撤销，已下载的副本也已失效。'
+  }))
   const choices={'':'全部',...states}
   let state='',items=[],current,serial=0,more=false
   const filtered=()=>{

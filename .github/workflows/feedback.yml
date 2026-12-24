@@ -26,6 +26,8 @@ jobs:
           node --check public/app.js
           node --check public/excel.js
           node --check cli.mjs
+          cp cli.mjs public/admin/cli.mjs
+          node key-file.test.mjs
       - name: D1, R2, identity and receipt isolation
         run: node test.mjs
       - name: Validate Excel archive and literal user text

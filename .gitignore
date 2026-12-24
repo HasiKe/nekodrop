@@ -19,3 +19,7 @@ __pycache__/
 /docs/plugins/folder-drop/folder-drop.exe
 
 /rust/crates/nekodrop-desktop/gen/schemas/
+
+# Private, per-maintainer credentials. Browsers may append a duplicate number.
+nekodrop-feedback*.key*.json
+.nekodrop/feedback-key.json
