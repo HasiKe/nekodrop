@@ -653,7 +653,7 @@ int QcaDpTxSession::find_peer_idx(const std::array<uint8_t, 6> &mac) const {
 
 int QcaDpTxSession::find_ready_peer_idx(const std::array<uint8_t, 6> &mac) const {
   for (uint32_t i = 0u; i < kMaxPeers; ++i) {
-    if (_peers[i].state == DpPeerState::Ready && _peers[i].mac == mac) {
+    if (_peers[i].state == DpPeerState::Ready && !_peers[i].kickout && _peers[i].mac == mac) {
       return static_cast<int>(i);
     }
   }
@@ -687,14 +687,14 @@ DpPeerState QcaDpTxSession::state() const {
 uint32_t QcaDpTxSession::ready_peer_count() const {
   uint32_t n = 0u;
   for (const PeerEntry &p : _peers) {
-    if (p.state == DpPeerState::Ready) ++n;
+    if (p.state == DpPeerState::Ready && !p.kickout) ++n;
   }
   return n;
 }
 
 bool QcaDpTxSession::next_host_addba_peer(std::array<uint8_t, 6> &mac_out) const {
   for (const PeerEntry &p : _peers) {
-    if (p.state == DpPeerState::Ready && !p.host_addba_sent) {
+    if (p.state == DpPeerState::Ready && !p.kickout && !p.host_addba_sent) {
       mac_out = p.mac;
       return true;
     }
@@ -710,7 +710,7 @@ void QcaDpTxSession::mark_host_addba_sent(const std::array<uint8_t, 6> &mac) {
 const std::array<uint8_t, 6> &QcaDpTxSession::peer_mac() const {
   static const std::array<uint8_t, 6> kZero{};
   for (const PeerEntry &p : _peers) {
-    if (p.state == DpPeerState::Ready) return p.mac;
+    if (p.state == DpPeerState::Ready && !p.kickout) return p.mac;
   }
   for (const PeerEntry &p : _peers) {
     if (p.state != DpPeerState::Idle && p.state != DpPeerState::Failed) return p.mac;
@@ -831,6 +831,7 @@ bool QcaDpTxSession::ensure_peer(const std::array<uint8_t, 6> &dst_mac, uint64_t
   if (existing >= 0) {
     PeerEntry &p = _peers[static_cast<size_t>(existing)];
     if (p.state == DpPeerState::Ready) {
+      if (p.kickout) return false;
       p.last_tx_ms = now_ms;
       return true;
     }
@@ -898,7 +899,7 @@ uint64_t QcaDpTxSession::active_peer_gen(const std::array<uint8_t, 6> &dst_mac) 
   if (idx < 0) return 0u;
   const PeerEntry &p = _peers[static_cast<size_t>(idx)];
   if (p.state == DpPeerState::Idle || p.state == DpPeerState::Deleting ||
-      p.state == DpPeerState::Failed) {
+      p.state == DpPeerState::Failed || p.kickout) {
     return 0u;
   }
   return p.peer_gen;
@@ -1115,6 +1116,15 @@ void QcaDpTxSession::tick_peer(PostReadyContext &ctx, uint32_t slot_idx, uint64_
         continue;
       }
       case DpPeerState::Ready: {
+        const uint32_t del_need = (_cfg.peer_type == 2u) ? 2u : 1u;
+        const bool can_delete = !ctx.wmi_credits || ctx.wmi_credits() >= del_need;
+        if (p.kickout) {
+          if (can_delete) {
+            start_delete_peer(ctx, slot_idx, "kickout/switch", now_ms, log);
+            burst_sent += del_need;
+          }
+          return;
+        }
         if (_cfg.peer_type == 2u && !p.tdls_connected_sent && can_send()) {
           uint8_t tbuf[104] = {};
           const uint32_t tlen =
@@ -1154,13 +1164,8 @@ void QcaDpTxSession::tick_peer(PostReadyContext &ctx, uint32_t slot_idx, uint64_
             emit(log, "radio: dptx: ADDBA_SEND sent for " + mac_str(p.mac) + " tid=0 win=64");
           }
         }
-        const uint32_t del_need = (_cfg.peer_type == 2u) ? 2u : 1u;
-        const bool can_delete = !ctx.wmi_credits || ctx.wmi_credits() >= del_need;
-        if (p.kickout && can_delete) {
-          start_delete_peer(ctx, slot_idx, "kickout/switch", now_ms, log);
-          burst_sent += del_need;
-        } else if (p.last_tx_ms > 0u && now_ms >= p.last_tx_ms &&
-                   now_ms - p.last_tx_ms >= kPeerIdleMs && can_delete) {
+        if (p.last_tx_ms > 0u && now_ms >= p.last_tx_ms &&
+            now_ms - p.last_tx_ms >= kPeerIdleMs && can_delete) {
           start_delete_peer(ctx, slot_idx, "idle 120s", now_ms, log);
           burst_sent += del_need;
         }
@@ -1499,7 +1504,8 @@ uint32_t QcaDpTxSession::oldest_inflight_age_ms(uint64_t now_ms) const {
   return oldest;
 }
 
-bool QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log) {
+bool QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log,
+                                const std::function<void()> &poll_wmi) {
   if (!_inited) return true;
   const uint64_t t0 = ctx.bus.now_ms();
   bool all_delete_sent = true;
@@ -1522,7 +1528,11 @@ bool QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const Lo
   };
   while ((any_deleting() || _stats.inflight > 0u) && !ctx.is_fw_crashed() &&
          ctx.bus.now_ms() - t0 < 500u) {
-    ctx.poll_ce([&](uint32_t id, std::span<const uint8_t> body) { on_wmi_event(id, body, log); });
+    if (poll_wmi) {
+      poll_wmi();
+    } else {
+      ctx.poll_ce([&](uint32_t id, std::span<const uint8_t> body) { on_wmi_event(id, body, log); });
+    }
     poll_completions(ctx, {}, log);
     ctx.bus.sleep_ms(2u);
   }
@@ -1540,9 +1550,10 @@ bool QcaDpTxSession::reset_peer(PostReadyContext &ctx, const char *why, const Lo
   return clean_drain;
 }
 
-void QcaDpTxSession::teardown(PostReadyContext &ctx, const LogFn &log) {
+void QcaDpTxSession::teardown(PostReadyContext &ctx, const LogFn &log,
+                              const std::function<void()> &poll_wmi) {
   if (!_inited) return;
-  reset_peer(ctx, "teardown", log);
+  reset_peer(ctx, "teardown", log, poll_wmi);
   ctx.on_htt_t2h = nullptr;
   _inited = false;
 }

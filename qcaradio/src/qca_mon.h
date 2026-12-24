@@ -31,6 +31,12 @@ enum class RxFrameSource : uint8_t {
   WbmRel = 3,
 };
 
+enum class MgmtTxResult : uint8_t {
+  Ok = 0,
+  Busy = 1,   /* transient: MGMT TX DMA ring full or WMI transport busy */
+  Reject = 2, /* permanent: invalid buffer/length or WMI command build failure */
+};
+
 struct TxSendParams {
   uint32_t d0 = 0;
   uint32_t d1 = 0;
@@ -192,6 +198,10 @@ public:
   bool send_mgmt_tx(PostReadyContext &ctx, std::span<const uint8_t> frame, uint32_t freq_mhz,
                     int32_t &status_out, std::string &error, const LogFn &log = {},
                     uint32_t timeout_ms = 1000u, const RxFrameFn &on_frame = {});
+  MgmtTxResult submit_mgmt_tx_ex(PostReadyContext &ctx, std::span<const uint8_t> frame,
+                                 uint32_t freq_mhz, std::string &error,
+                                 const TxSendParams *tx_params = nullptr,
+                                 uint32_t *desc_id_out = nullptr);
   bool submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const uint8_t> frame,
                             uint32_t freq_mhz, std::string &error,
                             const TxSendParams *tx_params = nullptr,

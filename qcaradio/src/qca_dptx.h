@@ -210,9 +210,12 @@ public:
   uint32_t oldest_inflight_age_ms(uint64_t now_ms) const;
   void tick(PostReadyContext &ctx, uint64_t now_ms, bool is_5ghz, const LogFn &log = {});
   /* Deletes active peers and drains completions. Returns true ONLY when every mapped peer
-   * was deleted & unmapped cleanly and zero DMA slots remain in flight. */
-  bool reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log = {});
-  void teardown(PostReadyContext &ctx, const LogFn &log = {});
+   * was deleted & unmapped cleanly and zero DMA slots remain in flight. Pass `poll_wmi`
+   * (e.g. mon.poll) when a QcaMonSession shares CE so WMI_MGMT_TX_COMPLETION is never lost. */
+  bool reset_peer(PostReadyContext &ctx, const char *why, const LogFn &log = {},
+                  const std::function<void()> &poll_wmi = {});
+  void teardown(PostReadyContext &ctx, const LogFn &log = {},
+                const std::function<void()> &poll_wmi = {});
 
   DpPeerState state() const;
   uint32_t ready_peer_count() const;

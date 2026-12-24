@@ -97,8 +97,10 @@ struct ServeQueuedTx {
   bool has_txp = false;
   uint64_t enqueued_ms = 0;
   uint16_t dp_busy_retries = 0;
+  uint64_t deadline_ms = 0; /* 0 = no transmit deadline */
   std::array<uint8_t, 6> require_peer{};
   uint64_t require_peer_gen = 0;
+  bool require_peer_ready = true; /* true: Ready + same gen; false: active (pre-Ready/Ready) + same gen */
 };
 
 bool enqueue_rx_addba_request(QcaDpTxSession &dptx, std::span<PendingRxBaEntry> entries,
