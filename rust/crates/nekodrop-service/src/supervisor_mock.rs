@@ -1519,8 +1519,9 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
         assert!(!st.adapters[0].proxy && !st.adapters[1].proxy);
     }
 
-    // 4. Missing / unplugged claimed target: hand-back fails closed without falling back
-    //    to or touching the other identical adapter (inst_a).
+    // 4. Missing / unplugged claimed target: hand-back fails closed (Error, keeping claimed
+    //    instance tracked for retry) without falling back to or touching the sibling adapter;
+    //    once the claimed instance reappears, a subsequent stop restores only inst_b.
     {
         let hw = Arc::new(MultiQcaHardwareBackend::new(vec![
             MockAdapterSlot {
@@ -1545,14 +1546,44 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
         sup.tick(t);
         sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
         sup.tick(t + sec(1));
-        // Unplug claimed inst_b while inst_a remains present on native qcwlan.
+        // Unplug or transiently hide claimed inst_b while inst_a remains present on native qcwlan.
         hw.state().adapters[0].present = false;
         sup.dispatch(1, &json!({"do":"stop"}), t + sec(2));
         sup.tick(t + sec(2));
-        let st = hw.state();
-        assert!(st.vendor_binds.is_empty(), "missing target must not fall back to sibling adapter");
-        assert!(st.restarts.is_empty(), "missing target must not restart sibling adapter");
-        assert!(!st.adapters[1].proxy, "sibling adapter must stay on native qcwlan");
+        {
+            let st = hw.state();
+            assert!(st.vendor_binds.is_empty(), "missing target must not fall back to sibling adapter");
+            assert!(st.restarts.is_empty(), "missing target must not restart sibling adapter");
+            assert!(!st.adapters[1].proxy, "sibling adapter must stay on native qcwlan");
+        }
+        {
+            let inner = sup.lock();
+            assert_eq!(inner.state, RadioState::Error);
+            assert!(!inner.rt.vendor_returned);
+            assert_eq!(
+                inner.rt.card.as_ref().map(|c| c.instance_id.as_str()),
+                Some(inst_b)
+            );
+            assert!(inner.rt.bind_attempted);
+        }
+        // Once inst_b reappears, retrying stop restores ONLY inst_b and clears tracking state.
+        hw.state().adapters[0].present = true;
+        sup.dispatch(1, &json!({"do":"stop"}), t + sec(3));
+        sup.tick(t + sec(3));
+        {
+            let st = hw.state();
+            assert_eq!(st.vendor_binds, vec![inst_b.to_string()]);
+            assert!(st.restarts.is_empty());
+            assert!(!st.adapters[0].proxy, "claimed adapter must be restored once present again");
+            assert!(!st.adapters[1].proxy, "sibling adapter must remain untouched");
+        }
+        {
+            let inner = sup.lock();
+            assert_eq!(inner.state, RadioState::Off);
+            assert!(inner.rt.vendor_returned);
+            assert!(inner.rt.card.is_none());
+            assert!(!inner.rt.bind_attempted);
+        }
     }
 }
 

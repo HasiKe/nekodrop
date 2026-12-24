@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 import card_lab as lab
 
 
@@ -40,6 +41,27 @@ class Lab(unittest.TestCase):
             self.assertEqual(manifest["hardware"], [])
             with self.assertRaises(FileExistsError):
                 lab.scaffold(path)
+
+    def test_multiple_verified_boards_same_device_id(self):
+        orig_read = lab.read
+        def fake_read(name):
+            text = orig_read(name)
+            if name == "qcaradio/radio.json":
+                doc = json.loads(text)
+                second = dict(doc["adapters"][0])
+                second["subsystemPattern"] = "SUBSYS_ABCD105B"
+                second["familyName"] = "WCN7850 (Test OEM)"
+                doc["adapters"].append(second)
+                return json.dumps(doc)
+            if name == lab.PCI:
+                return text + "\n%DeviceDesc% = RegProxy, PCI\\VEN_17CB&DEV_1107&SUBSYS_ABCD105B\n"
+            return text
+        with mock.patch.object(lab, "read", side_effect=fake_read):
+            data = lab.table()
+        verified = data["bindings"]["PCI:17CB:1107"]["verifiedBoards"]
+        self.assertEqual(set(verified), {"E0F7105B", "ABCD105B"})
+        self.assertEqual(lab.assess(r"PCI\VEN_17CB&DEV_1107&SUBSYS_ABCD105B", data)["level"], "listed")
+        self.assertEqual(lab.assess(r"PCI\VEN_17CB&DEV_1107&SUBSYS_99999999", data)["level"], "unsupported-board")
 
 
 if __name__ == "__main__":

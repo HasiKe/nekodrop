@@ -60,7 +60,7 @@ def table():
                 rows[key] = {"backend":directory, "family":item["familyName"]}
         for item in adapters:
             key = "PCI:"+item["vendorId"]+":"+item["deviceId"]
-            if "subsystemPattern" in item and key not in rows:
+            if "subsystemPattern" in item and (key not in rows or "verifiedBoards" in rows[key]):
                 match = re.search(r"SUBSYS_([0-9A-F]{8})", item["subsystemPattern"], re.IGNORECASE)
                 if not match:
                     raise ValueError("Missing SUBSYS_XXXXXXXX in subsystemPattern for "+key)

@@ -104,6 +104,12 @@ impl Supervisor {
                 || current.as_ref().is_some_and(card::bound_to_proxy)
                 || claimed;
             if selected_card && current.is_none() && !cfg.card_off_bus {
+                if ours && !c.profile.proxy_inf_name.is_empty() {
+                    return Err(
+                        "claimed Wi-Fi adapter is not present; cannot restore driver without touching other adapters"
+                            .into(),
+                    );
+                }
                 self.log("claimed Wi-Fi adapter is no longer present; skipping hand-back without touching other adapters");
             } else {
             if ours && !c.profile.proxy_inf_name.is_empty() {
