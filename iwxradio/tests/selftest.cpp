@@ -20,6 +20,7 @@
 #include "awdl_policy.h"
 #include "coex_plan.h"
 #include "sta_yield.h"
+#include "../src/iwx_input.h"
 #include "crypto.h"
 #include "rx_reorder.h"
 #include "wpa3.h"
@@ -653,9 +654,26 @@ int main(int argc, char **argv) {
       for (int i = 0; i < 30; i++, t += 100000) busy = c.tick(t, n); /* 3 s later */
       CHECK(!busy, "the click is served and AWDL gets its bursts back");
       // Repeated small Windows packets, not one large page request (#695).
-      for (int i = 0; i < 6; ++i, t += 50000) busy = c.tick(t, n += 140);
+      uint8_t f[300] = {};
+      f[12] = 8; f[14] = 0x45; f[17] = 40; f[23] = 6; f[46] = 0x50;
+      CHECK(!iwx_input::small_data(f, 60), "padded TCP ACK is not interactive");
+      f[17] = 48;
+      CHECK(iwx_input::small_data(f, 62), "small TCP data counts");
+      CHECK(!iwx_input::small_data(f, 54), "truncated TCP ignored");
+      CHECK(!iwx_input::small_data(f, 300), "large frames ignored");
+      f[0] = 1;
+      CHECK(!iwx_input::small_data(f, 62), "multicast ignored");
+      f[0] = 0; f[12] = 0x86; f[13] = 0xdd; f[14] = 0x60;
+      f[19] = 16; f[20] = 17; f[59] = 16;
+      CHECK(iwx_input::small_data(f, 70), "small IPv6 UDP data counts");
+      f[56] = 0x14; f[57] = 0xe9;
+      CHECK(!iwx_input::small_data(f, 70), "unicast mDNS ignored");
+      sta_yield::ApWatch input(iwx_input::kFrames, sta_yield::kClickWindowUS, sta_yield::kClickHoldUS);
+      n = 0;
+      input.tick(t, n);
+      for (int i = 0; i < 6; ++i, t += 50000) busy = input.tick(t, ++n);
       CHECK(busy, "small interactive packets reclaim BE201 airtime");
-      for (int i = 0; i < 70; ++i, t += 50000) busy = c.tick(t, n);
+      for (int i = 0; i < 70; ++i, t += 50000) busy = input.tick(t, n);
       CHECK(!busy, "BE201 returns to long bursts after input stops");
     }
     {

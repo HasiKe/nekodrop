@@ -42,6 +42,7 @@
 #include "awdl_policy.h"
 #include "coex_plan.h"
 #include "sta_yield.h"
+#include "iwx_input.h"
 #include "awdl_schedule.h"
 #include "iwx.h"
 #include "wifi_scan_policy.h"
@@ -577,6 +578,8 @@ int main(int argc, char **argv) {
     /* Whether the access point itself is carrying traffic (sta_yield.h), which
      * on the BE211 decides how much of the air AWDL may take. */
     sta_yield::ApWatch ap_watch;
+    uint64_t input_frames = 0;
+    sta_yield::ApWatch input_watch(iwx_input::kFrames, sta_yield::kClickWindowUS, sta_yield::kClickHoldUS);
     sta_yield::ApWatch click_watch(sta_yield::kClickBytes, sta_yield::kClickWindowUS, sta_yield::kClickHoldUS);
     bool ap_busy_logged = false;
     bool yield_announced = false;
@@ -1585,7 +1588,13 @@ int main(int argc, char **argv) {
           scan_ssid = req.payload;
           fast_discovery_wanted = false; /* the service's full scan goes instead; it hears Country elements too */
         } else if (req.type == kStaEthernet) {
-          if (sta) sta->on_ethernet(req.payload.data(), req.payload.size());
+          if (sta) {
+            const auto before = sta->tx_offered_bytes();
+            sta->on_ethernet(req.payload.data(), req.payload.size());
+            if (be201_interactive && sta->tx_offered_bytes() != before &&
+                iwx_input::small_data(req.payload.data(), req.payload.size()))
+              ++input_frames;
+          }
         } else if (req.type == RADIO_LINK_SET_ADDRESS && req.payload.size() == 6) {
           uint8_t prev_addr[6];
           std::memcpy(prev_addr, dev_address, 6);
@@ -2058,7 +2067,8 @@ int main(int argc, char **argv) {
           // Do not let background multicast RX shorten BE201 bursts.
           if (wh || be201_interactive) {
             const bool down = wh && ap_watch.tick(t, sta->rx_bytes());
-            interactive = click_watch.tick(t, sta->tx_offered_bytes());
+            interactive = wh ? click_watch.tick(t, sta->tx_offered_bytes())
+                             : input_watch.tick(t, input_frames);
             ap_busy = down || interactive;
             if (ap_busy != ap_busy_logged) {
               ap_busy_logged = ap_busy;
