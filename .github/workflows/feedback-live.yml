@@ -53,7 +53,10 @@ jobs:
               console.log(url.pathname,res.status)
               return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:Buffer.from(await res.arrayBuffer())})
             }
-            if(url.pathname.startsWith('/assets/')||url.pathname.startsWith('/fonts/')||url.pathname==='/cjk.css')return route.fulfill({status:204,body:''})
+            if(url.pathname.startsWith('/assets/')||url.pathname.startsWith('/fonts/')||url.pathname==='/cjk.css'){
+              const r=await page.request.get('https://nekodrop-studiozhe.pages.dev'+url.pathname)
+              return route.fulfill({response:r})
+            }
             return route.abort()
           })
           await page.goto(origin+'/feedback/admin/',{waitUntil:'domcontentloaded'})
@@ -64,6 +67,7 @@ jobs:
           console.log('state',await page.locator('body').getAttribute('data-view'),await page.textContent('#notice'),errors)
           await page.locator('#reports button').first().waitFor({timeout:6000})
           assert.equal(await page.locator('#reports button').count(),5)
+          await page.evaluate(()=>document.fonts.ready)
           await page.screenshot({path:'board-fixture.png',fullPage:true})
           const exported=page.waitForEvent('download')
           await page.click('#export')
@@ -71,6 +75,7 @@ jobs:
           await page.getByText(labels[0],{exact:true}).click()
           await page.locator('#state').selectOption('working')
           await page.fill('#message','已复现，正在排查。')
+          await page.screenshot({path:'detail-fixture.png'})
           await page.click('#save')
           await page.locator('#detail').waitFor({state:'hidden',timeout:6000})
           sessionHeaders={}
@@ -87,5 +92,5 @@ jobs:
         if: always()
         with:
           name: production-views
-          path: tools/feedback/board-fixture.png
+          path: tools/feedback/*-fixture.png
 
