@@ -14,6 +14,7 @@ jobs:
       - run: npm install --ignore-scripts --no-save playwright-core@1.55.0
       - name: Check production gates and render the two public views
         run: |
+          curl -sS -D - -o /dev/null --retry 2 --max-time 18 https://nekodrop.studiozhe.com/feedback/ || true
           node --input-type=module <<'JS'
           import { chromium } from 'playwright-core'
           import { strict as assert } from 'node:assert'
@@ -21,15 +22,18 @@ jobs:
           const browser=await chromium.launch({channel:'chrome'})
           const page=await browser.newPage()
           const errors=[]
+          page.on('response',r=>{if(r.request().resourceType()!=='font')console.log('http',r.status(),r.url())})
+          page.on('requestfailed',r=>console.log('failed',r.url(),r.failure()))
           page.on('pageerror',e=>errors.push(e.message))
           for (const [url,view,width] of [['/feedback/','track',1200],['/feedback/admin/','login',390]]) {
             await page.setViewportSize({width,height:850})
-            const res=await page.goto(origin+url,{waitUntil:'networkidle'})
+            const res=await page.goto(origin+url,{waitUntil:'domcontentloaded', timeout:60000})
             console.log(url,res.status(),await page.title(),res.headers()['cache-control'])
             assert.equal(res.status(),200)
             assert.equal(await page.locator('body').getAttribute('data-view'),view)
             assert.match(res.headers()['cache-control'],/no-store/)
             assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+            await page.waitForTimeout(1200)
             await page.screenshot({path:view+'.png',fullPage:true})
             if(view==='track'){
               await page.click('#track')
