@@ -1,0 +1,56 @@
+name: Feedback production read-only
+on:
+  push:
+    branches: [codex/feedback-site-ci]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-save playwright-core@1.55.0
+      - name: Check production gates and render the two public views
+        run: |
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright-core'
+          import { strict as assert } from 'node:assert'
+          const origin='https://nekodrop.studiozhe.com'
+          const browser=await chromium.launch({channel:'chrome'})
+          const page=await browser.newPage()
+          const errors=[]
+          page.on('pageerror',e=>errors.push(e.message))
+          for (const [url,view,width] of [['/feedback/','track',1200],['/feedback/admin/','login',390]]) {
+            await page.setViewportSize({width,height:850})
+            const res=await page.goto(origin+url,{waitUntil:'networkidle'})
+            console.log(url,res.status(),await page.title(),res.headers()['cache-control'])
+            assert.equal(res.status(),200)
+            assert.equal(await page.locator('body').getAttribute('data-view'),view)
+            assert.match(res.headers()['cache-control'],/no-store/)
+            assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+            await page.screenshot({path:view+'.png',fullPage:true})
+            if(view==='track'){
+              await page.click('#track')
+              assert.ok(await page.textContent('#notice'))
+            }
+          }
+          const api=page.request
+          for (const [op,status] of [['list',403],['me',403],['detail',403],['token',403],['mcp',403],['status',404]]) {
+            const r=await api.post(origin+'/api/feedback/'+op,{data:{id:'0'.repeat(32),key:'0'.repeat(64)},headers:{Origin:origin}})
+            console.log(op,r.status())
+            assert.equal(r.status(),status)
+            assert.deepEqual(await r.json(),{error:status})
+          }
+          const file=await api.get(origin+'/api/feedback/image/'+'0'.repeat(32)+'/0')
+          assert.equal(file.status(),403)
+          assert.deepEqual(errors,[])
+          await browser.close()
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: production-views
+          path: '*.png'
+
