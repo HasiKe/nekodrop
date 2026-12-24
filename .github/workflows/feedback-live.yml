@@ -5,108 +5,105 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
-    runs-on: windows-2025
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
+  board:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: abba98e9894a51188d72eed57a55c08831453065
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+          ref: b380d9c700f8f709acb95b02424ce4e2b654b82a
+      - uses: actions/setup-node@v4
         with:
-          workspaces: rust
-          shared-key: pr-debug-tests
-          cache-bin: 'false'
-          save-if: 'false'
-      - name: Drive the existing offline QA fixture to About and invoke its actual feedback action
-        shell: pwsh
+          node-version: 24
+      - run: npm install --ignore-scripts --no-save playwright-core@1.55.0
+        working-directory: tools/feedback
+      - name: Render isolated Pages with SQLite and synthetic identities only
+        working-directory: tools/feedback
         run: |
-          $g='rust/crates/nekodrop-gpui/src'
-          $p=(Resolve-Path "$g/live.rs").Path
-          $s=[IO.File]::ReadAllText($p).Replace('ui.open(super::Settings, cx)','nekodrop_core::l10n::L::use_lang("zh"); ui.open_tab(super::Settings, Some(7), cx)')
-          [IO.File]::WriteAllText($p,$s)
-          Add-Content -Path "$g/about.rs" -Value @'
-          #[cfg(test)]
-          pub(crate) fn qa_click(s:&mut Ui,w:&mut Window,cx:&mut Context<Ui>) {
-              Action::Feedback.run(s,w,cx);
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs'
+          import {stripTypeScriptTypes} from 'node:module'
+          writeFileSync('test-worker.mjs',stripTypeScriptTypes(readFileSync('worker.ts','utf8'))+'\nexport {feedbackAPI}')
+          JS
+          cat >> test.mjs <<'JS'
+          import { chromium } from 'playwright-core'
+          import { existsSync } from 'node:fs'
+          sql.exec('DELETE FROM reports; DELETE FROM quotas')
+          const labels=['双网卡切换后，手机偶尔无法发现电脑','传输结束后没有收到通知','休眠唤醒后蓝牙不可用','接收照片时进度停留在 99%','设备重命名后仍显示旧名称']
+          for(const [i,label] of labels.entries()){
+            const item={...report,id:String(i).repeat(32),fields:[label],images:[]}
+            await status(call('submit',item),200)
+            if(i>0)await status(call('update',{id:item.id,state:['new','working','waiting','resolved','closed'][i],message:'已记录',revision:0},owner),200)
           }
-          '@
-          $p=(Resolve-Path "$g/main.rs").Path
-          $s=[IO.File]::ReadAllText($p).Replace('child.watch(cx);',@'
-          child.watch(cx);
-          #[cfg(test)]
-          cx.spawn_in(win, async move |weak, cx| {
-              cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
-              let _ = weak.update_in(cx, |s,w,cx| about::qa_click(s,w,cx));
-          }).detach();
-          '@)
-          [IO.File]::WriteAllText($p,$s)
-          cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui --no-run --message-format=json-render-diagnostics > "$env:RUNNER_TEMP/build.jsonl"
-          if($LASTEXITCODE){exit $LASTEXITCODE}
-          $a=Get-Content "$env:RUNNER_TEMP/build.jsonl" | ForEach-Object { $_ |ConvertFrom-Json } |Where-Object { $_.executable -and $_.target.name -eq 'nekodrop-gpui' } |Select-Object -Last 1
-          if(!$a.executable){throw 'No executable'}
-          "WINDOW_QA=$($a.executable)" |Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: Capture only the Windows GPUI child, never submit
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          Add-Type @'
-          using System;
-          using System.Runtime.InteropServices;
-          public class NativeDialog {
-            public delegate bool EnumProc(IntPtr h,IntPtr p);
-            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb,IntPtr p);
-            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
-            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint opt);
-            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
-            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-            public struct Rect {public int left,top,right,bottom;}
-            public static IntPtr Dialog(uint id) {
-              IntPtr found=IntPtr.Zero;
-              EnumWindows((h,p)=>{
-                uint pid;Rect r;GetWindowThreadProcessId(h,out pid);
-                if(pid==id && IsWindowVisible(h) && GetWindowRect(h,out r)){
-                  double w=r.right-r.left,b=r.bottom-r.top;
-                  Console.WriteLine("UI size "+w+"x"+b);
-                  if(w>=510 && Math.Abs(w/b-524.0/568.0)<0.04)found=h;
-                }return true;},IntPtr.Zero);
-              return found;
+          env.ASSETS.fetch=req=>{
+            let p=new URL(req.url).pathname.slice('/feedback/'.length)
+            if(!p||p.endsWith('/'))p+='index.html'
+            const mime=p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':'text/html'
+            return new Response(readFileSync('public/'+p),{headers:{'Content-Type':mime+'; charset=utf-8'}})
+          }
+          const browser=await chromium.launch({channel:'chrome'})
+          const page=await browser.newPage({viewport:{width:1200,height:900}})
+          let sessionHeaders={}
+          const errors=[]
+          page.on('pageerror',e=>errors.push(e.message))
+          await page.route('**/*',async route=>{
+            const req=route.request(), url=new URL(req.url())
+            if(url.origin!==origin)return route.abort()
+            if(url.pathname.startsWith('/feedback/')||url.pathname.startsWith('/api/feedback/')){
+              const res=await feedbackAPI(new Request(req.url(),{method:req.method(),headers:{...req.headers(),...sessionHeaders},body:req.postData()||undefined}),env,ctx)
+              console.log(url.pathname,res.status)
+              return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:Buffer.from(await res.arrayBuffer())})
             }
+            if(url.pathname.startsWith('/assets/')||url.pathname.startsWith('/fonts/')||url.pathname==='/cjk.css'){
+              const r=await page.request.get('https://nekodrop-studiozhe.pages.dev'+url.pathname)
+              return route.fulfill({response:r})
+            }
+            return route.abort()
+          })
+          await page.goto(origin+'/feedback/admin/',{waitUntil:'domcontentloaded'})
+          assert.equal(await page.locator('body').getAttribute('data-view'),'login')
+          sessionHeaders={cookie:owner.Cookie}
+          await page.reload({waitUntil:'domcontentloaded'})
+          await page.waitForTimeout(1200)
+          console.log('state',await page.locator('body').getAttribute('data-view'),await page.textContent('#notice'),errors)
+          await page.locator('#reports button').first().waitFor({timeout:6000})
+          assert.equal(await page.locator('#reports button').count(),5)
+          await page.evaluate(()=>document.fonts.ready)
+          await page.screenshot({path:'board-fixture.png',fullPage:true})
+          global.fetch=async url=>{
+            assert.equal(url,'https://api.github.com/users/member')
+            return Response.json({id:121,type:'User',login:'member'})
           }
-          '@
-          [void][NativeDialog]::SetProcessDPIAware()
-          $exe=Get-Item -LiteralPath $env:WINDOW_QA
-          $root=Join-Path $env:RUNNER_TEMP 'nd-qa'
-          $env:NEKODROP_TEST_ROOT=$root
-          $env:LOCALAPPDATA=Join-Path $root 'profile'
-          mkdir $env:LOCALAPPDATA
-          New-Item "$root/test-fixture" -ItemType File
-          $proc=Start-Process $exe.FullName -ArgumentList '--ignored','--nocapture','upgrade_settings_window' -PassThru -WindowStyle Normal -RedirectStandardError "$root/err.log" -RedirectStandardOutput "$root/out.log"
-          try {
-            Start-Sleep 12
-            $h=[NativeDialog]::Dialog($proc.Id)
-            if(!$h){throw 'No dialog'}
-            $r=New-Object NativeDialog+Rect
-            [void][NativeDialog]::GetWindowRect($h,[ref]$r)
-            $bmp=[Drawing.Bitmap]::new($r.right-$r.left,$r.bottom-$r.top,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
-            $ctx=[Drawing.Graphics]::FromImage($bmp)
-            $dc=$ctx.GetHdc()
-            [void][NativeDialog]::PrintWindow($h,$dc,2)
-            $ctx.ReleaseHdc($dc)
-            $bmp.Save("$pwd/native.png",[Drawing.Imaging.ImageFormat]::Png)
-            $ctx.CopyFromScreen($r.left,$r.top,0,0,$bmp.Size)
-            $bmp.Save("$pwd/visible.png",[Drawing.Imaging.ImageFormat]::Png)
-            $ctx.Dispose();$bmp.Dispose()
-          } finally {
-            if(!$proc.HasExited){$proc.Kill()}
-            Get-Content "$root/err.log","$root/out.log" -Tail 12
-          }
+          page.on('dialog',async d=>{console.log(d.message());await d.accept()})
+          await page.click('#allow summary')
+          await page.fill('#username',' @member ')
+          await page.click('#grant')
+          await page.locator('#members').getByText('@member · 121').waitFor({state:'attached',timeout:9000})
+          await page.locator('#reports button').first().waitFor({timeout:6000})
+          const exported=page.waitForEvent('download')
+          await page.click('#export')
+          await (await exported).saveAs('fixture.xlsx')
+          await page.getByText(labels[0],{exact:true}).click()
+          await page.getByText(report.email,{exact:true}).waitFor({timeout:5000})
+          await page.locator('#state').selectOption('working')
+          await page.fill('#message','已复现，正在排查。')
+          await page.screenshot({path:'detail-fixture.png'})
+          await page.click('#save')
+          await page.locator('#detail').waitFor({state:'hidden',timeout:6000})
+          sessionHeaders={}
+          await page.goto(origin+'/feedback/#'+'0'.repeat(32)+'.'+key,{waitUntil:'domcontentloaded'})
+          await page.getByText('已复现，正在排查。').waitFor({timeout:6000})
+          assert.equal(await page.locator('#current').textContent(),'处理中')
+          assert.equal(page.url(),origin+'/feedback/')
+          assert.ok(!(await page.textContent('body')).includes(report.email))
+          assert.deepEqual(errors,[])
+          await browser.close()
+          JS
+          node test.mjs
+          unzip -t fixture.xlsx
+          if unzip -p fixture.xlsx xl/worksheets/sheet1.xml | grep -q 'contact@example.invalid'; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: production-views
-          path: '*.png'
+          path: tools/feedback/*-fixture.png
 
