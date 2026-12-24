@@ -1065,5 +1065,9 @@
   "aid.plusContactKeySaveFailed": "Не удалось сохранить пароль приложения",
   "mta.emptyTitle": "Модули обмена и пересылки не установлены",
   "mta.emptyHint": "Добавьте OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share или модуль пересылки в разделе «Плагины», а затем включите их переключатели здесь.",
-  "mta.openPlugins": "Открыть плагины"
+  "mta.openPlugins": "Открыть плагины",
+  "mode.dedicated": "Только AirDrop (выделенная Wi-Fi-карта)",
+  "mode.dedicated.short": "Только AirDrop (выделенная карта)",
+  "mode.dedicated.hint": "nekodrop постоянно удерживает Wi-Fi-карту для мгновенного AirDrop без задержек переключения. Подходит для ПК с Ethernet или вторым адаптером; Wi-Fi в Windows на этой карте будет отключён.",
+  "wifi.dedicatedMode": "Эта карта выделена только для AirDrop (без подключения к Wi-Fi). Переключитесь в режим «Одновременно» или «По запросу» в настройках, чтобы использовать её для Wi-Fi."
 }

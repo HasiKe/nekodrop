@@ -562,6 +562,7 @@ export class MainView {
     const shown = m.mode;
     for (const [key, label] of [
       ['concurrent', 'mode.concurrent.short'],
+      ['dedicated', 'mode.dedicated.short'],
       ['ondemand', 'mode.ondemand.short'],
       ['off', 'mode.off.short'],
     ] as [QuickMode, string][]) {

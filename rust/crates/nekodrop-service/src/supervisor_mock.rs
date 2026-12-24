@@ -782,6 +782,7 @@ fn demand() {
 fn modes() {
     use NetMode::*;
     assert!(should_resume_after_quit(Concurrent, false));
+    assert!(should_resume_after_quit(Dedicated, false));
     assert!(should_resume_after_quit(OnDemand, true));
     assert!(!should_resume_after_quit(Off, true));
     assert!(!should_resume_after_quit(OnDemand, false));
@@ -861,6 +862,47 @@ fn modes() {
     s.tick(t + sec(201));
     assert!(!h.state().proxy);
     h.ordered(&["prefer Campus", "connect-default"]);
+}
+#[cfg_attr(test, test)]
+fn dedicated_mode_stays_always_on_without_wifi_station() {
+    let mut cfg = ServiceConfig::default();
+    cfg.mode = NetMode::Dedicated;
+    cfg.idle_seconds = 15;
+    let (s, h, t) = setup(cfg, ChipKind::QcaWcn7850);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Office".into(),
+        channel: 44,
+        passphrase: Some("password".into()),
+        ..Default::default()
+    });
+    boot(&s, &h, t);
+    assert_eq!(s.snapshot()["mode"], "dedicated");
+    assert_eq!(s.snapshot()["effectiveMode"], "dedicated");
+    assert_eq!(s.snapshot()["radio"], "on");
+    assert!(h.state().proxy);
+    assert!(h.state().ops.iter().any(|op| op == "awdld -R"));
+    assert!(s.snapshot()["stationTapId"].is_null());
+    // Must stay running well past idle_seconds without releasing the card.
+    s.tick(t + sec(300));
+    s.tick(t + sec(600));
+    assert_eq!(s.snapshot()["radio"], "on");
+    assert!(h.state().proxy);
+    // Tray quit still hands the card back; reopening resumes dedicated mode.
+    s.handle_command(1, &json!({"do":"client-quit"}));
+    s.tick(t + sec(601));
+    assert!(!h.state().proxy);
+    assert_eq!(s.snapshot()["radio"], "off");
+    s.handle_command(2, &json!({"do":"client-open"}));
+    s.tick(t + sec(602));
+    h.line("ready on channel 44");
+    s.tick(t + sec(603));
+    assert!(h.state().proxy);
+    assert_eq!(s.snapshot()["radio"], "on");
+    // Switching to Off releases the card cleanly.
+    s.handle_command(2, &json!({"do":"mode","mode":"off"}));
+    s.tick(t + sec(604));
+    assert!(!h.state().proxy);
+    assert_eq!(s.snapshot()["radio"], "off");
 }
 /// The periodic "wifi: connected, ..." statistics must not read as a lost connection:
 /// in 3.0.5-alpha they did, and the service scanned, joined again and restarted the radio

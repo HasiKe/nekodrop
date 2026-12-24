@@ -259,7 +259,7 @@ impl Popup {
         ];
         let rows = match kind {
             Panel::Menu => vec![],
-            Panel::Modes => ["concurrent", "ondemand", "off"]
+            Panel::Modes => ["concurrent", "dedicated", "ondemand", "off"]
                 .iter()
                 .map(|mode| {
                     format!(
@@ -381,7 +381,7 @@ impl Popup {
         }
         match self.kind {
             Panel::Modes if x < 242. => {
-                return (y >= 100. && y < 196.).then(|| ((y - 100.) / 32.) as usize)
+                return (y >= 100. && y < 228.).then(|| ((y - 100.) / 32.) as usize)
             }
             Panel::Modes | Panel::Menu => {
                 return (0..8 + self.extra.len())
@@ -571,7 +571,7 @@ impl Popup {
                     let dx = w - 216.;
                     fill(dx, 0., 216., h, 10., bg);
                     if self.kind == Panel::Modes {
-                        fill(0., 94., 234., 108., 9., bg);
+                        fill(0., 94., 234., 140., 9., bg);
                         for (i, row) in self.rows.iter().enumerate() {
                             let y = 100. + i as f32 * 32.;
                             let checked = row.contains('✓');
@@ -1183,9 +1183,9 @@ fn run(
                                 (Panel::Menu, Some(i)) if i == 7 + p.extra.len() => {
                                     emit(ShellEvent::TrayQuit)
                                 }
-                                (Panel::Modes, Some(i)) if i < 3 => {
+                                (Panel::Modes, Some(i)) if i < 4 => {
                                     emit(ShellEvent::TraySelectMode(
-                                        ["concurrent", "ondemand", "off"][i].into(),
+                                        ["concurrent", "dedicated", "ondemand", "off"][i].into(),
                                     ))
                                 }
                                 (Panel::Staged, Some(22)) => {
@@ -1550,6 +1550,7 @@ impl<'a> TrayMenu<'a> {
             }
             for (id, mode, title) in [
                 (4, "concurrent", &t.mode_concurrent_short),
+                (11, "dedicated", &t.mode_dedicated_short),
                 (5, "ondemand", &t.mode_ondemand_short),
                 (6, "off", &t.mode_off_short),
             ] {
@@ -1584,6 +1585,7 @@ impl<'a> TrayMenu<'a> {
             4..=6 => ShellEvent::TraySelectMode(
                 ["concurrent", "ondemand", "off"][(cmd - 4) as usize].into(),
             ),
+            11 => ShellEvent::TraySelectMode("dedicated".into()),
             7 => ShellEvent::TrayOpenWifi,
             8 => ShellEvent::TrayOpenSettings("general".into()),
             9 => ShellEvent::TrayQuit,
@@ -1630,8 +1632,8 @@ mod menu_tests {
             assert_eq!(GetMenuItemCount(menu.handle), 11);
             let sub = GetSubMenu(menu.handle, 4);
             assert!(!sub.is_invalid());
-            assert_eq!(GetMenuItemCount(sub), 3);
-            for (pos, id) in [4,5,6].into_iter().enumerate() {
+            assert_eq!(GetMenuItemCount(sub), 4);
+            for (pos, id) in [4,11,5,6].into_iter().enumerate() {
                 assert_eq!(GetMenuItemID(sub, pos as i32), id);
                 let flags = GetMenuState(sub, id, MF_BYCOMMAND);
                 assert_eq!(flags & MF_CHECKED.0 != 0, id == 5);
@@ -1641,6 +1643,7 @@ mod menu_tests {
                 assert!(menu.event(&snap,id as i32).is_some());
             }
         }
+        assert!(matches!(menu.event(&snap,11), Some(ShellEvent::TraySelectMode(mode)) if mode=="dedicated"));
         assert!(matches!(menu.event(&snap,5), Some(ShellEvent::TraySelectMode(mode)) if mode=="ondemand"));
         assert!(matches!(menu.event(&snap,10),Some(ShellEvent::TrayRunReport)));
         assert!(menu.event(&snap,0).is_none());

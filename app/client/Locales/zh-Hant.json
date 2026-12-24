@@ -1065,5 +1065,9 @@
   "aid.plusContactKeySaveFailed": "應用專用密碼儲存失敗",
   "mta.emptyTitle": "尚未安裝互傳或中繼模組",
   "mta.emptyHint": "請先在「外掛」頁面安裝 OPPO 互傳、互傳聯盟 v1、小米互傳、LocalSend、Quick Share、華為分享或中繼模組，再回到此處開啟對應開關。",
-  "mta.openPlugins": "前往外掛管理"
+  "mta.openPlugins": "前往外掛管理",
+  "mode.dedicated": "僅使用 AirDrop（獨佔無線網卡）",
+  "mode.dedicated.short": "僅 AirDrop（獨佔無線網卡）",
+  "mode.dedicated.hint": "無線網卡始終由 nekodrop 獨佔，AirDrop 常駐待命、無需等待切換；適合已接有線網路或有第二張網卡的電腦。此模式下該網卡的 Windows Wi-Fi 將離線。",
+  "wifi.dedicatedMode": "目前為「僅 AirDrop」模式，無線網卡正由 nekodrop 獨佔用於 AirDrop（不連線 Wi-Fi）。如需透過這張網卡上網，請在設定中切回「同時」或「按需」模式。"
 }

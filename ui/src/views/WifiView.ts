@@ -318,13 +318,14 @@ export class WifiView {
     const m = this.appState.model;
     const mode = (this.extra.mode as string | undefined) || m.mode || 'concurrent';
     const cardCannot = Boolean(this.extra.cardCannot ?? w.cardCannot);
+    const dedicated = mode === 'dedicated';
     const showStation = mode === 'concurrent' && !cardCannot;
 
     setText(this.barTitle, 'Wi-Fi');
-    setText(this.notConcurrentTitle, t('wifi.notConcurrent'));
-    setText(this.notConcurrentHint, t(cardCannot ? 'wifi.cardNoConcurrent' : 'wifi.notConcurrentHint'));
+    setText(this.notConcurrentTitle, t(dedicated ? 'mode.dedicated.short' : 'wifi.notConcurrent'));
+    setText(this.notConcurrentHint, t(dedicated ? 'wifi.dedicatedMode' : cardCannot ? 'wifi.cardNoConcurrent' : 'wifi.notConcurrentHint'));
     setText(this.switchModeBtn, t('wifi.switchMode'));
-    show(this.switchModeBtn, !cardCannot);
+    show(this.switchModeBtn, !cardCannot && !dedicated);
     show(this.notConcurrentEl, !showStation);
     show(this.concurrentEl, showStation);
 

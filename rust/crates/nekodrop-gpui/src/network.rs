@@ -3,7 +3,7 @@ use super::*;
 use nekodrop_core::l10n::L;
 use serde_json::{Value, json};
 
-const MODES: [&str; 3] = ["concurrent", "ondemand", "off"];
+const MODES: [&str; 4] = ["concurrent", "dedicated", "ondemand", "off"];
 const ACCEPT: [&str; 3] = ["off", "contacts", "everyone"];
 const IDLE: [u64; 4] = [15, 30, 60, 90];
 
@@ -167,7 +167,7 @@ impl Ui {
                     move |s, _, _| s.prefs.network.keep = Some(!keep),
                 ));
             }
-            1 => {
+            2 => {
                 let y = modes.row(
                     cx,
                     L::t("set.quickRelease"),
@@ -440,7 +440,7 @@ mod tests {
         n.collect(&s, &mut patch, &mut cmds);
         assert!(cmds.is_empty());
         assert_eq!(patch, json!({}));
-        n.mode = Some(1);
+        n.mode = Some(2);
         n.idle = Some(2);
         n.keep = Some(false);
         n.quick = Some(true);
@@ -449,6 +449,11 @@ mod tests {
         n.added.push("Recent|Phone".into());
         n.collect(&s, &mut patch, &mut cmds);
         assert_eq!(cmds,json!([{"do":"mode","mode":"ondemand"},{"do":"keep-windows-mac","on":false},{"do":"quick-release-ondemand","on":true},{"do":"idle-seconds","seconds":60}]).as_array().unwrap().clone());
+        n.mode = Some(1);
+        let mut dedicated_cmds = vec![];
+        let mut dedicated_patch = json!({});
+        n.collect(&s, &mut dedicated_patch, &mut dedicated_cmds);
+        assert_eq!(dedicated_cmds[0], json!({"do":"mode","mode":"dedicated"}));
         assert_eq!(
             patch,
             json!({"AutoAcceptMode":"contacts","Ask":true,"AlwaysAccept":["AddedElsewhere|Phone","Recent|Phone"]})

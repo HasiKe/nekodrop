@@ -72,7 +72,7 @@ pub(crate) fn can_arm(protocol: &str, dir: &Value) -> bool {
 }
 pub(crate) fn measured_mode(wifi: &Value) -> Value {
     match text(wifi, "effectiveMode") {
-        "concurrent" | "ondemand" => wifi["effectiveMode"].clone(),
+        "concurrent" | "dedicated" | "ondemand" => wifi["effectiveMode"].clone(),
         _ => Value::Null,
     }
 }

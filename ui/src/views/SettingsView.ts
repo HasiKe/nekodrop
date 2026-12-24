@@ -1079,6 +1079,7 @@ export class SettingsView {
 
     const modes: [QuickMode, string, string][] = [
       ['concurrent', t('mode.concurrent'), t('mode.concurrent.hint')],
+      ['dedicated', t('mode.dedicated'), t('mode.dedicated.hint')],
       ['ondemand', t('mode.ondemand'), t('mode.ondemand.hint')],
       ['off', t('mode.off'), t('mode.off.hint')],
     ];

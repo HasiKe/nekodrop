@@ -1065,5 +1065,9 @@
   "aid.plusContactKeySaveFailed": "No se pudo guardar la contraseña de app",
   "mta.emptyTitle": "No hay módulos de intercambio o retransmisión instalados",
   "mta.emptyHint": "Añade OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share o Relay en Complementos y luego activa sus interruptores aquí.",
-  "mta.openPlugins": "Abrir Complementos"
+  "mta.openPlugins": "Abrir Complementos",
+  "mode.dedicated": "Solo AirDrop (tarjeta Wi-Fi dedicada)",
+  "mode.dedicated.short": "Solo AirDrop (tarjeta dedicada)",
+  "mode.dedicated.hint": "nekodrop mantiene la tarjeta Wi-Fi de forma continua para un AirDrop instantáneo sin demoras de cambio. Ideal para PC con Ethernet o una segunda tarjeta; el Wi-Fi de Windows en esta tarjeta permanecerá desconectado.",
+  "wifi.dedicatedMode": "Esta tarjeta está dedicada solo a AirDrop (sin conexión Wi-Fi). Cambia al modo Simultáneo o Bajo demanda en Ajustes si deseas usarla para Wi-Fi."
 }

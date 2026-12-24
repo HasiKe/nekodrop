@@ -298,7 +298,7 @@ impl SupervisorRuntime {
     }
 }
 fn should_resume_after_quit(m: NetMode, wake: bool) -> bool {
-    m == NetMode::Concurrent || m == NetMode::OnDemand && wake
+    m.is_always_on() || m == NetMode::OnDemand && wake
 }
 fn wake_can_start(
     retry: bool,
@@ -459,6 +459,7 @@ impl SupervisorInner {
         let prev = self.effective_mode();
         self.config.mode = m;
         self.rt.hold = false;
+        self.rt.quick = None;
         self.concurrent_fallback.clear();
         self.config.unsupported_networks.clear();
         self.rt.user_off = keep_user_wifi_off(m, self.rt.user_off);
@@ -484,8 +485,13 @@ impl SupervisorInner {
             {
                 self.queue(Work::Switch(selected == NetMode::Concurrent))
             }
-        } else if selected == NetMode::Concurrent {
-            self.start(prev != NetMode::Concurrent && self.rt.wanted)
+        } else if selected.is_always_on() {
+            let restart = self.rt.retained
+                || self.rt.switch.is_some()
+                || (prev == NetMode::Concurrent || selected == NetMode::Concurrent)
+                    && prev != selected
+                    && self.rt.wanted;
+            self.start(restart)
         } else {
             self.stop()
         }
@@ -759,7 +765,7 @@ impl Supervisor {
         if let Some(c) = card {
             s.card(&c)
         }
-        if !s.config.paused_after_quit && s.effective_mode() == NetMode::Concurrent {
+        if !s.config.paused_after_quit && s.effective_mode().is_always_on() {
             s.start(false)
         } else {
             s.stop()

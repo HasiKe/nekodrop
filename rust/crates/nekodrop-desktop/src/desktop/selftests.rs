@@ -189,6 +189,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         "quick-mode" => {
             check!(select_quick_mode(QuickMode::Concurrent, false, false) == QuickMode::OnDemand);
             check!(select_quick_mode(QuickMode::Concurrent, true, false) == QuickMode::Concurrent);
+            check!(select_quick_mode(QuickMode::Dedicated, false, false) == QuickMode::Dedicated);
             check!(select_quick_mode(QuickMode::Off, true, true) == QuickMode::Off);
         }
         "device-roster" => {
