@@ -92,6 +92,7 @@ impl Job {
         for _ in 0..count.min(limit) {
             let s = TcpSocket::new_v4()?;
             s.bind(SocketAddrV4::new(self.local, 0).into())?;
+            let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&s, self.local);
             let lane = timeout(
                 Duration::from_secs(10),
                 s.connect(SocketAddrV4::new(self.peer, port).into()),

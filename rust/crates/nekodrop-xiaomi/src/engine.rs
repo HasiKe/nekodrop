@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream},
     sync::watch,
     time::timeout,
 };
@@ -155,13 +155,19 @@ async fn header(reader: &mut BufReader<TcpStream>) -> Result<Option<u64>> {
 }
 
 async fn download(
+    local: Ipv4Addr,
     ip: Ipv4Addr,
     file: &Item,
     folder: &Path,
     mut progress: impl FnMut(u64),
 ) -> Result<AtomicTempFile> {
     let wait = Duration::from_secs(15);
-    let mut tcp = timeout(wait, TcpStream::connect((ip, file.port))).await??;
+    let sock = TcpSocket::new_v4()?;
+    if !local.is_unspecified() {
+        let _ = sock.bind(std::net::SocketAddrV4::new(local, 0).into());
+        let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&sock, local);
+    }
+    let mut tcp = timeout(wait, sock.connect(std::net::SocketAddrV4::new(ip, file.port).into())).await??;
     let req = format!(
         "GET {} HTTP/1.0\r\nHost: {ip}:{}\r\nConnection: close\r\n\r\n",
         file.path, file.port
@@ -199,6 +205,7 @@ async fn download(
     Ok(stage.finish().await?)
 }
 async fn batch(
+    local: Ipv4Addr,
     ip: Ipv4Addr,
     items: &[Item],
     folder: &Path,
@@ -209,7 +216,7 @@ async fn batch(
     let mut done = 0;
     let mut staged = Vec::new();
     for f in items {
-        let stage=download(ip,f,folder,|n|println!("{}",json!({"event":"incoming","id":id,"peer":ip,"address":ip,"done":done+n,"total":total}))).await?;
+        let stage=download(local,ip,f,folder,|n|println!("{}",json!({"event":"incoming","id":id,"peer":ip,"address":ip,"done":done+n,"total":total}))).await?;
         done += stage.bytes_written();
         staged.push((stage, &f.name));
     }
@@ -244,6 +251,10 @@ impl Drop for Pending {
     }
 }
 async fn handle(socket: TcpStream, ip: Ipv4Addr, folder: PathBuf, jobs: Jobs) -> Result<()> {
+    let local = match socket.local_addr() {
+        Ok(std::net::SocketAddr::V4(a)) => *a.ip(),
+        _ => Ipv4Addr::UNSPECIFIED,
+    };
     let (rx, mut tx) = socket.into_split();
     let mut rx = BufReader::new(rx);
     let hello: Value = serde_json::from_str(&timeout(IDLE, line(&mut rx)).await??)?;
@@ -306,7 +317,7 @@ async fn handle(socket: TcpStream, ip: Ipv4Addr, folder: PathBuf, jobs: Jobs) ->
         tokio::select! {
         biased;
         _=decision.wait_for(|v|*v==Some(false))=>Err("cancelled".into()),
-        result=batch(ip,&items,&folder,&id,total)=>result
+        result=batch(local,ip,&items,&folder,&id,total)=>result
         }
     };
     let outcome = tokio::select! {
