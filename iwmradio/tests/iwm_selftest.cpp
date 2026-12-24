@@ -141,6 +141,30 @@ int run_selftest(const std::filesystem::path &fw_dir) {
   std::error_code ec;
   std::filesystem::remove(tmp_bad, ec);
 
+  // Verify RX Block Ack (ADDBA) wire constants & BAID status extraction
+  check(sizeof(iwm_rm_sta_cmd) == 4 && sizeof(iwm_frame_release) == 4 && sizeof(iwm_bar_frame_release) == 8,
+        "RX Block Ack wire struct sizes match Intel 9000 firmware ABI");
+  check(IWM_STA_MODIFY_ADD_BA_TID == (1u << 3) && IWM_STA_MODIFY_REMOVE_BA_TID == (1u << 4),
+        "ADD_STA BA modify mask bits match hal_iwm");
+  {
+    const uint32_t ba_status = IWM_ADD_STA_SUCCESS | IWM_ADD_STA_BAID_VALID_MASK | (5u << IWM_ADD_STA_BAID_SHIFT);
+    check((ba_status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS &&
+              (ba_status & IWM_ADD_STA_BAID_VALID_MASK) != 0 &&
+              ((ba_status & IWM_ADD_STA_BAID_MASK) >> IWM_ADD_STA_BAID_SHIFT) == 5u,
+          "ADD_STA response BAID extraction decodes valid BAID");
+  }
+
+  // Verify TX A-MPDU (LQ_CMD, BA_NOTIF, TXPATH_FLUSH, VHT80 2SS MCS 9) ABI
+  check(sizeof(iwm_lq_cmd) == 88 && sizeof(iwm_ba_notif) == 28 && sizeof(iwm_tx_path_flush_cmd_v1) == 8,
+        "TX A-MPDU wire struct sizes match Intel 9000 firmware ABI");
+  {
+    const uint32_t vht80_mcs9_2ss = 9u | (1u << IWM_RATE_VHT_MCS_NSS_POS) | IWM_RATE_MCS_VHT_MSK |
+                                    IWM_RATE_MCS_LDPC_MSK | IWM_RATE_MCS_CHAN_WIDTH_80 |
+                                    IWM_RATE_MCS_SGI_MSK | IWM_RATE_MCS_ANT_AB_MSK;
+    check(vht80_mcs9_2ss == 0x0C00F019u,
+          "VHT80 2SS MCS 9 SGI+LDPC rate_n_flags equals 0x0C00F019 (866.7 Mbps)");
+  }
+
   return failures;
 }
 
