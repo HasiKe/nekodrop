@@ -49,7 +49,45 @@ pub const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 
+/// Media capabilities advertised in `/Discover` and `/Ask` responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaMode {
+    /// Version 1 baseline: iPhone transcodes HEIC to JPEG and HEVC to H.264.
+    #[default]
+    Compatible,
+    /// Version 3 codecs only: iPhone keeps HEVC/ProRes videos lossless without
+    /// slow on-device transcoding, while still converting HEIC photos to JPEG
+    /// because `ContainerFormats` (`public.heif-standard`) is omitted.
+    Split,
+    /// Full Version 3 capabilities: iPhone sends original HEIC photos, Live Photos,
+    /// and HEVC/ProRes videos untouched.
+    Original,
+}
+
+impl MediaMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "original" => Self::Original,
+            "split" => Self::Split,
+            _ => Self::Compatible,
+        }
+    }
+
+    pub fn capabilities(self) -> &'static [u8] {
+        match self {
+            Self::Compatible => MEDIA_CAPABILITIES,
+            Self::Split => MEDIA_CAPABILITIES_SPLIT,
+            Self::Original => MEDIA_CAPABILITIES_ORIGINAL,
+        }
+    }
+}
+
 const MEDIA_CAPABILITIES: &[u8] = br#"{"Version":1}"#;
+/// Apple PFMediaCapabilities v3 codecs-only profile: advertises hardware HEVC
+/// and ProRes decode while omitting `public.heif-standard` and Live Photo keys,
+/// so iOS avoids slow video transcoding yet converts HEIC photos to JPEG.
+const MEDIA_CAPABILITIES_SPLIT: &[u8] =
+    br#"{"SupportsAdjustmentBaseResources":true,"Version":3,"Codecs":{"hvc1":{"Profiles":{"VTIsHDRAllowedOnDevice":true,"VTSupportedProfiles":[1,2,3,4],"VTDoViIsHardwareAccelerated":true,"VTDoViSupportedLevels":["01","02","03","04","05","06","07","08","09"],"VTPerProfileSupport":{"1":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"2":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"3":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"4":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186}},"VTDoViSupportedProfiles":["05","08"]}},"CodecSupport":{"VTIsHDRAllowedOnDevice":true,"VTCodecSupportDict":{"hvc1":{"VTIsHDRAllowedOnDevice":true,"VTPerProfileSupport":{"1":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"2":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"3":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"4":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186}},"VTSupportedProfiles":[1,2,3,4]},"apcs":{"VTIsHardwareAccelerated":true},"apcn":{"VTIsHardwareAccelerated":true},"apch":{"VTIsHardwareAccelerated":true},"apco":{"VTIsHardwareAccelerated":true},"ap4x":{"VTIsHardwareAccelerated":true},"ap4h":{"VTIsHardwareAccelerated":true}}}}}"#;
 /// Apple PFMediaCapabilities v3, as a live iOS 26 iPhone and Apple Silicon Mac answer
 /// /Discover (#444). iOS ignores the old Version 1 keys and transcodes HEIC to JPEG
 /// and HEVC to H.264 before /Ask.
@@ -627,11 +665,11 @@ async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 }
 
 fn identity_plist(settings: &Settings, status_code: Option<i64>, record: Option<Vec<u8>>) -> Vec<u8> {
-    let (name, model, original) = {
+    let (name, model, media_mode) = {
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
-        (s.name.clone(), s.model.clone(), s.original_media)
+        (s.name.clone(), s.model.clone(), s.media_mode)
     };
-    let caps = if original { MEDIA_CAPABILITIES_ORIGINAL } else { MEDIA_CAPABILITIES };
+    let caps = media_mode.capabilities();
     let mut dict = plist::Dictionary::new();
     dict.insert("ReceiverMediaCapabilities".into(), PlistValue::Data(caps.to_vec()));
     dict.insert("ReceiverComputerName".into(), PlistValue::String(name));
@@ -1403,5 +1441,22 @@ mod tests {
             .any(|s| s == "public.heic"));
         let plain: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES).unwrap();
         assert_eq!(plain, serde_json::json!({"Version": 1}));
+    }
+
+    #[test]
+    fn split_media_capabilities_keeps_hevc_without_heif_or_live_photo() {
+        assert_eq!(MediaMode::parse("original"), MediaMode::Original);
+        assert_eq!(MediaMode::parse("split"), MediaMode::Split);
+        assert_eq!(MediaMode::parse("SPLIT"), MediaMode::Split);
+        assert_eq!(MediaMode::parse("compatible"), MediaMode::Compatible);
+        assert_eq!(MediaMode::parse(""), MediaMode::Compatible);
+        assert_eq!(MediaMode::parse("unknown"), MediaMode::Compatible);
+
+        let split: serde_json::Value = serde_json::from_slice(MediaMode::Split.capabilities()).unwrap();
+        assert_eq!(split["Version"], 3);
+        assert_eq!(split["SupportsAdjustmentBaseResources"], true);
+        assert!(split["Codecs"]["CodecSupport"]["VTCodecSupportDict"]["hvc1"].is_object());
+        assert!(split.get("ContainerFormats").is_none());
+        assert!(split.get("Vendor").is_none());
     }
 }

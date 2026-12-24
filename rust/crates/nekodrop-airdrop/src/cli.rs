@@ -303,7 +303,9 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     };
 
     let preserve_timestamps = std::env::var("NEKODROP_PRESERVE_TIMESTAMPS").as_deref() != Ok("0");
-    let original_media = std::env::var("NEKODROP_MEDIA_MODE").as_deref() == Ok("original");
+    let media_mode = crate::receiver::MediaMode::parse(
+        std::env::var("NEKODROP_MEDIA_MODE").as_deref().unwrap_or(""),
+    );
 
     let settings = Arc::new(Mutex::new(SettingsData {
         name: args.name,
@@ -315,7 +317,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         max_receive_percent: args.max_receive_percent,
         interface_index: 0,
         preserve_timestamps,
-        original_media,
+        media_mode,
     }));
 
     let incoming = Incoming::new(events.clone(), settings.clone());

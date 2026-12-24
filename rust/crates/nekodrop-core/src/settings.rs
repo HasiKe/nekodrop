@@ -112,7 +112,7 @@ pub struct Settings {
     pub ask: bool,
     /// Auto-accept incoming transfers: "off", "contacts", or "everyone".
     pub auto_accept_mode: String,
-    /// Media format negotiated with senders: "compatible" or "original".
+    /// Media format negotiated with senders: "compatible", "split", or "original".
     pub media_format: String,
     pub auto_convert_heic: bool,
     pub auto_copy_received_text: bool,
