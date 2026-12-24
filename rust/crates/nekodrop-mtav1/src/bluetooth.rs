@@ -572,12 +572,55 @@ fn open_ble_device(
         .map_err(|e| format!("connect BLE device: {e}"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ServiceMiss {
+    Continue,
+    Reopen,
+    Fail,
+}
+
+// Reserve the third UUID query for a fresh link only if both earlier
+// queries were unreachable (#633). A successful empty list can instead
+// mean Windows needs full enumeration. Never retry a permission denial.
+fn service_miss(
+    attempt: u8,
+    previous: Option<GattCommunicationStatus>,
+    status: Option<GattCommunicationStatus>,
+) -> ServiceMiss {
+    match status {
+        Some(GattCommunicationStatus::Unreachable) if attempt == 2 && previous == status => {
+            ServiceMiss::Reopen
+        }
+        Some(GattCommunicationStatus::Unreachable | GattCommunicationStatus::Success) => {
+            ServiceMiss::Continue
+        }
+        _ => ServiceMiss::Fail,
+    }
+}
+
+#[test]
+fn only_two_consecutive_unreachable_service_queries_reopen_the_link() {
+    let down = Some(GattCommunicationStatus::Unreachable);
+    let empty = Some(GattCommunicationStatus::Success);
+    assert_eq!(service_miss(1, None, down), ServiceMiss::Continue);
+    assert_eq!(service_miss(2, down, down), ServiceMiss::Reopen);
+    assert_eq!(service_miss(3, down, down), ServiceMiss::Continue);
+    assert_eq!(service_miss(2, empty, down), ServiceMiss::Continue);
+    assert_eq!(service_miss(2, down, empty), ServiceMiss::Continue);
+    for error in [Some(GattCommunicationStatus::AccessDenied),
+                  Some(GattCommunicationStatus::ProtocolError), None] {
+        assert_eq!(service_miss(2, down, error), ServiceMiss::Fail);
+    }
+}
+
+// Ok(None) requests a fresh link for the final UUID query, not a new budget.
 fn discover_0x9955_service(
     dev: &BluetoothLEDevice,
-) -> std::result::Result<GattDeviceService, String> {
+    first_attempt: u8,
+) -> std::result::Result<Option<GattDeviceService>, String> {
     let target = GUID::from_u128(UUID_SVC_9955_U128);
     let mut last_status = None;
-    for attempt in 1..=3u8 {
+    for attempt in first_attempt..=3u8 {
         let svc_res = dev
             .GetGattServicesForUuidWithCacheModeAsync(target, BluetoothCacheMode::Uncached)
             .map_err(|e| format!("GetGattServicesForUuidWithCacheModeAsync: {e}"))?
@@ -585,14 +628,19 @@ fn discover_0x9955_service(
             .map_err(|e| format!("discover GATT 0x9955: {e}"))?;
         let status = svc_res.Status().ok();
         let count = svc_res.Services().ok().and_then(|s| s.Size().ok()).unwrap_or(0);
-        last_status = status;
         eprintln!("mtav1: gatt 0x9955 lookup attempt={attempt} status={status:?} count={count}");
         if status == Some(GattCommunicationStatus::Success) && count > 0 {
             return svc_res
                 .Services()
                 .map_err(|e| format!("Services(): {e}"))?
                 .GetAt(0)
+                .map(Some)
                 .map_err(|e| format!("GetAt(0): {e}"));
+        }
+        match service_miss(attempt, last_status, status) {
+            ServiceMiss::Reopen => return Ok(None),
+            ServiceMiss::Fail => return Err(format!("GATT 0x9955 lookup failed: {status:?}")),
+            ServiceMiss::Continue => last_status = status,
         }
         if attempt < 3 {
             thread::sleep(Duration::from_millis(300));
@@ -622,7 +670,7 @@ fn discover_0x9955_service(
         }
     }
     eprintln!("mtav1: gatt full discovery status={full_status:?} count={total} found_9955={}", matched.is_some());
-    matched.ok_or_else(|| {
+    matched.map(Some).ok_or_else(|| {
         format!("GATT 0x9955 service not available (uuid_status={last_status:?}, full_status={full_status:?})")
     })
 }
@@ -775,25 +823,34 @@ impl OpenGattHandles {
         ble_address: u64,
         addr_type: Option<BluetoothAddressType>,
     ) -> std::result::Result<Self, String> {
-        let device = open_ble_device(ble_address, addr_type)?;
-        let session = device
-            .BluetoothDeviceId()
-            .and_then(|id| GattSession::FromDeviceIdAsync(&id))
-            .and_then(|op| op.get())
-            .ok();
-        if let Some(ref s) = session {
-            let _ = s.SetMaintainConnection(true);
-        }
-
-        let service = match discover_0x9955_service(&device) {
-            Ok(s) => s,
-            Err(e) => {
-                if let Some(s) = session {
-                    let _ = s.Close();
-                }
-                let _ = device.Close();
+        let mut first_attempt = 1;
+        let (device, session, service) = loop {
+            let device = open_ble_device(ble_address, addr_type)?;
+            let session = device
+                .BluetoothDeviceId()
+                .and_then(|id| GattSession::FromDeviceIdAsync(&id))
+                .and_then(|op| op.get())
+                .ok();
+            if let Some(ref s) = session {
+                let _ = s.SetMaintainConnection(true);
+            }
+            let lookup = discover_0x9955_service(&device, first_attempt);
+            if let Ok(Some(service)) = lookup {
+                break (device, session, service);
+            }
+            if let Some(s) = session {
+                let _ = s.Close();
+            }
+            let _ = device.Close();
+            drop(device);
+            if let Err(e) = lookup {
                 return Err(e);
             }
+            if first_attempt != 1 {
+                return Err("GATT 0x9955 service unavailable after reopen".into());
+            }
+            first_attempt = 3;
+            thread::sleep(Duration::from_millis(300));
         };
 
         let init_res = (|| -> std::result::Result<_, String> {
