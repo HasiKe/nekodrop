@@ -1063,6 +1063,6 @@
   "aid.plusContactKeyNeeded": "No app-specific password is saved. Enter and save one first.",
   "aid.plusContactKeySaveFailed": "Could not save the app-specific password",
   "mta.emptyTitle": "No sharing or relay modules installed",
-  "mta.emptyHint": "Only AirDrop is enabled in this installation. Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here.",
+  "mta.emptyHint": "Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here.",
   "mta.openPlugins": "Open Plugins"
 }

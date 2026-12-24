@@ -1063,6 +1063,6 @@
   "aid.plusContactKeyNeeded": "尚未儲存應用專用密碼，請先輸入並儲存。",
   "aid.plusContactKeySaveFailed": "應用專用密碼儲存失敗",
   "mta.emptyTitle": "尚未安裝互傳或中繼模組",
-  "mta.emptyHint": "目前安裝僅啟用了 AirDrop。請在「外掛」頁面加裝 OPPO 互傳、互傳聯盟 v1、小米互傳、LocalSend、Quick Share、華為分享或協定間轉發模組後，再在此處開啟對應開關。",
+  "mta.emptyHint": "請先在「外掛」頁面安裝 OPPO 互傳、互傳聯盟 v1、小米互傳、LocalSend、Quick Share、華為分享或中繼模組，再回到此處開啟對應開關。",
   "mta.openPlugins": "前往外掛管理"
 }

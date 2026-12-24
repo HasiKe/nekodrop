@@ -1062,7 +1062,7 @@
   "aid.plusContactKeyInvalid": "Введите действительный пароль приложения.",
   "aid.plusContactKeyNeeded": "Сохраненного пароля приложения нет. Сначала введите и сохраните его.",
   "aid.plusContactKeySaveFailed": "Не удалось сохранить пароль приложения",
-  "mta.emptyTitle": "Модули обмена и ретрансляции не установлены",
-  "mta.emptyHint": "В этой установке включён только AirDrop. Установите OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share или ретрансляцию в разделе «Плагины», а затем включите их здесь.",
+  "mta.emptyTitle": "Модули обмена и пересылки не установлены",
+  "mta.emptyHint": "Добавьте OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share или модуль пересылки в разделе «Плагины», а затем включите их переключатели здесь.",
   "mta.openPlugins": "Открыть плагины"
 }

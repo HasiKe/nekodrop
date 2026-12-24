@@ -1066,6 +1066,6 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("mtav1.concurrentHint", "当前为同时模式，无线网卡由 nekodrop 接管，无法使用 Wi-Fi Direct；请切到「按需」模式后再使用互传联盟 v1。", "Concurrent mode holds the Wi-Fi adapter so Wi-Fi Direct is unavailable; switch to On-Demand mode to use MTA v1."),
     ("mtav1.tag", "互传联盟 v1", "MTA v1"),
     ("mta.emptyTitle", "尚未安装互传或中继模块", "No sharing or relay modules installed"),
-    ("mta.emptyHint", "当前安装仅启用了 AirDrop。请在「插件」页面加装 OPPO 互传、互传联盟 v1、小米互传、LocalSend、Quick Share、华为分享或协议间转发模块后，再在此处开启对应开关。", "Only AirDrop is enabled in this installation. Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here."),
+    ("mta.emptyHint", "请先在「插件」页面安装 OPPO 互传、互传联盟 v1、小米互传、LocalSend、Quick Share、华为分享或中继模块，再回到此处开启对应开关。", "Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here."),
     ("mta.openPlugins", "前往插件管理", "Open Plugins"),
 ];

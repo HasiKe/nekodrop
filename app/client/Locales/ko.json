@@ -1063,6 +1063,6 @@
   "aid.plusContactKeyNeeded": "저장된 앱 암호가 없습니다. 먼저 입력하고 저장하세요.",
   "aid.plusContactKeySaveFailed": "앱 암호를 저장하지 못했습니다",
   "mta.emptyTitle": "설치된 공유 또는 릴레이 모듈이 없습니다",
-  "mta.emptyHint": "현재 설치에는 AirDrop만 활성화되어 있습니다. 플러그인 페이지에서 OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share 또는 릴레이 모듈을 설치한 뒤 여기에서 스위치를 켜세요.",
+  "mta.emptyHint": "플러그인에서 OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share 또는 릴레이 모듈을 추가한 뒤 여기에서 스위치를 켜세요.",
   "mta.openPlugins": "플러그인 열기"
 }

@@ -46,6 +46,14 @@ fn has_sharing_content(available: &[&str], installed: &serde_json::Value) -> boo
             .is_some_and(|plugins| plugins.iter().any(|p| p["category"] == "protocol"))
 }
 
+fn show_sharing_empty_state(
+    demo: bool,
+    available: &[&str],
+    installed: &serde_json::Value,
+) -> bool {
+    !demo && !installed.is_null() && !has_sharing_content(available, installed)
+}
+
 fn option_required_module(index: usize) -> Option<&'static str> {
     match index {
         1 => Some("localsend"),
@@ -386,7 +394,11 @@ impl Ui {
                         top += height + 10.;
                     }
                 }
-                if !self.demo && !has_sharing_content(&self.state.available, &self.prefs.installed) {
+                if show_sharing_empty_state(
+                    self.demo,
+                    &self.state.available,
+                    &self.prefs.installed,
+                ) {
                     let mut empty = forms::Group::new();
                     let title = L::t("mta.emptyTitle");
                     let hint = thai::wrap(cx, L::t("mta.emptyHint"), 488., 12.);
@@ -1220,6 +1232,30 @@ mod tests {
         assert!(has_sharing_content(&["radar", "mtav1"], &json!({})));
         assert!(has_sharing_content(&["radar", "relay"], &json!({})));
         assert!(has_sharing_content(
+            &["radar"],
+            &json!({"plugins": [{"id": "x", "category": "protocol"}]}),
+        ));
+    }
+
+    #[::core::prelude::v1::test]
+    fn empty_state_waits_for_installed_plugins_to_load() {
+        assert!(!show_sharing_empty_state(
+            false,
+            &["radar"],
+            &serde_json::Value::Null,
+        ));
+        assert!(show_sharing_empty_state(
+            false,
+            &["radar"],
+            &json!({"plugins": []}),
+        ));
+        assert!(!show_sharing_empty_state(
+            true,
+            &["radar"],
+            &json!({"plugins": []}),
+        ));
+        assert!(!show_sharing_empty_state(
+            false,
             &["radar"],
             &json!({"plugins": [{"id": "x", "category": "protocol"}]}),
         ));
