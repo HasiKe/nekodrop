@@ -50,16 +50,19 @@ jobs:
             if(url.origin!==origin)return route.abort()
             if(url.pathname.startsWith('/feedback/')||url.pathname.startsWith('/api/feedback/')){
               const res=await feedbackAPI(new Request(req.url(),{method:req.method(),headers:{...req.headers(),...sessionHeaders},body:req.postData()||undefined}),env,ctx)
+              console.log(url.pathname,res.status)
               return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:Buffer.from(await res.arrayBuffer())})
             }
-            if(url.pathname.startsWith('/assets/')||url.pathname.startsWith('/fonts/')||url.pathname==='/cjk.css')return route.continue()
+            if(url.pathname.startsWith('/assets/')||url.pathname.startsWith('/fonts/')||url.pathname==='/cjk.css')return route.fulfill({status:204,body:''})
             return route.abort()
           })
           await page.goto(origin+'/feedback/admin/',{waitUntil:'domcontentloaded'})
           assert.equal(await page.locator('body').getAttribute('data-view'),'login')
-          sessionHeaders=owner
+          sessionHeaders={cookie:owner.Cookie}
           await page.reload({waitUntil:'domcontentloaded'})
-          await page.locator('#reports button').first().waitFor({timeout:12000})
+          await page.waitForTimeout(1200)
+          console.log('state',await page.locator('body').getAttribute('data-view'),await page.textContent('#notice'),errors)
+          await page.locator('#reports button').first().waitFor({timeout:6000})
           assert.equal(await page.locator('#reports button').count(),5)
           await page.screenshot({path:'board-fixture.png',fullPage:true})
           const exported=page.waitForEvent('download')
