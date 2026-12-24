@@ -193,6 +193,8 @@ private:
   bool dma_enable(std::string &error);
   bool alloc_tx_ring(Ring &r, uint32_t reg_base, uint32_t count, bool with_txwi, std::string &error);
   bool alloc_rx_ring(Ring &r, uint32_t reg_base, uint32_t count, std::string &error);
+  void reinit_tx_ring(Ring &r);
+  void reinit_rx_ring(Ring &r);
   void program_ring(const Ring &r, bool is_rx);
 
   bool tx_ring_push(Ring &r, const void *data, size_t len, bool wait_done = false);
@@ -323,6 +325,7 @@ private:
   bool _tx_pending_kick = false;
   bool _fw_loaded = false;
   bool _rx_path_set = false;
+  bool _rings_ready = false;
 
   Ring _tx_data;
   Ring _tx_fwdl;

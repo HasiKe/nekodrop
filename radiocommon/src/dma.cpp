@@ -27,17 +27,28 @@ bool enable_lock_memory_privilege() {
   return enabled;
 }
 
-DmaPool::~DmaPool() {
+DmaPool::~DmaPool() { reset(); }
+
+void DmaPool::reset() {
   if (_view) {
     for (size_t i = 0; i < _frames.size(); i++)
       if (_frames[i]) MapUserPhysicalPages(_view + i * kPageBytes, 1, nullptr);
     VirtualFree(_view, 0, MEM_RELEASE);
+    _view = nullptr;
   }
   std::vector<ULONG_PTR> held;
   for (uintptr_t f : _frames)
     if (f) held.push_back(f);
   ULONG_PTR n = held.size();
   if (n) FreeUserPhysicalPages(GetCurrentProcess(), &n, held.data());
+  _frames.clear();
+  _taken.clear();
+  _runs.clear();
+  _reserved.clear();
+  _part = SIZE_MAX;
+  _part_used = 0;
+  _used_pages = 0;
+  _below = 0;
 }
 
 static std::vector<ULONG_PTR> lock_pages_below(size_t pages, size_t min_pages, uint64_t below) {
@@ -90,6 +101,7 @@ static std::vector<ULONG_PTR> lock_pages_below(size_t pages, size_t min_pages, u
 }
 
 bool DmaPool::init(size_t pages, size_t min_pages, std::string &error, uint64_t below) {
+  reset();
   if (!enable_lock_memory_privilege()) {
     error = "SeLockMemoryPrivilege is not available: run as SYSTEM, or elevated with "
             "'Lock pages in memory' granted";
@@ -121,7 +133,9 @@ bool DmaPool::init(size_t pages, size_t min_pages, std::string &error, uint64_t 
   _view = static_cast<uint8_t *>(
       VirtualAlloc(nullptr, _frames.size() * kPageBytes, MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE));
   if (!_view || !MapUserPhysicalPages(_view, frames.size(), frames.data())) {
-    error = "mapping the DMA pages failed (" + std::to_string(GetLastError()) + ")";
+    const DWORD gle = GetLastError();
+    reset();
+    error = "mapping the DMA pages failed (" + std::to_string(gle) + ")";
     return false;
   }
   return true;
