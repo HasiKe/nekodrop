@@ -89,6 +89,22 @@ async function admin() {
     })
   }
   const keyStatus=$('keyStatus')
+  function downloadFile(name,blob) {
+    const a=node('a')
+    a.download=name
+    a.href=URL.createObjectURL(blob)
+    document.body.append(a)
+    try {a.click()} finally {a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}
+  }
+  click('downloadCli',async()=>{
+    const res=await fetch('/feedback/admin/cli.mjs',{redirect:'error',cache:'no-store'})
+    const file=await res.blob()
+    if(!res.ok || !(await file.slice(0,60).text()).startsWith('// Local stdio only.')) {
+      keyStatus.textContent='下载失败，请刷新并重新登录。'
+      return
+    }
+    downloadFile('cli.mjs',file.slice(0,file.size,'application/octet-stream'))
+  })
   async function manageKey(button,task) {
     const other=$(button==='issue'?'revoke':'issue')
     other.disabled=true
@@ -101,11 +117,7 @@ async function admin() {
     const {secret,expires}=await post('token')
     if(!/^[a-f0-9]{64}$/.test(secret)||!Number.isSafeInteger(expires))throw Error('签发结果不完整，请重新生成。')
     const json=JSON.stringify({format:'nekodrop-feedback-v1',token:secret,expires})
-    const a=node('a')
-    a.download='nekodrop-feedback.key.json'
-    a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}))
-    document.body.append(a)
-    try {a.click()} finally {a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+    downloadFile('nekodrop-feedback.key.json',new Blob([json],{type:'application/json'}))
     keyStatus.textContent='已签发，有效至 '+date(expires)+'。请在浏览器下载列表中确认文件名。'
   }))
   click('revoke',()=>manageKey('revoke',async()=>{

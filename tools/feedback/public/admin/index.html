@@ -6,7 +6,7 @@
 <details id="allow" hidden><summary>GitHub 白名单</summary><div id="members"></div><div class="line"><input id="username" placeholder="GitHub 用户名、@用户名或个人主页链接" aria-label="GitHub 用户名"><button id="grant">添加成员</button></div></details>
 <details id="cli"><summary>本机 CLI / MCP · 只读密钥文件</summary>
 <p>下载工具和个人密钥，用本机路径连接。密钥有效期 7 天，重新生成会替换旧密钥。</p>
-<div class="line"><a class="go" href="/feedback/admin/cli.mjs" download="cli.mjs">下载 CLI ↓</a><button id="issue">生成并下载密钥 ↓</button><button id="revoke" class="light">撤销密钥</button></div>
+<div class="line"><button id="downloadCli">下载 CLI ↓</button><button id="issue">生成并下载密钥 ↓</button><button id="revoke" class="light">撤销密钥</button></div>
 <p id="keyStatus" role="status"></p>
 <p>将两个文件保存在自己的电脑上。给 AI 配置本机 MCP 时只填文件路径，不要上传密钥文件或粘贴内容。</p>
 <p>在下载目录打开终端，用 Node.js 24 运行：</p>
