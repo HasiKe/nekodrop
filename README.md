@@ -485,10 +485,6 @@ More screenshots and every feature: [Using nekodrop](docs/USAGE.md).
 
 Join the nekodrop QQ group to chat and share hardware test logs: **1137780084**
 
-<p>
-  <img src="docs/community/qq-group.jpg" width="240" alt="nekodrop QQ group QR code, group number 1137780084">
-</p>
-
 Community link: [LINUX DO](https://linux.do/).
 
 ## Contributors

@@ -489,10 +489,6 @@ TX / RX 为竞速榜 AirDrop 同时模式各方向最高累计均速，非峰值
 
 欢迎加入 nekodrop 用户 QQ 群交流和反馈真机测试结果：**1137780084**
 
-<p>
-  <img src="../community/qq-group.jpg" width="240" alt="nekodrop 用户 QQ 群二维码，群号 1137780084">
-</p>
-
 社区友链：[LINUX DO](https://linux.do/)。
 
 ## 贡献者
