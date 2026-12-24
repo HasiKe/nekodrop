@@ -1156,7 +1156,7 @@ mod tests {
                 | RadioOptions::STATION_WIFI6
         );
 
-        // BE201 on Arrow Lake-H (8086:7740, subsystem 00E4, #347): same launch as A840's BE201.
+        // BE201 on Arrow Lake-H (8086:7740, subsystem 00E4, #347): Phase 1 launch.
         let be201_arl = match_active(r"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1").unwrap();
         assert_eq!(be201_arl.family_name, "BE201 (experimental)");
         assert_eq!(be201_arl.device_id, "7740");
@@ -1164,7 +1164,7 @@ mod tests {
         assert_launch(
             &plan(be201_arl.clone(), 6, "", None, true, false, false, false, false, false),
             "nekodrop-radio.exe",
-            &["6", "--width", "20", "--aggregate", "--bz-block-ack"],
+            &["6", "--width", "20", "--bz-block-ack"],
         );
         let arl_all = plan(
             be201_arl.clone(),
@@ -1178,7 +1178,25 @@ mod tests {
             true,
             false,
         );
-        assert_eq!(arl_all.args, be201_all.args);
+        assert_launch(
+            &arl_all,
+            "nekodrop-radio.exe",
+            &[
+                "149",
+                "--width",
+                "80",
+                "--country",
+                "JP",
+                "--sta-config",
+                r"C:\run\sta.conf",
+                "--fast-unlock",
+                "--coex-plan",
+                "--bt-coex",
+                "1",
+                "--he80",
+                "--bz-block-ack",
+            ],
+        );
         assert_eq!(arl_all.awdl_he80_override, be201_all.awdl_he80_override);
 
         // AX211 sharing A840 has full Intel options like 7740

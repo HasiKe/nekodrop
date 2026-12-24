@@ -15,7 +15,8 @@
 namespace {
 
 void test_reorder_session_state() {
-  RxReorder r([](const RxFrame &) {});
+  unsigned delivered = 0;
+  RxReorder r([&](const RxFrame &) { ++delivered; });
   uint16_t head = 0, window = 0;
   assert(!r.session_state(RxReorder::kMaxBaid, head, window));
   r.open(3, 0xfffe, 32);
@@ -33,6 +34,15 @@ void test_reorder_session_state() {
   assert(r.session_state(3, head, window) && head == 12 && window == 32);
   r.close(3);
   assert(!r.session_state(3, head, window));
+
+  r.open(3, 4094, 32);
+  delivered = 0;
+  assert(r.frame(f, (3u << 24) | (2u << 12) | 4094, false, true, 1));
+  assert(r.frame(f, (3u << 24) | (4095u << 12) | 4094, false, true, 2));
+  assert(r.session_state(3, head, window) && head == 3 && window == 32);
+  assert(delivered == 0);
+  r.close(3);
+  assert(delivered == 2);
 }
 
 void test_radio_json_events() {

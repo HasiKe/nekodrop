@@ -139,10 +139,8 @@ inline void listener_edca(iwx_link_config_cmd &cmd) {
 
 inline constexpr uint8_t kVirtualBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
 
-inline void virtual_link(iwx_link_config_cmd &cmd) {
-  /* The virtual AP is addressed by MCAST_FILTER_CMD(kVirtualBssid). No AP or
-   * Multi-BSSID transmitter is present: leave ibss_bssid_addr and
-   * ref_bssid_addr clear, and enable EDCA plus HT QoS. */
-  cmd.qos_flags = htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA | IWX_MAC_QOS_FLG_TGN);
+inline void listener_qos(iwx_link_config_cmd &cmd, int width, int channel) {
+  cmd.qos_flags = htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA |
+                          (width > 20 && channel > 14 ? IWX_MAC_QOS_FLG_TGN : 0u));
 }
 } // namespace mld_cmd

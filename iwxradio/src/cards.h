@@ -265,7 +265,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.firmware = "iwlwifi-bz-b0-fm-c0-c107.ucode";
       c.vht_1ss = true;
       c.disable_sta_tx_agg = true;
-      c.be201_tx_agg = true;
+      c.be201_tx_agg = (device == 0xA840);
       c.name = "Intel(R) Wi-Fi 7 BE201 320MHz";
       c.be201_interactive_yield = true;
       c.tested = false;

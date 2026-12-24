@@ -114,7 +114,7 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
-    /// Intel BE201 (FM radio, integrated CNVi, c107): late_listener concurrent
+    /// Intel BE201 (A840 FM, integrated CNVi, c107): late_listener concurrent
     /// Wi-Fi and listener TX A-MPDU via `--aggregate` (HE80 with per-peer VHT80
     /// fallback). Fast-send window and generic `--he80` option stay off; the
     /// radio takes `--he80` only for 80 MHz RX A-MSDU.
@@ -125,6 +125,8 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
+    /// Arrow Lake-H FM keeps Phase 1 until TX aggregation is verified on 7740.
+    pub const BE201_ARL: Self = Self { supports_aggregate: false, ..Self::BE201 };
     /// Intel BE211 (Sc/WH radio, 8086:E440): the WH image needs the listener after
     /// association (late_listener, like BE200/BE201, which also gives it the
     /// buffered macro-TDMA yield), and the card takes the same fast-send window.
@@ -444,7 +446,7 @@ pub fn ax211_bz_profile() -> AdapterProfile {
 }
 
 /// BE201 (FM radio) on Arrow Lake-H CNVi `8086:7740`, subsystems `00E[048C]8086` (#347):
-/// the same firmware, capabilities and launch as the `8086:A840` BE201, by PCI ID.
+/// same firmware as A840, without TX aggregation.
 pub fn be201_arl_profile() -> AdapterProfile {
     pcie(
         "8086",
@@ -452,7 +454,7 @@ pub fn be201_arl_profile() -> AdapterProfile {
         "Intel",
         "BE201 (experimental)",
         ChipKind::Iwx,
-        AdapterCapabilities::BE201,
+        AdapterCapabilities::BE201_ARL,
         INTEL_PROVIDERS,
         None,
     )
@@ -507,8 +509,11 @@ pub fn is_be200(profile: &AdapterProfile) -> bool {
 pub fn is_be201(profile: &AdapterProfile) -> bool {
     profile.chip == ChipKind::Iwx
         && profile.vendor_id == "8086"
-        && matches!(profile.device_id.as_str(), "7740" | "A840")
-        && profile.capabilities == AdapterCapabilities::BE201
+        && match profile.device_id.as_str() {
+            "A840" => profile.capabilities == AdapterCapabilities::BE201,
+            "7740" => profile.capabilities == AdapterCapabilities::BE201_ARL,
+            _ => false,
+        }
 }
 
 /// Whether `profile` is one of the AX201 SoF/HR2 variants (`7AF0` or `7A70` `SUBSYS_00748086`).
@@ -1483,6 +1488,7 @@ mod tests {
         let bare = match_active(r"PCI\VEN_8086&DEV_A840").unwrap();
         assert_eq!(bare.family_name, "BE201 (experimental)");
         assert_eq!(bare.capabilities, AdapterCapabilities::BE201);
+        assert!(bare.capabilities.supports_aggregate);
     }
 
     #[test]
@@ -1492,7 +1498,8 @@ mod tests {
             let matched = match_active(&id).unwrap();
             assert_eq!(matched, be201_arl_profile(), "8086:7740 subsys {sub} must be BE201");
             assert_eq!(matched.family_name, "BE201 (experimental)");
-            assert_eq!(matched.capabilities, AdapterCapabilities::BE201);
+            assert!(!matched.capabilities.supports_aggregate);
+            assert!(is_be201(&matched));
             assert_eq!(matched.device_id, "7740");
             assert!(matched.radio_family.is_none());
             assert_eq!(effective_mode(NetMode::Concurrent, &matched.capabilities), NetMode::Concurrent);

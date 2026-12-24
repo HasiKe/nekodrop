@@ -38,18 +38,19 @@ class PendingRxDelba {
 public:
   static constexpr unsigned capacity = 20;
 
-  void record(const uint8_t peer[6], uint8_t tids) {
-    if (!tids) return;
+  bool record(const uint8_t peer[6], uint8_t tids) {
+    if (!tids) return true;
     for (unsigned i = 0; i < count; ++i) {
       if (!std::memcmp(entries[i].addr, peer, 6)) {
         entries[i].tids |= tids;
-        return;
+        return true;
       }
     }
-    if (count == capacity) return;
+    if (count == capacity) return false;
     Notice &n = entries[count++];
     std::memcpy(n.addr, peer, 6);
     n.tids = tids;
+    return true;
   }
 
   template<class Peers, class Emit>
@@ -90,7 +91,7 @@ void queue_rx_ba(Queue &uq, const uint8_t *frame, size_t len, uint8_t tid) {
 constexpr bool eligible(bool fm, bool aggregate, unsigned device, std::string_view firmware,
                         std::string_view version,
                         unsigned mac, unsigned link, unsigned sta, unsigned scd, unsigned tlc) {
-  return fm && aggregate && (device == 0xa840 || device == 0x7740) &&
+  return fm && aggregate && device == 0xa840 &&
          firmware == "iwlwifi-bz-b0-fm-c0-c107.ucode" && version.starts_with("107.") &&
          mac == 4 && link == 8 && sta == 3 && scd == 3 && tlc == 6;
 }

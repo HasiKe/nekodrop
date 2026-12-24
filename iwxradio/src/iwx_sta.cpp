@@ -320,14 +320,14 @@ int IwxDevice::mld_sta_cfg_ap(bool assoc) {
   });
 }
 
-int IwxDevice::mld_sec_key_remove(uint32_t key_id, uint32_t key_flags) {
+int IwxDevice::mld_sec_key_remove(uint32_t key_id, uint32_t key_flags, bool fatal_on_err) {
   iwx_sec_key_cmd cmd{};
   cmd.action = htole32(IWX_FW_CTXT_ACTION_REMOVE);
   cmd.u.remove.sta_mask = htole32(1u << IWX_STATION_ID);
   cmd.u.remove.key_id = htole32(key_id);
   cmd.u.remove.key_flags = htole32(key_flags);
   const int err = send_cmd(IWX_WIDE_ID(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD), &cmd, sizeof(cmd), _be201_txagg, nullptr);
-  if (err && _be201_txagg) listener_require_reset();
+  if (err && fatal_on_err && _be201_txagg) listener_require_reset();
   if (err) _log("station: MLD key remove refused (" + std::to_string(err) + ")");
   return err;
 }
@@ -1247,14 +1247,14 @@ void IwxDevice::sta_leave() {
         }
       }
       if (_sta_sta_added && !_fw_error) {
-        if (_sta_ptk_flags) mld_sec_key_remove(0, _sta_ptk_flags);
+        if (_sta_ptk_flags) mld_sec_key_remove(0, _sta_ptk_flags, true);
         for (unsigned i = 0; i < 4 && !_fw_error; i++) {
           if ((_sta_gtk_mask >> i) & 1)
-            mld_sec_key_remove(i, IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY);
+            mld_sec_key_remove(i, IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY, true);
         }
         if (_sta_igtk_id && !_fw_error)
           mld_sec_key_remove(_sta_igtk_id,
-                             IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY | IWX_SEC_KEY_FLAG_MFP);
+                             IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY | IWX_SEC_KEY_FLAG_MFP, true);
       }
       if (_sta_sta_added && !_fw_error) {
         iwx_remove_sta_cmd rm{};

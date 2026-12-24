@@ -408,7 +408,7 @@ int main(int argc, char **argv) {
       failures++;
     }
     if (!be201_7740.known || !be201_7740.late_listener || be201_7740.tested || !be201_7740.pnvm.empty() ||
-        !be201_7740.be201_tx_agg ||
+        be201_7740.be201_tx_agg ||
         be201_7740.ax210 != be201_card.ax210 || be201_7740.bz != be201_card.bz ||
         be201_7740.integrated != be201_card.integrated || be201_7740.xtal_latency != be201_card.xtal_latency ||
         be201_7740.ltr_delay != be201_card.ltr_delay || be201_7740.low_latency_xtal != be201_card.low_latency_xtal ||
@@ -553,7 +553,7 @@ int main(int argc, char **argv) {
                                be201.cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD));
       };
       const bool ok = eligible(0xa840, 0x460, true) && eligible(0xa840, 0x4b0, true) &&
-          eligible(0x7740, 0x460, true) && eligible(0x7740, 0x4b0, true) &&
+          !eligible(0x7740, 0x460, true) && !eligible(0x7740, 0x4b0, true) &&
           !eligible(0xa840, 0x460, false) && !eligible(0x7740, 0x460, false) &&
           mac == 4 && mld_cmd::mac(mac, mac_size) == 56 && mld_cmd::mac(3, mac_size) == 52 &&
           sta == 3 && mld_cmd::station(sta, 0, station) == std::pair{size_t(112), 1u} &&
@@ -683,7 +683,11 @@ int main(int argc, char **argv) {
               "BE201 associated peer uses AID 1, MIMO and A-MPDU limits");
         iwx_link_config_cmd link{};
         mld_cmd::listener_edca(link);
-        mld_cmd::virtual_link(link);
+        mld_cmd::listener_qos(link, 20, 149);
+        CHECK(link.qos_flags == IWX_MAC_QOS_FLG_UPDATE_EDCA, "20 MHz listener omits TGN");
+        mld_cmd::listener_qos(link, 40, 6);
+        CHECK(link.qos_flags == IWX_MAC_QOS_FLG_UPDATE_EDCA, "2.4 GHz listener omits TGN");
+        mld_cmd::listener_qos(link, 80, 149);
         const iwx_ac_qos expected[] = {{15, 1023, 7, 2, 0}, {15, 1023, 3, 4, 0},
                                        {7, 15, 2, 8, 3008}, {3, 7, 2, 16, 1504}};
         CHECK(link.qos_flags == 3 && !std::memcmp(link.ac, expected, sizeof(expected)) &&
@@ -833,14 +837,14 @@ int main(int argc, char **argv) {
               "BE201 station leave clears port zero exactly once after virtual teardown");
         constexpr auto fw = "iwlwifi-bz-b0-fm-c0-c107.ucode";
         CHECK(be201::eligible(true, true, 0xa840, fw, "107.1", 4, 8, 3, 3, 6) &&
-              be201::eligible(true, true, 0x7740, fw, "107.1", 4, 8, 3, 3, 6) &&
+              !be201::eligible(true, true, 0x7740, fw, "107.1", 4, 8, 3, 3, 6) &&
               !be201::eligible(false, true, 0xa840, fw, "107.1", 4, 8, 3, 3, 6) &&
               !be201::eligible(true, false, 0xa840, fw, "107.1", 4, 8, 3, 3, 6) &&
               !be201::eligible(true, true, 0x272b, fw, "107.1", 4, 8, 3, 3, 6) &&
               !be201::eligible(true, true, 0xe440, fw, "107.1", 4, 8, 3, 3, 6) &&
               !be201::eligible(true, true, 0xa840, fw, "100.1", 4, 8, 3, 3, 6) &&
               !be201::eligible(true, true, 0xa840, fw, "107.1", 4, 8, 3, 3, 5),
-              "BE201 virtual BSS requires FM, aggregate, c107 and matching command ABI");
+              "BE201 virtual BSS requires A840 FM, aggregate, c107 and matching command ABI");
       }
       {
         be201::TlcCache cache;
@@ -1286,13 +1290,14 @@ int main(int argc, char **argv) {
       emitted = 0;
       pending.drain(peers, receive);
       CHECK(emitted == 0x40, "Bz recipient DELBA skips a reopened TID");
+      bool overflow_reported = true;
       for (unsigned i = 0; i <= pending.capacity; ++i) {
         uint8_t addr[6] = {2, 0, 0, 0, 0, static_cast<uint8_t>(i)};
-        pending.record(addr, 1);
+        if (pending.record(addr, 1) != (i < pending.capacity)) overflow_reported = false;
       }
       unsigned notices = 0;
       pending.drain(peers, [&](const uint8_t *, uint8_t) { ++notices; });
-      CHECK(notices == pending.capacity, "Bz pending recipient DELBA storage is bounded");
+      CHECK(overflow_reported && notices == pending.capacity, "Bz reports dropped RX DELBA when full");
       struct Queued {
         std::vector<uint8_t> frame;
         awdl::UnicastRetry tx{};

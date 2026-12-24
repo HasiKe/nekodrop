@@ -1833,8 +1833,9 @@ bool IwxDevice::bz_peer_remove(unsigned slot, bool notify_rx) {
       const int err = bz_baid_remove(p.baid[t], t, sta);
       // Late listeners commit each successful REMOVE separately. Other
       // listeners discard the entire station even if a BAID REMOVE failed.
-      if (notify_rx && (!err || !late_listener()))
-        _bz_rx_delba.record(p.addr, static_cast<uint8_t>(1u << t));
+      if (notify_rx && (!err || !late_listener()) &&
+          !_bz_rx_delba.record(p.addr, static_cast<uint8_t>(1u << t)))
+        _log("Bz: RX DELBA queue full, notice dropped");
       if (!err) {
         if (!notify_rx) {
           // Frames polled during REMOVE still carry the old BAID. Deliver
@@ -1917,7 +1918,8 @@ bool IwxDevice::bz_peer_recycle_tlc(unsigned slot) {
     }
   }
   --_cmd_depth;
-  _bz_rx_delba.record(saved.addr, rx.lost_tids(p.valid));
+  if (!_bz_rx_delba.record(saved.addr, rx.lost_tids(p.valid)))
+    _log("Bz: RX DELBA queue full, notice dropped");
   return ok;
 }
 
@@ -3467,12 +3469,10 @@ int IwxDevice::mld_link_modify(bool active, uint32_t modify_mask, const uint8_t 
   cmd.ofdm_rates = htole32(0x15u); /* 6, 12, 24 */
   cmd.short_slot = htole32(_channel > 14 ? 1u : 0u);
   mld_cmd::listener_edca(cmd);
-  cmd.qos_flags = htole32(IWX_MAC_QOS_FLG_UPDATE_EDCA |
-                          (_width > 20 && _channel > 14 ? IWX_MAC_QOS_FLG_TGN : 0u));
+  mld_cmd::listener_qos(cmd, _width, _channel);
   cmd.bi = htole32(100);
   cmd.dtim_interval = htole32(100);
   cmd.spec_link_id = 0;
-  if (_be201_txagg) mld_cmd::virtual_link(cmd);
   if (_card.ma && _ma_link_bssid) {
     /* Ma: with no BSSID on the link the firmware matched none of the
      * iPhone's frames to its station (SRC_STA_FOUND clear, BAID 0x7f), so

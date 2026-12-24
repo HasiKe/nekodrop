@@ -433,7 +433,7 @@ private:
   int sta_he_context(); /* STA_HE_CTXT_CMD (pre-Bz firmware), experimental Wi-Fi 6 */
   int mld_sta_remove_baid(unsigned tid);
   iwx_listener::StationMulticast _sta_multicast;
-  int mld_sec_key_remove(uint32_t key_id, uint32_t key_flags);
+  int mld_sec_key_remove(uint32_t key_id, uint32_t key_flags, bool fatal_on_err = false);
   int disable_queue(uint8_t sta_id, uint8_t tid);
   /* Bz receive Block Ack: one firmware station per AWDL peer (stations
    * IWX_BZ_PEER_STA_ID..), and the firmware's BAID allocation/release. */
