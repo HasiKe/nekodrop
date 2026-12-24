@@ -43,7 +43,8 @@ pub const BEACON_RESUME_AFTER: Duration = Duration::from_secs(5);
 const PRE_ASK_RETRY_WINDOW: Duration = Duration::from_secs(12);
 const PRE_ASK_RETRY_WAIT: Duration = Duration::from_millis(1500);
 const PRE_ASK_POST_REPULSE_GRACE: Duration = Duration::from_secs(4);
-const PRE_ASK_MAX_REFUSED_RETRIES: u32 = 4;
+// Covers the full 12 s PRE_ASK_RETRY_WINDOW at 1.5 s cadence plus post-repulse grace.
+const PRE_ASK_MAX_REFUSED_RETRIES: u32 = 12;
 /// A send that keeps meeting a rotating local address gives up after this.
 const ROTATION_SEND_DEADLINE: Duration = Duration::from_secs(35);
 /// Wait for the new address to settle before trying again (#440).
