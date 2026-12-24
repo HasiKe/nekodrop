@@ -261,5 +261,34 @@ int main(void) {
 	expect(bh_watchdog_eth_expects_reply(eth, 62) == 0, "IPv6 UDP:5353 mDNS QU excluded");
 	expect(bh_watchdog_eth_expects_reply(eth, 40) == 0, "truncated frame excluded");
 
+	/* 12. Slave PSF wake burst gating: nearby peer wake (<=2 -> >=4 slots), multicast
+	 *     Data wake, and idle outbound TCP wake; respects per-peer 15 s cooldown,
+	 *     200 ms global floor, weak-RSSI suppression, and recent-RX suppression. */
+	bh_watchdog_init(&wd, 1);
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_a, 10000000ULL, 0, 2, 4, 0, -82) == 0,
+	       "weak -82 dBm peer does not trigger PSF wake burst");
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_a, 10000000ULL, 0, 2, 3, 0, -45) == 0,
+	       "2->3 slots does not yet trigger PSF wake burst");
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_a, 10000000ULL, 0, 2, 4, 0, -45) == 1,
+	       "nearby peer 2->4 slot wake triggers PSF burst");
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_a, 11000000ULL, 0, 1, 4, 0, -45) == 0,
+	       "per-peer 15 s cooldown suppresses immediate repeat PSF burst");
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_b, 10100000ULL, 0, 1, 4, 0, -45) == 0,
+	       "200 ms global gap throttles simultaneous peer burst");
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_b, 10300000ULL, 0, 1, 4, 0, -45) == 1,
+	       "independent peer_b is not starved by peer_a cooldown after 200 ms");
+	expect(bh_watchdog_check_peer_psf_wake(&wd, peer_a, 25000000ULL, 0, 2, 2, 1, -45) == 1,
+	       "multicast Data after 15 s cooldown triggers PSF burst");
+	/* Outbound TCP wake suppressed while burst still has > 500 ms remaining or RX is fresh */
+	expect(bh_watchdog_check_tx_psf_wake(&wd, peer_b, 26000000ULL, 28000000ULL, 4, -45) == 0,
+	       "tx PSF wake skipped while active PSF burst has > 500 ms left");
+	expect(bh_watchdog_check_tx_psf_wake(&wd, peer_b, 26000000ULL, 26200000ULL, 4, -45) == 1,
+	       "tx PSF wake tops up expiring burst after peer cooldown");
+	bh_watchdog_on_rx(&wd, 30000000ULL);
+	expect(bh_watchdog_check_tx_psf_wake(&wd, peer_a, 35000000ULL, 0, 4, -45) == 0,
+	       "tx PSF wake suppressed when unicast RX was < 10 s ago");
+	expect(bh_watchdog_check_tx_psf_wake(&wd, peer_a, 41000000ULL, 0, 4, -45) == 1,
+	       "tx PSF wake fires once unicast RX has been quiet >= 10 s");
+
 	return failures ? 1 : 0;
 }
