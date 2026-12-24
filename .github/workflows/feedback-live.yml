@@ -43,7 +43,11 @@ jobs:
           }).detach();
           '@)
           [IO.File]::WriteAllText($p,$s)
-          cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui --no-run
+          cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui --no-run --message-format=json-render-diagnostics > "$env:RUNNER_TEMP/build.jsonl"
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $a=Get-Content "$env:RUNNER_TEMP/build.jsonl" | ForEach-Object { $_ |ConvertFrom-Json } |Where-Object { $_.executable -and $_.target.name -eq 'nekodrop-gpui' } |Select-Object -Last 1
+          if(!$a.executable){throw 'No executable'}
+          "WINDOW_QA=$($a.executable)" |Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Capture only the Windows GPUI child, never submit
         shell: pwsh
         run: |
@@ -74,13 +78,13 @@ jobs:
           }
           '@
           [void][NativeDialog]::SetProcessDPIAware()
-          $exe=Get-ChildItem rust/target/debug/deps/nekodrop_gpui-*.exe|Sort-Object LastWriteTime -Descending|Select-Object -First 1
+          $exe=Get-Item -LiteralPath $env:WINDOW_QA
           $root=Join-Path $env:RUNNER_TEMP 'nd-qa'
           $env:NEKODROP_TEST_ROOT=$root
           $env:LOCALAPPDATA=Join-Path $root 'profile'
           mkdir $env:LOCALAPPDATA
           New-Item "$root/test-fixture" -ItemType File
-          $proc=Start-Process $exe.FullName -ArgumentList '--ignored','--nocapture','upgrade_settings_window' -PassThru -WindowStyle Hidden -RedirectStandardError "$root/err.log" -RedirectStandardOutput "$root/out.log"
+          $proc=Start-Process $exe.FullName -ArgumentList '--ignored','--nocapture','upgrade_settings_window' -PassThru -WindowStyle Normal -RedirectStandardError "$root/err.log" -RedirectStandardOutput "$root/out.log"
           try {
             Start-Sleep 12
             $h=[NativeDialog]::Dialog($proc.Id)
