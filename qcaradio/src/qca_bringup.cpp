@@ -485,17 +485,25 @@ struct CeRuntime {
     const uint32_t wb = get32_le(arena.cpu + tx.writeback);
     size_t pay_off = 0;
     if (WcnCeTxSlot(&tx, wb, &pay_off) != WcnOk) return false;
+    const uint8_t saved_seq = seq[eid & 7u];
+    const unsigned saved_posted = tx.posted;
     uint8_t *dst = arena.cpu + pay_off;
     put32_le(dst, static_cast<uint32_t>(eid) | (static_cast<uint32_t>(body_len) << 16));
     put32_le(dst + 4, static_cast<uint32_t>(seq[eid & 7u]++) << 8);
     if (body_len > 0) std::memcpy(dst + 8, body, body_len);
     if (WcnCeTxDescriptor(&tx, arena.cpu, arena.pa + pay_off, static_cast<unsigned>(body_len + 8u)) !=
         WcnOk) {
+      seq[eid & 7u] = saved_seq;
+      tx.posted = saved_posted;
       return false;
     }
     dma.barrier();
     const uint32_t sh = (ce_idx == 0u) ? 29u : (ce_idx == 5u ? 34u : 35u);
-    bus.write32(kHalShadowBase + 4u * sh, tx.posted * tx.words);
+    if (!bus.write32(kHalShadowBase + 4u * sh, tx.posted * tx.words)) {
+      seq[eid & 7u] = saved_seq;
+      tx.posted = saved_posted;
+      return false;
+    }
     return true;
   }
 };
@@ -544,6 +552,52 @@ std::vector<uint32_t> build_wcn7850_shadow_list() {
   out.push_back(kCeSrcBase0 + 3u * 0x2000u + 0x400u);
   out.push_back(kCeSrcBase0 + 4u * 0x2000u + 0x400u);
   return out;
+}
+
+bool submit_ce_wmi_cmd(WcnHtc &htc, WcnCeRing &ce3_tx, uint8_t *arena_cpu, uint64_t arena_pa,
+                       uint32_t cmd_id, const void *body, size_t body_len, IQcaMmio &bus,
+                       IDmaHost &dma, std::string *err_out) {
+  if (!arena_cpu || htc.wmi >= WcnHtcEndpoints || body_len + 4u + 8u > kCeRxBufSz) {
+    if (err_out) *err_out = "invalid WMI command parameters";
+    return false;
+  }
+  /* Verify CE3_SRC slot availability BEFORE consuming HTC credits or sequence numbers. */
+  const uint32_t wb = get32_le(arena_cpu + ce3_tx.writeback);
+  size_t pay_off = 0;
+  if (WcnCeTxSlot(&ce3_tx, wb, &pay_off) != WcnOk) {
+    if (err_out) *err_out = "CE3_SRC ring full";
+    return false;
+  }
+  WcnHtcEndpoint &ep = htc.endpoints[htc.wmi];
+  const uint16_t saved_credits = ep.credits;
+  const uint8_t saved_seq = ep.sequence;
+  const unsigned saved_posted = ce3_tx.posted;
+
+  uint8_t tx_pkt[kCeRxBufSz] = {};
+  if (WcnHtcHeaderWrite(&htc, htc.wmi, body_len + 4u, tx_pkt) != WcnOk) {
+    if (err_out) *err_out = "no HTC WMI credits";
+    return false;
+  }
+  put32_le(tx_pkt + 8u, cmd_id & 0xFFFFFFu);
+  if (body_len > 0u) std::memcpy(tx_pkt + 12u, body, body_len);
+  std::memcpy(arena_cpu + pay_off, tx_pkt, body_len + 12u);
+  if (WcnCeTxDescriptor(&ce3_tx, arena_cpu, arena_pa + pay_off,
+                        static_cast<unsigned>(body_len + 12u)) != WcnOk) {
+    ep.credits = saved_credits;
+    ep.sequence = saved_seq;
+    ce3_tx.posted = saved_posted;
+    if (err_out) *err_out = "CE3_SRC descriptor write failed";
+    return false;
+  }
+  dma.barrier();
+  if (!bus.write32(kHalShadowBase + 4u * 34u, ce3_tx.posted * ce3_tx.words)) {
+    ep.credits = saved_credits;
+    ep.sequence = saved_seq;
+    ce3_tx.posted = saved_posted;
+    if (err_out) *err_out = "CE3_SRC doorbell write failed";
+    return false;
+  }
+  return true;
 }
 
 BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator &wlfw_alloc,
@@ -1474,6 +1528,16 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
       std::snprintf(fbuf, sizeof(fbuf), "radio: checkpoint 10 (wmi_init): flags2=0x%08X", f2);
       emit(log, fbuf);
     }
+    auto &tx = ce.layout.rings[5]; /* CE3_SRC */
+    const uint32_t wb = get32_le(ce.arena.cpu + tx.writeback);
+    size_t pay_off = 0;
+    if (WcnCeTxSlot(&tx, wb, &pay_off) != WcnOk) {
+      res.error = "CE3_SRC TX ring full for WMI_INIT";
+      return res;
+    }
+    const uint16_t saved_credits = htc.endpoints[htc.wmi].credits;
+    const uint8_t saved_seq = htc.endpoints[htc.wmi].sequence;
+    const unsigned saved_posted = tx.posted;
     uint8_t tx_pkt[512 + 8] = {};
     const WcnResult hdr_rc = WcnHtcHeaderWrite(&htc, htc.wmi, ilen, tx_pkt);
     if (hdr_rc != WcnOk) {
@@ -1482,21 +1546,23 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
       return res;
     }
     std::memcpy(tx_pkt + 8, init_buf, ilen);
-    auto &tx = ce.layout.rings[5]; /* CE3_SRC */
-    const uint32_t wb = get32_le(ce.arena.cpu + tx.writeback);
-    size_t pay_off = 0;
-    if (WcnCeTxSlot(&tx, wb, &pay_off) != WcnOk) {
-      res.error = "CE3_SRC TX ring full for WMI_INIT";
-      return res;
-    }
     std::memcpy(ce.arena.cpu + pay_off, tx_pkt, ilen + 8u);
     if (WcnCeTxDescriptor(&tx, ce.arena.cpu, ce.arena.pa + pay_off,
                           static_cast<unsigned>(ilen + 8u)) != WcnOk) {
+      htc.endpoints[htc.wmi].credits = saved_credits;
+      htc.endpoints[htc.wmi].sequence = saved_seq;
+      tx.posted = saved_posted;
       res.error = "CE3_SRC descriptor write failed for WMI_INIT";
       return res;
     }
     dma.barrier();
-    bus.write32(kHalShadowBase + 4u * 34u, tx.posted * tx.words);
+    if (!bus.write32(kHalShadowBase + 4u * 34u, tx.posted * tx.words)) {
+      htc.endpoints[htc.wmi].credits = saved_credits;
+      htc.endpoints[htc.wmi].sequence = saved_seq;
+      tx.posted = saved_posted;
+      res.error = "CE3_SRC doorbell write failed for WMI_INIT";
+      return res;
+    }
     emit(log, "radio: checkpoint 10 (wmi_init): WMI_INIT sent (" + std::to_string(ilen) + " B)");
   }
 
@@ -1581,32 +1647,30 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
     };
     pr.send_wmi = [&](uint32_t cmd_id, const void *body, size_t len, const char *name) -> bool {
       if (len + 4u + 8u > kCeRxBufSz) return false;
+      auto &tx = ce.layout.rings[5]; /* CE3_SRC */
+      const size_t wmi_bytes = len + 4u;
+      const size_t need_credits =
+          (htc.endpoints[htc.wmi].flow && htc.ready.credit_size > 0u)
+              ? ((wmi_bytes + WcnHtcHeader + htc.ready.credit_size - 1u) / htc.ready.credit_size)
+              : 0u;
+      auto ce_slot_ready = [&]() -> bool {
+        size_t dummy = 0;
+        return WcnCeTxSlot(&tx, get32_le(ce.arena.cpu + tx.writeback), &dummy) == WcnOk;
+      };
       const uint64_t t0 = bus.now_ms();
-      while (htc.endpoints[htc.wmi].credits == 0u && bus.now_ms() - t0 < 3000u) {
+      while ((htc.endpoints[htc.wmi].credits < need_credits || !ce_slot_ready()) &&
+             bus.now_ms() - t0 < 3000u) {
         ipcr.drain_events();
         if (ipcr.syserr) return false;
         poll_ce_htc(saw_htt_ver, saw_wmi_ready, nullptr, true);
         bus.sleep_ms(2u);
       }
-      if (htc.endpoints[htc.wmi].credits == 0u) {
-        emit(log, std::string("radio: wmi: no credits for ") + (name ? name : "cmd"));
+      std::string serr;
+      if (!submit_ce_wmi_cmd(htc, tx, ce.arena.cpu, ce.arena.pa, cmd_id, body, len, bus, dma,
+                             &serr)) {
+        emit(log, std::string("radio: wmi: ") + serr + " for " + (name ? name : "cmd"));
         return false;
       }
-      uint8_t tx_pkt[kCeRxBufSz] = {};
-      if (WcnHtcHeaderWrite(&htc, htc.wmi, len + 4u, tx_pkt) != WcnOk) return false;
-      put32_le(tx_pkt + 8u, cmd_id & 0xFFFFFFu);
-      if (len > 0u) std::memcpy(tx_pkt + 12u, body, len);
-      auto &tx = ce.layout.rings[5]; /* CE3_SRC */
-      const uint32_t wb = get32_le(ce.arena.cpu + tx.writeback);
-      size_t pay_off = 0;
-      if (WcnCeTxSlot(&tx, wb, &pay_off) != WcnOk) return false;
-      std::memcpy(ce.arena.cpu + pay_off, tx_pkt, len + 12u);
-      if (WcnCeTxDescriptor(&tx, ce.arena.cpu, ce.arena.pa + pay_off,
-                            static_cast<unsigned>(len + 12u)) != WcnOk) {
-        return false;
-      }
-      dma.barrier();
-      bus.write32(kHalShadowBase + 4u * 34u, tx.posted * tx.words);
       return true;
     };
     if (!cfg.post_ready(pr, res.error)) {

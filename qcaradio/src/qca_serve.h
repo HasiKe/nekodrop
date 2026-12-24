@@ -89,6 +89,7 @@ struct PendingRxBaEntry {
   bool reo_done = false;
   bool wmi_done = false;
   uint64_t peer_gen = 0;
+  uint64_t ba_seq = 0;
 };
 
 struct ServeQueuedTx {
@@ -101,6 +102,8 @@ struct ServeQueuedTx {
   std::array<uint8_t, 6> require_peer{};
   uint64_t require_peer_gen = 0;
   bool require_peer_ready = true; /* true: Ready + same gen; false: active (pre-Ready/Ready) + same gen */
+  uint8_t require_ba_tid = 0;
+  uint64_t require_ba_seq = 0; /* non-zero: must match active_rx_ba_seq(peer, tid) */
 };
 
 bool enqueue_rx_addba_request(QcaDpTxSession &dptx, std::span<PendingRxBaEntry> entries,
@@ -126,6 +129,11 @@ struct ServePendingRetry {
   bool has_txp = false;
   std::vector<uint8_t> frame;
 };
+
+void reset_serve_queues_for_rebuild(std::span<PendingRxBaEntry> pending_rx_ba,
+                                    std::deque<ServeQueuedTx> &mgmt_tx_q,
+                                    std::deque<ServePendingRetry> &uc_retries,
+                                    std::deque<ServeQueuedTx> &data_tx_q);
 
 struct DpDrainCounters {
   uint32_t did_tx = 0;

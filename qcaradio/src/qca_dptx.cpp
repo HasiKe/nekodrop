@@ -910,6 +910,34 @@ uint64_t QcaDpTxSession::ready_peer_gen(const std::array<uint8_t, 6> &dst_mac) c
   return (idx >= 0) ? _peers[static_cast<size_t>(idx)].peer_gen : 0u;
 }
 
+uint64_t QcaDpTxSession::begin_rx_ba_req(const std::array<uint8_t, 6> &dst_mac, uint8_t tid,
+                                         uint64_t now_ms, const LogFn &log) {
+  if (tid >= 16u) return 0u;
+  ensure_peer(dst_mac, now_ms, log);
+  const int idx = find_peer_idx(dst_mac);
+  if (idx < 0) return 0u;
+  PeerEntry &p = _peers[static_cast<size_t>(idx)];
+  if (p.state == DpPeerState::Idle || p.state == DpPeerState::Deleting ||
+      p.state == DpPeerState::Failed || p.kickout) {
+    return 0u;
+  }
+  p.rx_ba_seq[tid] = _next_rx_ba_seq++;
+  return p.rx_ba_seq[tid];
+}
+
+uint64_t QcaDpTxSession::active_rx_ba_seq(const std::array<uint8_t, 6> &dst_mac,
+                                          uint8_t tid) const {
+  if (tid >= 16u) return 0u;
+  const int idx = find_peer_idx(dst_mac);
+  if (idx < 0) return 0u;
+  const PeerEntry &p = _peers[static_cast<size_t>(idx)];
+  if (p.state == DpPeerState::Idle || p.state == DpPeerState::Deleting ||
+      p.state == DpPeerState::Failed || p.kickout) {
+    return 0u;
+  }
+  return p.rx_ba_seq[tid];
+}
+
 bool QcaDpTxSession::start_delete_peer(PostReadyContext &ctx, uint32_t slot_idx, const char *why,
                                        uint64_t now_ms, const LogFn &log) {
   PeerEntry &p = _peers[slot_idx];

@@ -113,9 +113,9 @@ VdevRecoveryAction VdevRecoveryState::evaluate(uint64_t now_ms, uint32_t dp_noac
 bool enqueue_rx_addba_request(QcaDpTxSession &dptx, std::span<PendingRxBaEntry> entries,
                               const Dot11AddbaReq &areq, uint64_t now_ms, const LogFn &log) {
   if (entries.empty()) return false;
-  dptx.ensure_peer(areq.src, now_ms, log);
+  const uint64_t ba_seq = dptx.begin_rx_ba_req(areq.src, areq.tid, now_ms, log);
   const uint64_t gen = dptx.active_peer_gen(areq.src);
-  if (gen == 0u) return false;
+  if (gen == 0u || ba_seq == 0u) return false;
   PendingRxBaEntry *slot = nullptr;
   PendingRxBaEntry *oldest = &entries[0];
   for (PendingRxBaEntry &e : entries) {
@@ -139,6 +139,7 @@ bool enqueue_rx_addba_request(QcaDpTxSession &dptx, std::span<PendingRxBaEntry> 
   slot->reo_done = false;
   slot->wmi_done = false;
   slot->peer_gen = gen;
+  slot->ba_seq = ba_seq;
   return true;
 }
 
@@ -151,10 +152,11 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
   for (PendingRxBaEntry &e : entries) {
     if (!e.valid) continue;
     const uint64_t act_gen = dptx.active_peer_gen(e.peer);
-    /* Every queued RX ADDBA request must remain bound to its originating peer session from
-     * receive through setup and transmit; if the peer failed, disconnected, or reconnected,
-     * discard the stale negotiation immediately. */
-    if (e.peer_gen == 0u || act_gen != e.peer_gen) {
+    const uint64_t cur_ba_seq = dptx.active_rx_ba_seq(e.peer, e.tid);
+    /* Every queued RX ADDBA request must remain bound to its originating peer session and
+     * per-(peer, tid) negotiation sequence; if the peer disconnected/reconnected or a newer
+     * ADDBA-REQ superseded it, discard the stale negotiation immediately. */
+    if (e.peer_gen == 0u || act_gen != e.peer_gen || e.ba_seq == 0u || cur_ba_seq != e.ba_seq) {
       if (log) {
         char rb[160];
         std::snprintf(rb, sizeof(rb),
@@ -181,6 +183,8 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
         rq.require_peer = e.peer;
         rq.require_peer_gen = e.peer_gen;
         rq.require_peer_ready = false;
+        rq.require_ba_tid = e.tid;
+        rq.require_ba_seq = e.ba_seq;
         queue_mgmt_front(std::move(rq));
       }
       if (log) {
@@ -209,6 +213,8 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
         rq.require_peer = e.peer;
         rq.require_peer_gen = e.peer_gen;
         rq.require_peer_ready = true;
+        rq.require_ba_tid = e.tid;
+        rq.require_ba_seq = e.ba_seq;
         queue_mgmt_front(std::move(rq));
       }
       if (log) {
@@ -225,15 +231,34 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
   return handled;
 }
 
+void reset_serve_queues_for_rebuild(std::span<PendingRxBaEntry> pending_rx_ba,
+                                    std::deque<ServeQueuedTx> &mgmt_tx_q,
+                                    std::deque<ServePendingRetry> &uc_retries,
+                                    std::deque<ServeQueuedTx> &data_tx_q) {
+  for (PendingRxBaEntry &e : pending_rx_ba) e.valid = false;
+  mgmt_tx_q.clear();
+  uc_retries.clear();
+  data_tx_q.clear();
+}
+
 uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const QcaDpTxSession *dptx,
                              std::deque<ServeQueuedTx> &mgmt_tx_q, uint32_t max_send,
                              uint32_t &dropped_out, uint32_t &stale_dropped_out,
                              const LogFn &log) {
   uint32_t sent = 0u;
   const uint64_t now_ms = ctx.bus.now_ms();
+  const auto &vdev_mac = mon.vdev_mac();
+  const bool check_vdev_mac = !is_all_zero(vdev_mac);
   auto has_credits = [&]() -> bool { return !ctx.wmi_credits || ctx.wmi_credits() > 0u; };
   while (sent < max_send && !mgmt_tx_q.empty() && has_credits()) {
     const ServeQueuedTx &front = mgmt_tx_q.front();
+    if (check_vdev_mac && front.frame.size() >= 16u &&
+        std::memcmp(front.frame.data() + 10u, vdev_mac.data(), 6u) != 0) {
+      mgmt_tx_q.pop_front();
+      ++stale_dropped_out;
+      emit(log, "radio: serve: dropped stale mgmt frame (TA != current VDEV MAC)");
+      continue;
+    }
     if (front.require_peer_gen != 0u) {
       const uint64_t cur_gen =
           !dptx ? 0u
@@ -245,6 +270,14 @@ uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const Qc
         emit(log, "radio: serve: dropped stale RX ADDBA-RESP (peer disconnected/rebuilt)");
         continue;
       }
+    }
+    if (front.require_ba_seq != 0u &&
+        (!dptx || dptx->active_rx_ba_seq(front.require_peer, front.require_ba_tid) !=
+                      front.require_ba_seq)) {
+      mgmt_tx_q.pop_front();
+      ++stale_dropped_out;
+      emit(log, "radio: serve: dropped superseded RX ADDBA-RESP (newer negotiation)");
+      continue;
     }
     if (front.deadline_ms != 0u && now_ms >= front.deadline_ms) {
       mgmt_tx_q.pop_front();
@@ -735,10 +768,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
 
   auto rebuild_vdev = [&](const std::array<uint8_t, 6> &mac, const char *why,
                           std::string &rerr) -> bool {
-    for (PendingRxBaEntry &e : pending_rx_ba) e.valid = false;
+    reset_serve_queues_for_rebuild(pending_rx_ba, mgmt_tx_q, uc_retries, data_tx_q);
     for (InflightUc &uc : uc_inflight) uc.valid = false;
-    uc_retries.clear();
-    data_tx_q.clear();
     dp_noack_streak = 0u;
     dp_stuck_warned = false;
     if (dp_tx_on && !dptx.reset_peer(ctx, why, log, [&]() { mon.poll(ctx, {}, log); })) {
