@@ -1039,7 +1039,7 @@
   "store.item.mtav1.hint": "Send and receive files with vivo, Honor, Meizu and other legacy MTA v1 phones (experimental, On-Demand)",
   "mtav1.on": "Enable Mutual Transfer Alliance (v1)",
   "mtav1.onHint": "Discover vivo, iQOO, Honor, Meizu, Lenovo and other legacy MTA v1 devices, deduplicating phones that already support OPPO Share, and send or receive files in On-Demand mode.",
-  "mtav1.concurrentHint": "Concurrent mode holds the Wi-Fi adapter so Wi-Fi Direct is unavailable; switch to On-Demand mode to use MTA v1.",
+  "mtav1.concurrentHint": "Wi-Fi Direct needs the Wi-Fi adapter. Switch to On-Demand mode to use MTA v1.",
   "mtav1.tag": "MTA v1",
   "aid.plusNoFallback": "Disable request-header fallback",
   "aid.plusNoFallbackHint": "Keep the selected profile instead of trying older client profiles. Recommended for FIDO or ADP accounts.",

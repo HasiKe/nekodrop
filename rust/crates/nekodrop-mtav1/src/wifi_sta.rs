@@ -465,7 +465,7 @@ pub fn group_frequency_mhz(index: u32) -> Option<u32> {
         }
         guid.assume_init()
     };
-    let iface = GUID::from_fields(id.data1, id.data2, id.data3, id.data4);
+    let iface = GUID { data1: id.data1, data2: id.data2, data3: id.data3, data4: id.data4 };
     let mut size = 0;
     let mut data = std::ptr::null_mut();
     // SAFETY: this opcode returns an allocated ULONG; release it even for short output.

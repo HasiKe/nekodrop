@@ -1469,7 +1469,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
             }
             Ok(Input::IncomingP2p(p2p)) => {
                 if radio_gate.is_concurrent() {
-                    eprintln!("mtav1: ignoring incoming P2pInfo in Concurrent mode");
+                    eprintln!("mtav1: ignoring incoming P2pInfo while Wi-Fi is held");
                     continue;
                 }
                 if rx_busy.swap(true, Ordering::AcqRel) {
@@ -1542,6 +1542,12 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                             OutgoingPayload::Files(paths)
                         };
 
+                        // A Windows GO and a connection to a phone GO cannot share this session.
+                        if rx_busy.swap(true, Ordering::AcqRel) {
+                            send_event(&id, "failed", json!({"reason":"MTA transfer already active","txStage":"setup"}));
+                            continue;
+                        }
+                        let busy = Arc::clone(&rx_busy);
                         let cancel = Arc::new(AtomicBool::new(false));
                         active_jobs.lock().unwrap().insert(
                             id.clone(),
@@ -1568,6 +1574,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                                 gate_ref,
                                 &mut stage,
                             );
+                            busy.store(false, Ordering::Release);
                             jobs_ref.lock().unwrap().remove(&id);
                             match out {
                                 SendOutcome::Done => send_event(&id, "done", json!({})),

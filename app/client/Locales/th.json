@@ -1039,7 +1039,7 @@
   "store.item.mtav1.hint": "รับส่งไฟล์กับ vivo, Honor, Meizu และโทรศัพท์ MTA v1 รุ่นเก่าอื่น ๆ (ขั้นทดลอง โหมดเมื่อใช้งาน)",
   "mtav1.on": "เปิดใช้ Mutual Transfer Alliance (v1)",
   "mtav1.onHint": "ค้นหาอุปกรณ์ MTA v1 รุ่นเก่า เช่น vivo, iQOO, Honor, Meizu และ Lenovo โดยตัดรายการซ้ำของโทรศัพท์ที่รองรับ OPPO Share อยู่แล้ว และรับส่งไฟล์ในโหมดเมื่อใช้งาน",
-  "mtav1.concurrentHint": "โหมดพร้อมกันยึดอะแดปเตอร์ Wi-Fi ไว้ จึงใช้ Wi-Fi Direct ไม่ได้ ให้สลับเป็นโหมดเมื่อใช้งานเพื่อใช้ MTA v1",
+  "mtav1.concurrentHint": "Wi-Fi Direct ต้องใช้อะแดปเตอร์ Wi-Fi โปรดเปลี่ยนเป็นโหมดตามต้องการเพื่อใช้ MTA v1",
   "mtav1.tag": "MTA v1",
   "aid.plusNoFallback": "ปิดการสลับส่วนหัวคำขอสำรอง",
   "aid.plusNoFallbackHint": "ใช้โปรไฟล์ที่เลือกเท่านั้น ไม่ลองโปรไฟล์ไคลเอนต์รุ่นเก่า แนะนำสำหรับบัญชีที่ใช้ FIDO หรือ ADP",

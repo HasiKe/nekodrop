@@ -1035,7 +1035,7 @@
   "store.item.mtav1.hint": "vivo、Honor、Meizu などの旧 MTA v1 端末との双方向ファイル送受信に対応（実験的・オンデマンド）",
   "mtav1.on": "Mutual Transfer Alliance (v1) を有効にする",
   "mtav1.onHint": "vivo、iQOO、Honor、Meizu、Lenovo などの旧 MTA v1 端末を検出し（OPPO Share 対応端末の重複を除外）、オンデマンドモードでファイルの送受信ができます。",
-  "mtav1.concurrentHint": "同時接続モードでは Wi-Fi アダプターが占有されるため Wi-Fi Direct を使用できません。MTA v1 を使うにはオンデマンドモードに切り替えてください。",
+  "mtav1.concurrentHint": "Wi-Fi Direct には無線 LAN アダプターが必要です。MTA v1 を使うにはオンデマンドモードに切り替えてください。",
   "mtav1.tag": "MTA v1",
   "aid.plusNoFallback": "リクエスト ヘッダーのフォールバックを無効にする",
   "aid.plusNoFallbackHint": "古いクライアント プロファイルを試さず、選択したプロファイルを使用します。FIDO または ADP アカウントに推奨します。",

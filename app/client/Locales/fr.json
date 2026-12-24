@@ -1035,7 +1035,7 @@
   "store.item.mtav1.hint": "Envoyer et recevoir des fichiers avec les téléphones vivo, Honor, Meizu et autres MTA v1 hérités (expérimental, à la demande)",
   "mtav1.on": "Activer Mutual Transfer Alliance (v1)",
   "mtav1.onHint": "Découvre les appareils vivo, iQOO, Honor, Meizu, Lenovo et autres MTA v1 hérités en dédupliquant ceux qui prennent déjà en charge OPPO Share, et permet d'envoyer et recevoir des fichiers en mode à la demande.",
-  "mtav1.concurrentHint": "Le mode simultané monopolise la carte Wi-Fi et empêche Wi-Fi Direct ; passez en mode À la demande pour utiliser MTA v1.",
+  "mtav1.concurrentHint": "Wi-Fi Direct nécessite la carte Wi-Fi. Passez en mode à la demande pour utiliser MTA v1.",
   "mtav1.tag": "MTA v1",
   "aid.plusNoFallback": "Désactiver le repli des en-têtes de requête",
   "aid.plusNoFallbackHint": "Utilise le profil sélectionné au lieu d’essayer des profils client plus anciens. Recommandé pour les comptes FIDO ou ADP.",
