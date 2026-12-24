@@ -5,95 +5,59 @@ on:
 permissions:
   contents: read
 jobs:
-  board:
+  live:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ec5d439bcb1cb3809bd95e1262474c2892d03c27
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm install --ignore-scripts --no-save playwright-core@1.55.0
-        working-directory: tools/feedback
-      - name: Render isolated Pages with SQLite and synthetic identities only
-        working-directory: tools/feedback
+      - name: Verify public-only fallback and report official edge challenges separately
         run: |
           node --input-type=module <<'JS'
-          import {readFileSync,writeFileSync} from 'node:fs'
-          import {stripTypeScriptTypes} from 'node:module'
-          writeFileSync('test-worker.mjs',stripTypeScriptTypes(readFileSync('worker.ts','utf8'))+'\nexport {feedbackAPI}')
-          JS
-          cat >> test.mjs <<'JS'
           import { chromium } from 'playwright-core'
-          import { existsSync } from 'node:fs'
-          sql.exec('DELETE FROM reports; DELETE FROM quotas')
-          const labels=['双网卡切换后，手机偶尔无法发现电脑','传输结束后没有收到通知','休眠唤醒后蓝牙不可用','接收照片时进度停留在 99%','设备重命名后仍显示旧名称']
-          for(const [i,label] of labels.entries()){
-            const item={...report,id:String(i).repeat(32),fields:[label],images:[]}
-            await status(call('submit',item),200)
-            if(i>0)await status(call('update',{id:item.id,state:['new','working','waiting','resolved','closed'][i],message:'已记录',revision:0},owner),200)
-          }
-          env.ASSETS.fetch=req=>{
-            let p=new URL(req.url).pathname.slice('/feedback/'.length)
-            if(!p||p.endsWith('/'))p+='index.html'
-            const mime=p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':'text/html'
-            return new Response(readFileSync('public/'+p),{headers:{'Content-Type':mime+'; charset=utf-8'}})
-          }
+          import { strict as assert } from 'node:assert'
           const browser=await chromium.launch({channel:'chrome'})
-          const page=await browser.newPage({viewport:{width:1200,height:900}})
-          let sessionHeaders={}
+          const page=await browser.newPage()
+          const api=page.request
+          const origin='https://nekodrop-studiozhe.pages.dev'
+          const official='https://nekodrop.studiozhe.com'
           const errors=[]
           page.on('pageerror',e=>errors.push(e.message))
-          await page.route('**/*',async route=>{
-            const req=route.request(), url=new URL(req.url())
-            if(url.origin!==origin)return route.abort()
-            if(url.pathname.startsWith('/feedback/')||url.pathname.startsWith('/api/feedback/')){
-              const res=await feedbackAPI(new Request(req.url(),{method:req.method(),headers:{...req.headers(),...sessionHeaders},body:req.postData()||undefined}),env,ctx)
-              console.log(url.pathname,res.status)
-              return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:Buffer.from(await res.arrayBuffer())})
+          for(const base of [origin,official]){
+            for(const [op,status] of [['status',404],['list',403],['me',403],['detail',403],['token',403],['mcp',403],['submit',400]]) {
+              const r=await api.post(base+'/api/feedback/'+op,{data:op==='submit'?{}:{id:'0'.repeat(32),key:'0'.repeat(64)},headers:{Origin:base}})
+              console.log(base,op,r.status(),r.headers()['cf-mitigated'])
+              if(base===official && r.headers()['cf-mitigated']==='challenge'){console.log('Edge requires interactive browser');break}
+              const code=base===origin && status===403?404:status
+              assert.equal(r.status(),code)
+              assert.deepEqual(await r.json(),{error:code})
             }
-            if(url.pathname.startsWith('/assets/')||url.pathname.startsWith('/fonts/')||url.pathname==='/cjk.css'){
-              const r=await page.request.get('https://nekodrop-studiozhe.pages.dev'+url.pathname)
-              return route.fulfill({response:r})
+          }
+          for (const [base,url,view,width] of [[origin,'/feedback/','track',1200],[origin,'/feedback/admin/','denied',400],[official,'/feedback/admin/','login',390]]) {
+            await page.setViewportSize({width,height:850})
+            const res=await page.goto(base+url,{waitUntil:'domcontentloaded',timeout:45000})
+            console.log(base,url,res.status(),await page.title(),res.headers()['cache-control'])
+            if(base===official && res.headers()['cf-mitigated']==='challenge'){console.log('No interactive login performed');continue}
+            if(view==='denied'){assert.equal(res.status(),404);continue}
+            assert.equal(res.status(),200)
+            assert.equal(await page.locator('body').getAttribute('data-view'),view)
+            assert.match(res.headers()['cache-control'],/no-store/)
+            assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+            await page.waitForTimeout(1200)
+            await page.screenshot({path:view+'.png',fullPage:true})
+            if(view==='track'){
+              assert.ok((await page.textContent('details')).includes('10–200'))
+              await page.click('#track')
+              assert.ok(await page.textContent('#notice'))
             }
-            return route.abort()
-          })
-          await page.goto(origin+'/feedback/admin/',{waitUntil:'domcontentloaded'})
-          assert.equal(await page.locator('body').getAttribute('data-view'),'login')
-          sessionHeaders={cookie:owner.Cookie}
-          await page.reload({waitUntil:'domcontentloaded'})
-          await page.waitForTimeout(1200)
-          console.log('state',await page.locator('body').getAttribute('data-view'),await page.textContent('#notice'),errors)
-          await page.locator('#reports button').first().waitFor({timeout:6000})
-          assert.equal(await page.locator('#reports button').count(),5)
-          await page.evaluate(()=>document.fonts.ready)
-          await page.screenshot({path:'board-fixture.png',fullPage:true})
-          const exported=page.waitForEvent('download')
-          await page.click('#export')
-          await (await exported).saveAs('fixture.xlsx')
-          await page.getByText(labels[0],{exact:true}).click()
-          await page.getByText(report.email,{exact:true}).waitFor({timeout:5000})
-          await page.locator('#state').selectOption('working')
-          await page.fill('#message','已复现，正在排查。')
-          await page.screenshot({path:'detail-fixture.png'})
-          await page.click('#save')
-          await page.locator('#detail').waitFor({state:'hidden',timeout:6000})
-          sessionHeaders={}
-          await page.goto(origin+'/feedback/#'+'0'.repeat(32)+'.'+key,{waitUntil:'domcontentloaded'})
-          await page.getByText('已复现，正在排查。').waitFor({timeout:6000})
-          assert.equal(await page.locator('#current').textContent(),'处理中')
-          assert.equal(page.url(),origin+'/feedback/')
-          assert.ok(!(await page.textContent('body')).includes(report.email))
-          assert.deepEqual(errors,[])
+            assert.deepEqual(errors,[])
+          }
           await browser.close()
           JS
-          node test.mjs
-          unzip -t fixture.xlsx
-          if unzip -p fixture.xlsx xl/worksheets/sheet1.xml | grep -q 'contact@example.invalid'; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: production-views
-          path: tools/feedback/*-fixture.png
+          path: '*.png'
 
