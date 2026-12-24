@@ -74,7 +74,19 @@ const image='image/'+id+'/0'
 await status(call(image,{},{},'GET'),403)
 assert.equal(Buffer.from(await (await call(image,{},owner,'GET')).arrayBuffer()).toString('base64'),report.images[0])
 global.fetch=async()=>Response.json({id:97,type:'User',login:'fixture'})
-await status(call('grant',{login:'fixture'},owner),200)
+for(const login of ['@fixture',' @Fixture ','fixture','https://github.com/fixture/','github.com/FIXTURE']) {
+  await status(call('grant',{login},owner),200)
+}
+assert.equal((await (await call('me',{},owner)).json()).admins.length,1)
+for(const login of ['@','@@fixture','https://example.com/fixture','https://github.com/fixture/repo','@bad name']) {
+  await status(call('grant',{login},owner),422)
+}
+global.fetch=async()=>Response.json({id:166991689,type:'User',login:'owner'})
+await status(call('grant',{login:'@owner'},owner),409)
+global.fetch=async()=>new Response(null,{status:404})
+await status(call('grant',{login:'@gone'},owner),404)
+global.fetch=async()=>new Response(null,{status:403})
+await status(call('grant',{login:'@limited'},owner),502)
 await status(call('grant',{login:'fixture'},member),403)
 const t=await (await call('token',{},member)).json()
 const auth={Authorization:'Bearer '+t.secret}
