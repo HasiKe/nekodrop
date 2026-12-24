@@ -19,7 +19,13 @@ fn near_airdrop(trace: &Value, row: &Value) -> bool {
             ["near_trace_ms", "last_ms", "unix_ms"]
                 .iter()
                 .filter_map(|key| row[*key].as_u64())
-                .any(|ms| at.abs_diff(ms) <= 60_000)
+                // Service logs can arrive just after the trace over a separate IPC pipe.
+                .any(|ms| ms <= at.saturating_add(5_000) && at <= ms.saturating_add(60_000))
+                && (row["signal"] != "awdl_yield_bursts"
+                    || row["first_ms"].as_u64().is_none_or(|first| {
+                        let last = row["last_ms"].as_u64().unwrap_or(at);
+                        last.saturating_sub(first) <= 120_000
+                    }))
         })
 }
 
@@ -158,6 +164,16 @@ pub fn analysis(s: &Value) -> Value {
             "这条记录未显示失败",
             "按故障时间和收发方向查找失败记录。",
         ),
+        _ if s["service_connected"] != false
+            && r["radio"] != "on"
+            && has_signal("fw_nvm_or_boot_failed", 1) =>
+        {
+            (
+                "近期有无线电启动失败记录",
+                "可能卡在固件启动或 NVM 读取阶段",
+                "核对完整硬件 ID、固件版本和板级数据是否匹配，并确认重试后是否就绪。",
+            )
+        }
         _ if s["online"] == false => (
             "没有运行中的传输协议",
             "设备发现可能尚未启动",
@@ -192,11 +208,6 @@ pub fn analysis(s: &Value) -> Value {
             "客户端报告错误",
             "需定位错误发生的阶段",
             "按发生时间核对日志分类。",
-        ),
-        _ if has_signal("fw_nvm_or_boot_failed", 1) => (
-            "近期有无线电启动失败记录",
-            "可能卡在固件启动或 NVM 读取阶段",
-            "核对完整硬件 ID、固件版本和板级数据是否匹配，并确认重试后是否就绪。",
         ),
         _ if has_signal("rx_ba_restore_failed", 1) => (
             "近期有接收端 Block Ack 恢复失败记录",
@@ -634,6 +645,42 @@ mod tests {
             s["unix_ms"] = json!(1000);
             s["trace"] = json!([[999, "airdrop", "failed"]]);
             assert_eq!(analysis(&s)["observed"], "发送失败");
+        }
+    }
+
+    #[test]
+    fn boot_failure_precedes_generic_errors_only_while_radio_is_down() {
+        let mut s = json!({"unix_ms":3000000,"service_connected":true,"online":false,
+            "error_present":true,"radio":{"mode":"off","radio":"off"},
+            "recent_diagnostics":[{"signal":"fw_nvm_or_boot_failed","last_ms":600000}]});
+        assert_eq!(
+            analysis(&s)["assessment"],
+            "可能卡在固件启动或 NVM 读取阶段"
+        );
+        s["online"] = json!(true);
+        s["service_connected"] = json!(false);
+        assert_eq!(analysis(&s)["observed"], "本机服务未连接");
+        s["service_connected"] = json!(true);
+        s["radio"] = json!({"radio":"on","deaf":true});
+        assert_eq!(analysis(&s)["observed"], "无线电接收停滞");
+    }
+
+    #[test]
+    fn nearby_airdrop_allows_brief_ipc_delay() {
+        let trace = json!([100000, "airdrop", "sent"]);
+        assert!(near_airdrop(&trace, &json!({"unix_ms":102000})));
+        assert!(!near_airdrop(&trace, &json!({"unix_ms":120000})));
+    }
+
+    #[test]
+    fn completed_airdrop_requires_concentrated_yields() {
+        for stage in ["sent", "stored"] {
+            let mut s = json!({"unix_ms":3100000,"trace":[[3100000,"airdrop",stage]],
+                "recent_diagnostics":[{"signal":"awdl_yield_bursts","count":3,
+                    "first_ms":99000,"last_ms":3099000}]});
+            assert_eq!(analysis(&s)["observed"], "最近一次收发已完成");
+            s["recent_diagnostics"][0]["first_ms"] = json!(3070000);
+            assert!(analysis(&s)["observed"].as_str().unwrap().contains("AWDL"));
         }
     }
 

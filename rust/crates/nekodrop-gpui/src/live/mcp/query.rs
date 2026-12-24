@@ -102,10 +102,7 @@ fn subsystem(s: &str) -> Option<&'static str> {
         return Some("radio_rx_stall");
     }
     // Match events only. Periodic snapshots include both "0 Block Acks" and DELBA counts.
-    if s.contains("reading the nvm failed")
-        || s.contains("firmware stopped during startup")
-        || s.contains("bring-up failed:")
-    {
+    if s.contains("reading the nvm failed") || s.contains("firmware stopped during startup") {
         return Some("fw_nvm_or_boot_failed");
     }
     if s.contains("falling back to delba") || s.contains("rx baid restore failed") {
@@ -147,6 +144,8 @@ fn subsystem(s: &str) -> Option<&'static str> {
         && (s.contains("fail") || s.contains("error"))
     {
         Some("tls_handshake_fail")
+    } else if s.contains("bring-up failed:") {
+        Some("fw_nvm_or_boot_failed")
     } else {
         None
     }
@@ -516,6 +515,11 @@ fn subsystem_signals() {
         ("BLE beacon timeout secret", "ble_beacon_timeout"),
         ("STA DHCP timed out", "sta_dhcp_timeout"),
         ("pipe timeout", "pipe_timeout"),
+        ("bring-up failed: pipe timed out", "pipe_timeout"),
+        (
+            "bring-up failed: TLS handshake failed",
+            "tls_handshake_fail",
+        ),
         ("AWDL TX stall", "awdl_tx_stall"),
         ("TLS handshake failed", "tls_handshake_fail"),
     ] {
