@@ -22,6 +22,7 @@ struct Sim {
     restore_fail: bool,
     fail_proxy: bool,
     no_auto_saved: bool,
+    wired: bool,
     last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
@@ -150,7 +151,7 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn wired(&self) -> bool {
         self.record("wired");
-        false
+        self.state().wired
     }
     fn backup(&self, _: &CardInfo) -> Result<()> {
         self.record("backup");
@@ -1681,7 +1682,128 @@ fn mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield() {
         h.state().ops
     );
 }
+#[cfg_attr(test, test)]
+fn mediatek_default_5ghz_and_auto_wifi_failure_stop() {
+    // 1. MT7922 / MT7902 start on a 5 GHz social channel (149 in UNII-3, 44 elsewhere)
+    //    instead of getting stranded on 2.4 GHz channel 6, while still honoring pinChannel=6.
+    for chip in [ChipKind::Mt792x, ChipKind::Mt7902] {
+        let (s, h, t) = setup(
+            ServiceConfig {
+                country: "CN".into(),
+                ..Default::default()
+            },
+            chip,
+        );
+        h.state().no_auto_saved = true;
+        s.boot();
+        s.tick(t);
+        assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "149");
+        h.line("ready on channel 149");
+        s.tick(t + sec(1));
+        assert_eq!(s.snapshot()["channel"], 149);
+
+        // Explicit pin to channel 6 still works, and unpinning returns to 149.
+        s.dispatch(1, &json!({"do":"pin-channel","channel":6}), t + sec(2));
+        s.tick(t + sec(2));
+        assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "6");
+        h.line("ready on channel 6");
+        s.tick(t + sec(3));
+        assert_eq!(s.snapshot()["channel"], 6);
+        s.dispatch(1, &json!({"do":"pin-channel","channel":0}), t + sec(4));
+        s.tick(t + sec(4));
+        assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "149");
+
+        let (s_eu, h_eu, t_eu) = setup(
+            ServiceConfig {
+                country: "DE".into(),
+                ..Default::default()
+            },
+            chip,
+        );
+        h_eu.state().no_auto_saved = true;
+        s_eu.boot();
+        s_eu.tick(t_eu);
+        assert_eq!(h_eu.state().last_launch.as_ref().unwrap().args[0], "44");
+    }
+
+    // 2. An unconfirmed automatic Wi-Fi station that repeatedly emits `event: wifi failed`
+    //    stops hammering the radio after 3 failures (or immediately once wired Ethernet comes up).
+    let (s, h, t) = setup(
+        ServiceConfig {
+            country: "CN".into(),
+            ..Default::default()
+        },
+        ChipKind::Mt792x,
+    );
+    s.boot();
+    s.tick(t);
+    h.line("ready on channel 149");
+    s.tick(t + sec(1));
+    h.line("event: bss 08:9b:4b:12:24:06 161 -31 wpa2-psk 486F6D65");
+    h.line("event: scan-done");
+    s.tick(t + sec(12));
+    assert!(
+        h.state()
+            .last_launch
+            .as_ref()
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--sta-config")
+    );
+    h.line("ready on channel 149");
+    s.tick(t + sec(13));
+    for attempt in 1..=2 {
+        h.line("event: wifi authenticating");
+        h.line("event: wifi failed");
+        s.tick(t + sec(13 + attempt * 5));
+        assert_eq!(s.snapshot()["ssid"], "Home");
+    }
+    // Third consecutive failure relaunches without --sta-config so AirDrop is uninterrupted.
+    h.line("event: wifi authenticating");
+    h.line("event: wifi failed");
+    s.tick(t + sec(28));
+    assert_eq!(s.snapshot()["ssid"], "");
+    assert!(
+        !h.state()
+            .last_launch
+            .as_ref()
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--sta-config")
+    );
+
+    // If wired Ethernet comes up after an automatic station launched, the very first failure drops Wi-Fi.
+    let (s_w, h_w, t_w) = setup(
+        ServiceConfig {
+            country: "CN".into(),
+            ..Default::default()
+        },
+        ChipKind::Mt792x,
+    );
+    h_w.state().current = Some(WlanNetwork {
+        ssid: "Home".into(),
+        bssid: "08:9b:4b:12:24:06".into(),
+        channel: 161,
+        security: "WPA2-Personal".into(),
+        passphrase: Some("password".into()),
+        ..Default::default()
+    });
+    s_w.boot();
+    s_w.tick(t_w);
+    h_w.line("ready on channel 149");
+    s_w.tick(t_w + sec(1));
+    assert!(s_w.snapshot()["stationTapId"].is_string());
+    h_w.state().wired = true;
+    h_w.line("event: wifi failed");
+    s_w.tick(t_w + sec(6));
+    assert_eq!(s_w.snapshot()["ssid"], "");
+    assert!(s_w.snapshot()["stationTapId"].is_null());
+}
+
 pub fn selftest() {
+    mediatek_default_5ghz_and_auto_wifi_failure_stop();
     mt7925_skips_auto_scans_without_auto_connect_networks();
     mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
     ax201_sof_7a70_adaptive_width();

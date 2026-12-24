@@ -44,6 +44,7 @@ impl Supervisor {
             s.rt.joined = None;
             s.wifi.clear();
             s.rt.confirmed = false;
+            s.rt.auto_wifi_failures = 0;
             s.rt.probe = None;
             s.rt.passive = None;
             s.rt.awdl_data = None;

@@ -399,7 +399,7 @@ fn system_two_letter_region() -> Option<String> {
     (cc.len() == 2 && cc.is_ascii()).then(|| cc.to_ascii_uppercase())
 }
 
-fn default_5ghz_social_channel(country: Option<&str>) -> i32 {
+pub(crate) fn default_5ghz_social_channel(country: Option<&str>) -> i32 {
     let owned_fallback;
     let cc = match country.and_then(firmware_country_str) {
         Some(c) => c,

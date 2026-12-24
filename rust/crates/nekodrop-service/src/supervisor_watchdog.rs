@@ -360,7 +360,11 @@ impl Supervisor {
             parsed.push(RadioControlEvent::FactoryMac { mac })
         }
 
-        let wired = v["state"] == "done" && self.hw.wired();
+        let check_wired = v["state"] == "done"
+            || parsed
+                .iter()
+                .any(|ev| matches!(ev, RadioControlEvent::Wifi { state } if state == "failed"));
+        let wired = check_wired && self.hw.wired();
         let mut s = self.lock();
         let mut save = false;
         let mut changed = false;
@@ -452,7 +456,7 @@ impl Supervisor {
                     }
                 }
                 Wifi { state } => {
-                    s.wifi_state(state, v["reason"].as_str().unwrap_or(""), now);
+                    s.wifi_state(state, v["reason"].as_str().unwrap_or(""), wired, now);
                     changed = true;
                     save |= state == "unsupported"
                 }
