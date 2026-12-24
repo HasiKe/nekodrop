@@ -1,0 +1,47 @@
+name: Feedback
+on:
+  pull_request:
+    paths: ['tools/feedback/**','.github/workflows/feedback.yml']
+  push:
+    branches: [main]
+    paths: ['tools/feedback/**','.github/workflows/feedback.yml']
+permissions:
+  contents: read
+jobs:
+  feedback:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/feedback
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Compile Worker and check client scripts
+        run: |
+          npx --yes --package=typescript@5.8.3 tsc --target es2022 --module none --outFile feedback-worker.js worker.ts
+          cp feedback-worker.js test-worker.mjs
+          echo 'export {feedbackAPI}' >> test-worker.mjs
+          node --check public/app.js
+          node --check public/excel.js
+          node --check cli.mjs
+      - name: D1, R2, identity and receipt isolation
+        run: node test.mjs
+      - name: Validate Excel archive and literal user text
+        run: |
+          python - <<'PY'
+          import zipfile,xml.etree.ElementTree as ET
+          z=zipfile.ZipFile('book.xlsx')
+          assert z.testzip() is None
+          for f in z.namelist(): ET.fromstring(z.read(f))
+          doc=ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
+          assert not doc.findall('.//{*}f') and doc.find('.//{*}t').text=='=UNTRUSTED <tag>'
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feedback-site
+          path: |
+            tools/feedback/feedback-worker.js
+            tools/feedback/public/
+

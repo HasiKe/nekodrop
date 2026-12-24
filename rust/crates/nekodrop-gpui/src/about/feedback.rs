@@ -3,6 +3,7 @@
 use crate::*;
 use std::sync::Arc;
 use crate::input::Edit;
+use nekodrop_win_shell::chrome;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -16,7 +17,6 @@ struct Form {
     photos: Vec<Arc<Image>>,
     attachments: Vec<String>,
     diagnostics: Value,
-    ai: bool,
     preview: bool,
     busy: bool,
     message: String,
@@ -26,9 +26,9 @@ struct Form {
     key: String,
 }
 
-fn background<T: Send + 'static>(
+fn background<T: std::marker::Send + 'static>(
     cx: &mut Context<Form>,
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl FnOnce() -> T + std::marker::Send + 'static,
     done: impl FnOnce(&mut Form, T) + 'static,
 ) {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -80,7 +80,7 @@ pub(super) fn open(ui: &mut Ui, owner: &mut Window, cx: &mut Context<Ui>) {
             let random = || uuid::Uuid::new_v4().simple().to_string();
             Form {
                 fields, attachments: vec![], photos: vec![], diagnostics: Value::Null,
-                preview: false, ai: false, busy: true, receipt: None, pending: None,
+                preview: false, busy: true, receipt: None, pending: None,
                 message: tr("正在整理诊断记录…","Collecting diagnostics…").into(),
                 id: random(), key: random() + &random(),
             }
@@ -149,7 +149,7 @@ impl Form {
                 return;
             }
             self.pending = serde_json::to_vec(&json!({
-                "id":self.id,"key":self.key,"fields":fields,"ai":self.ai,
+                "id":self.id,"key":self.key,"fields":fields,
                 "logs":self.diagnostics,"images":self.attachments
             })).ok();
         }
@@ -238,13 +238,7 @@ impl Render for Form {
             .child(at(20.,379.,484.,56.).text_color(rgb(SUB)).text_size(px(12.)).line_height(px(17.)).child(tr(
                 "提交将把描述、诊断记录和截图发送至 NekoDrop 官网（Cloudflare），供授权维护者排查。记录保留 90 天，截图 30 天。请先遮挡个人信息。",
                 "Send text, logs and screenshots via Cloudflare to NekoDrop maintainers. Reports: 90 days; images: 30 days. Hide personal details first.")))
-            .child(click(at(20.,438.,484.,54.)
-                .child(icon(10.,15.,if self.ai {"\u{e73d}"} else {"\u{e739}"},15.,TEAL))
-                .child(at(28.,5.,456.,46.).text_color(rgb(INK)).text_size(px(12.)).line_height(px(17.)).child(tr(
-                    "允许 Cloudflare AI 分析全部描述、日志和截图，并检索相似反馈（可选）",
-                    "Allow Cloudflare AI to analyze all text, logs and images, and retrieve similar reports (optional)"))),8,cx,|s,_,cx|{
-                    s.ai = !s.ai; cx.notify();
-                }));
+            .child(txt(20.,457.,484.,tr("请保存提交后显示的私密查询链接。","Save the private tracking link after submission."),12.,SUB));
         if self.busy || self.pending.is_some() {
             d = d.child(at(0.,43.,524.,450.).bg(rgb(BG)).occlude()
                 .child(txt(20.,190.,484.,self.message.clone(),14.,INK)));
