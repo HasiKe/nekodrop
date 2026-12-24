@@ -492,6 +492,20 @@ pub fn qca_wcn7850_unverified_profile() -> AdapterProfile {
     profile
 }
 
+/// Whether sustained AirDrop transfers should keep the WinRT BLE beacon active
+/// instead of pausing it (`Beacon::hold(true)`).
+///
+/// Scoped strictly to the verified Qualcomm WCN7850 board (`17CB:1107`,
+/// `SUBSYS_E0F7105B`): on this Wi-Fi/BT combo module, calling WinRT
+/// `BluetoothLEAdvertisementPublisher::Stop()` mid-transfer triggers a BT/Wi-Fi
+/// coexistence stall that drops AWDL RX/TX within seconds. All other adapters
+/// (including unverified WCN7850 OEM boards) keep the default transfer yield.
+pub fn keep_ble_beacon_during_transfer(profile: &AdapterProfile, instance_id: &str) -> bool {
+    profile.active
+        && profile.chip == ChipKind::QcaWcn7850
+        && matches_prefix_id(instance_id, WCN7850_VERIFIED_SUBSYS_ID)
+}
+
 /// Whether `profile` is the BE211 (WH radio), not the AX211 that shares `8086:E440`.
 pub fn is_be211(profile: &AdapterProfile) -> bool {
     profile.vendor_id == "8086" && profile.device_id == "E440" && *profile != ax211_sc_profile()
@@ -1716,6 +1730,31 @@ mod tests {
         }
         assert!(manual_profile(verified, "wcn7850").is_some());
         assert!(manual_profile(r"PCI\VEN_17CB&DEV_1103&SUBSYS_E0F7105B", "wcn7850").is_none());
+
+        // Long-transfer BLE coexistence bypass is scoped strictly to the verified 105B:E0F7 board.
+        assert!(keep_ble_beacon_during_transfer(&p, verified));
+        assert!(keep_ble_beacon_during_transfer(
+            &p,
+            r"pci\ven_17cb&dev_1107&subsys_e0f7105b&rev_01\4&1"
+        ));
+        assert!(!keep_ble_beacon_during_transfer(&p, ""));
+        assert!(!keep_ble_beacon_during_transfer(
+            &p,
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&1"
+        ));
+        assert!(!keep_ble_beacon_during_transfer(
+            &qca_wcn7850_unverified_profile(),
+            verified
+        ));
+        let intel = builtin_profiles()
+            .into_iter()
+            .find(|x| x.chip == ChipKind::Iwx)
+            .unwrap();
+        assert!(!keep_ble_beacon_during_transfer(&intel, verified));
+        assert!(!keep_ble_beacon_during_transfer(
+            &intel,
+            r"PCI\VEN_8086&DEV_272B&SUBSYS_00F48086\4&1"
+        ));
     }
 
     #[test]

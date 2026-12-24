@@ -519,6 +519,13 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                 incoming.answer(id, accept);
             }
             "set" => apply_set(&cmd, &settings, &events),
+            "service_state" => {
+                let keep = cmd
+                    .get("keepBleBeaconDuringTransfer")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                looking.lock().await.set_keep_beacon_during_transfer(keep);
+            }
             _ => {
                 events.say(
                     "error",
