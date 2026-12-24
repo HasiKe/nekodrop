@@ -282,6 +282,12 @@ Las donaciones se destinan prioritariamente a subvencionar la compra de tarjetas
 - **Cuentas opcionales, plugins y distribución**: Las funciones de inicio de sesión opcionales (como «Solo contactos») se activan voluntariamente en conexión local directa; este proyecto no recopila, almacena ni retransmite credenciales ni archivos. Los plugins de terceros, temas y cualquier binario distribuido fuera de los [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) oficiales o del sitio web oficial [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) son responsabilidad exclusiva de sus autores y ajenos a este proyecto.
 - **Sin garantía**: nekodrop toma temporalmente el control del adaptador Wi-Fi mediante un proxy en modo usuario. Es software experimental proporcionado «tal cual» (AS IS) bajo GPL-2.0, sin garantía de ningún tipo; el usuario asume todos los riesgos de cortes de red, inestabilidad del sistema o pérdida de datos.
 
+## Colaboradores en GitHub
+
+<a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
+  <img alt="nekodrop · Colaboradores en GitHub" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+</a>
+
 ## Historial de estrellas
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">

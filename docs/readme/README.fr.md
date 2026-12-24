@@ -282,6 +282,12 @@ Les dons servent en priorité à subventionner l'achat de cartes Wi-Fi pour les 
 - **Comptes optionnels, plugins et distribution** : Les fonctionnalités de connexion optionnelles (comme « Contacts uniquement ») sont activées volontairement par l'utilisateur en connexion locale directe ; ce projet ne collecte, ne stocke ni ne relaie aucun identifiant ou fichier. Les plugins tiers, thèmes et tout binaire distribué hors des [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) officielles ou du site officiel [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) relèvent exclusivement de leurs éditeurs respectifs et sont sans lien avec ce projet.
 - **Absence de garantie** : nekodrop prend temporairement le contrôle de votre carte Wi-Fi via un proxy en mode utilisateur. Logiciel expérimental fourni « tel quel » (AS IS) sous GPL-2.0, sans aucune garantie ; tout risque de coupure réseau, d'instabilité système ou de perte de données incombe à l'utilisateur.
 
+## Contributeurs sur GitHub
+
+<a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
+  <img alt="nekodrop · Contributeurs sur GitHub" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+</a>
+
 ## Historique des étoiles
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">
