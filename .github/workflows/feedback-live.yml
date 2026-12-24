@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: fc70bb29ed96280fc4a29364c3b56f5848b4f0fe
+          ref: ec5d439bcb1cb3809bd95e1262474c2892d03c27
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -30,7 +30,7 @@ jobs:
           sql.exec('DELETE FROM reports')
           const labels=['双网卡切换后，手机偶尔无法发现电脑','传输结束后没有收到通知','休眠唤醒后蓝牙不可用','接收照片时进度停留在 99%','设备重命名后仍显示旧名称']
           for(const [i,label] of labels.entries()){
-            const item={...report,id:String(i).repeat(32),fields:[label,'连接第二张无线网卡后，重新打开接收界面。','希望能直接切换到已选网卡。'],images:[]}
+            const item={...report,id:String(i).repeat(32),fields:[label],images:[]}
             await status(call('submit',item),200)
             if(i>0)await status(call('update',{id:item.id,state:['new','working','waiting','resolved','closed'][i],message:'已记录',revision:0},owner),200)
           }
@@ -73,6 +73,7 @@ jobs:
           await page.click('#export')
           await (await exported).saveAs('fixture.xlsx')
           await page.getByText(labels[0],{exact:true}).click()
+          await page.getByText(report.email,{exact:true}).waitFor({timeout:5000})
           await page.locator('#state').selectOption('working')
           await page.fill('#message','已复现，正在排查。')
           await page.screenshot({path:'detail-fixture.png'})
@@ -83,11 +84,13 @@ jobs:
           await page.getByText('已复现，正在排查。').waitFor({timeout:6000})
           assert.equal(await page.locator('#current').textContent(),'处理中')
           assert.equal(page.url(),origin+'/feedback/')
+          assert.ok(!(await page.textContent('body')).includes(report.email))
           assert.deepEqual(errors,[])
           await browser.close()
           JS
           node test.mjs
           unzip -t fixture.xlsx
+          if unzip -p fixture.xlsx xl/worksheets/sheet1.xml | grep -q 'contact@example.invalid'; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
