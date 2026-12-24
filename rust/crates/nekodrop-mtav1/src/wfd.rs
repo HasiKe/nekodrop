@@ -5,7 +5,7 @@
 
 //! Windows WinRT Wi-Fi Direct Autonomous GO (Legacy SoftAP) and adapter inspection.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -13,17 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
-use windows::Devices::Enumeration::{
-    DeviceInformation, DevicePairingKinds, DevicePairingProtectionLevel,
-    DevicePairingRequestedEventArgs,
-};
 use windows::Devices::WiFiDirect::{
-    WiFiDirectAdvertisement, WiFiDirectAdvertisementListenStateDiscoverability,
-    WiFiDirectAdvertisementPublisher, WiFiDirectAdvertisementPublisherStatus,
-    WiFiDirectAdvertisementPublisherStatusChangedEventArgs, WiFiDirectConfigurationMethod,
-    WiFiDirectConnectionListener, WiFiDirectConnectionParameters,
-    WiFiDirectConnectionRequestedEventArgs, WiFiDirectDevice, WiFiDirectError,
-    WiFiDirectLegacySettings, WiFiDirectPairingProcedure,
+    WiFiDirectAdvertisement, WiFiDirectAdvertisementPublisher,
+    WiFiDirectAdvertisementPublisherStatus, WiFiDirectAdvertisementPublisherStatusChangedEventArgs,
+    WiFiDirectConnectionListener, WiFiDirectConnectionRequestedEventArgs, WiFiDirectDevice,
+    WiFiDirectError,
 };
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Security::Credentials::PasswordCredential;
@@ -35,24 +29,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 
-const SUPPORTED_CONFIG_METHODS: &[WiFiDirectConfigurationMethod] = &[
-    WiFiDirectConfigurationMethod::PushButton,
-    WiFiDirectConfigurationMethod::DisplayPin,
-    WiFiDirectConfigurationMethod::ProvidePin,
-];
-
-static PAIRING_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-const PAIRING_KINDS: DevicePairingKinds = DevicePairingKinds(
-    DevicePairingKinds::ConfirmOnly.0
-        | DevicePairingKinds::DisplayPin.0
-        | DevicePairingKinds::ProvidePin.0
-        | DevicePairingKinds::ConfirmPinMatch.0,
-);
-
 #[derive(Debug, Clone)]
 pub struct WifiAdapterSnapshot {
-    pub desc: String,
     pub if_index: u32,
     pub mac: Option<String>,
     pub ipv4s: Vec<IpAddr>,
@@ -64,7 +42,6 @@ pub struct WifiAdapterSnapshot {
 pub struct HostWifiDirectInfo {
     pub if_index: Option<u32>,
     pub p2p_mac: Option<String>,
-    pub p2p_device_mac: Option<String>,
     pub ipv4_addrs: Vec<IpAddr>,
     pub is_up: bool,
 }
@@ -125,7 +102,7 @@ impl WifiDirectAp {
         let adv = publisher
             .Advertisement()
             .map_err(|e| format!("Advertisement(): {e}"))?;
-        let legacy = configure_advertisement(&adv, ssid, psk)?;
+        configure_advertisement(&adv, ssid, psk)?;
 
         let signal: StatusSignal = Arc::new((Mutex::new((false, None)), Condvar::new()));
         let signal_cb = Arc::clone(&signal);
@@ -160,10 +137,9 @@ impl WifiDirectAp {
             listener,
             conn_token,
             accepted_peers,
-            ssid: String::new(),
-            psk: String::new(),
+            ssid: ssid.to_owned(),
+            psk: psk.to_owned(),
         };
-        let _ = (ssid, psk, legacy);
         ap.wait_until_started(&signal)?;
         Ok(ap)
     }
@@ -176,11 +152,7 @@ impl WifiDirectAp {
                 .Status()
                 .unwrap_or(WiFiDirectAdvertisementPublisherStatus::Created);
             match status {
-                WiFiDirectAdvertisementPublisherStatus::Started => {
-                    self.ssid.clear();
-                    self.psk.clear();
-                    return Ok(());
-                }
+                WiFiDirectAdvertisementPublisherStatus::Started => return Ok(()),
                 WiFiDirectAdvertisementPublisherStatus::Aborted => {
                     let last_err = signal.0.lock().ok().and_then(|g| g.1);
                     return Err(format_wfd_abort_error(last_err));
@@ -188,8 +160,7 @@ impl WifiDirectAp {
                 _ => {}
             }
             if Instant::now() >= deadline {
-                eprintln!("mtav1: wfd publisher still {status:?} after 4s; continuing");
-                return Ok(());
+                return Err(format!("Wi-Fi Direct aborted: publisher still {status:?} after 4s"));
             }
             let (lock, cv) = &**signal;
             if let Ok(mut guard) = lock.lock() {
@@ -223,28 +194,22 @@ impl Drop for WifiDirectAp {
 
 fn configure_advertisement(
     adv: &WiFiDirectAdvertisement,
-    _ssid: &str,
-    _psk: &str,
-) -> Result<WiFiDirectLegacySettings, String> {
+    ssid: &str,
+    psk: &str,
+) -> Result<(), String> {
     adv.SetIsAutonomousGroupOwnerEnabled(true)
         .map_err(|e| format!("SetIsAutonomousGroupOwnerEnabled: {e}"))?;
-    adv.SetListenStateDiscoverability(WiFiDirectAdvertisementListenStateDiscoverability::Intensive)
-        .map_err(|e| format!("SetListenStateDiscoverability: {e}"))?;
-    if let Ok(methods) = adv.SupportedConfigurationMethods() {
-        for &m in SUPPORTED_CONFIG_METHODS {
-            let _ = methods.Append(m);
-        }
-    }
     let legacy = adv
         .LegacySettings()
         .map_err(|e| format!("LegacySettings: {e}"))?;
-    // P2pMacAutoGo mode: keep LegacySettings disabled so Windows emits real WFA P2P IEs
-    // that Android Wi-Fi Direct peers discover and join by P2P Device MAC.
-    legacy
-        .SetIsEnabled(false)
-        .map_err(|e| format!("SetIsEnabled(false): {e}"))?;
-    let _ = PasswordCredential::new;
-    Ok(legacy)
+    // Use the Windows autonomous GO as the equivalent of MTA-rs's WPA2 group.
+    // Configure it before Start; the exact same credentials must reach CHAR_P2P.
+    legacy.SetIsEnabled(true).map_err(|e| format!("enable legacy clients: {e}"))?;
+    legacy.SetSsid(&HSTRING::from(ssid)).map_err(|e| format!("set GO SSID: {e}"))?;
+    let pass = PasswordCredential::new().map_err(|e| format!("PasswordCredential: {e}"))?;
+    pass.SetPassword(&HSTRING::from(psk)).map_err(|e| format!("set GO password: {e}"))?;
+    legacy.SetPassphrase(&pass).map_err(|e| format!("set GO passphrase: {e}"))?;
+    Ok(())
 }
 
 fn create_connection_listener(
@@ -261,7 +226,15 @@ fn create_connection_listener(
                         let peers_clone = Arc::clone(&peers_ref);
                         thread::spawn(move || {
                             let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-                            accept_peer_connection(&dev_info, &peers_clone);
+                            if let Ok(id) = dev_info.Id() {
+                                // A legacy client already authenticated with the per-transfer PSK.
+                                // Keep the session alive; never change Windows pairing records.
+                                if let Ok(dev) = WiFiDirectDevice::FromIdAsync(&id).and_then(|op| op.get()) {
+                                    if let Ok(mut peers) = peers_clone.lock() {
+                                        peers.push(dev);
+                                    }
+                                }
+                            }
                         });
                     }
                 }
@@ -272,132 +245,6 @@ fn create_connection_listener(
         Ok(token) => (Some(listener), Some(token)),
         Err(_) => (None, None),
     }
-}
-
-fn pair_p2p_device_custom(dev_info: &DeviceInformation, dev_name: &str) {
-    let Ok(pairing) = dev_info.Pairing() else {
-        return;
-    };
-    let Ok(custom) = pairing.Custom() else {
-        return;
-    };
-    let token = custom
-        .PairingRequested(&TypedEventHandler::new(
-            move |_sender, args: &Option<DevicePairingRequestedEventArgs>| {
-                if let Some(args) = args.as_ref() {
-                    let deferral = args.GetDeferral().ok();
-                    let kind = args.PairingKind().ok();
-                    match kind {
-                        Some(k)
-                            if k.contains(DevicePairingKinds::ConfirmOnly)
-                                || k.contains(DevicePairingKinds::DisplayPin)
-                                || k.contains(DevicePairingKinds::ConfirmPinMatch) =>
-                        {
-                            let _ = args.Accept();
-                        }
-                        Some(k) if k.contains(DevicePairingKinds::ProvidePin) => {
-                            let pin = args
-                                .Pin()
-                                .ok()
-                                .map(|s| s.to_string_lossy())
-                                .unwrap_or_default();
-                            let _ = args.AcceptWithPin(&HSTRING::from(pin.as_str()));
-                        }
-                        _ => {
-                            let _ = args.Accept();
-                        }
-                    }
-                    if let Some(d) = deferral {
-                        let _ = d.Complete();
-                    }
-                }
-                Ok(())
-            },
-        ))
-        .ok();
-    if let Ok(params) = WiFiDirectConnectionParameters::new() {
-        let _ = params.SetGroupOwnerIntent(14);
-        if let Ok(procs) = params.PreferenceOrderedConfigurationMethods() {
-            for &m in SUPPORTED_CONFIG_METHODS {
-                let _ = procs.Append(m);
-            }
-        }
-        let _ = params.SetPreferredPairingProcedure(WiFiDirectPairingProcedure::Invitation);
-        if let Ok(op) = custom.PairWithProtectionLevelAndSettingsAsync(
-            PAIRING_KINDS,
-            DevicePairingProtectionLevel::Default,
-            &params,
-        ) {
-            let status = op.get().ok().and_then(|r| r.Status().ok());
-            eprintln!("mtav1: wfd custom pairing {dev_name} status={status:?}");
-        }
-    }
-    if let Some(t) = token {
-        let _ = custom.RemovePairingRequested(t);
-    }
-}
-
-fn open_wfd_device(
-    dev_id: &HSTRING,
-    dev_name: &str,
-    accepted_peers: &Arc<Mutex<Vec<WiFiDirectDevice>>>,
-) -> bool {
-    match WiFiDirectDevice::FromIdAsync(dev_id).and_then(|op| op.get()) {
-        Ok(dev) => {
-            let status = dev.ConnectionStatus().ok();
-            eprintln!("mtav1: wfd peer accepted name={dev_name} status={status:?}");
-            if let Ok(mut guard) = accepted_peers.lock() {
-                guard.push(dev);
-            }
-            true
-        }
-        Err(e) => {
-            eprintln!("mtav1: wfd FromIdAsync failed name={dev_name}: {e}");
-            false
-        }
-    }
-}
-
-fn accept_peer_connection(
-    dev_info: &DeviceInformation,
-    accepted_peers: &Arc<Mutex<Vec<WiFiDirectDevice>>>,
-) {
-    let Ok(dev_id) = dev_info.Id() else {
-        return;
-    };
-    let dev_name = dev_info
-        .Name()
-        .map_or_else(|_| "<unknown>".to_owned(), |s| s.to_string_lossy());
-    let pairing = dev_info.Pairing().ok();
-    let already_paired = pairing
-        .as_ref()
-        .and_then(|p| p.IsPaired().ok())
-        .unwrap_or(false);
-    eprintln!("mtav1: wfd connection request name={dev_name} paired={already_paired}");
-
-    if already_paired {
-        if open_wfd_device(&dev_id, &dev_name, accepted_peers) {
-            return;
-        }
-        if let Some(p) = pairing {
-            if let Ok(op) = p.UnpairAsync() {
-                let status = op.get().ok().and_then(|r| r.Status().ok());
-                eprintln!("mtav1: wfd stale unpair name={dev_name} status={status:?}");
-            }
-        }
-        thread::sleep(Duration::from_secs(1));
-        let refreshed = DeviceInformation::CreateFromIdAsync(&dev_id)
-            .and_then(|op| op.get())
-            .unwrap_or_else(|_| dev_info.clone());
-        pair_p2p_device_custom(&refreshed, &dev_name);
-    } else if !PAIRING_IN_PROGRESS.swap(true, Ordering::SeqCst) {
-        pair_p2p_device_custom(dev_info, &dev_name);
-        PAIRING_IN_PROGRESS.store(false, Ordering::SeqCst);
-    } else {
-        eprintln!("mtav1: wfd pairing already in progress; skipping duplicate for {dev_name}");
-    }
-
-    let _ = open_wfd_device(&dev_id, &dev_name, accepted_peers);
 }
 
 fn format_wfd_abort_error(err: Option<WiFiDirectError>) -> String {
@@ -425,7 +272,6 @@ pub fn is_go_address(adapters: &[WifiAdapterSnapshot], index: u32, local: IpAddr
 fn go_requires_a_live_matching_virtual_adapter() {
     let ip = "192.168.137.1".parse().unwrap();
     let mut adapters = [WifiAdapterSnapshot {
-        desc: "Wi-Fi Direct".into(),
         if_index: 7,
         mac: None,
         ipv4s: Vec::new(),
@@ -475,6 +321,7 @@ pub fn wait_for_wfd_adapters_down(timeout: Duration) {
 
 pub fn wait_for_active_adapter_diff(
     before: &[WifiAdapterSnapshot],
+    cancel: &AtomicBool,
     timeout: Duration,
 ) -> HostWifiDirectInfo {
     let before_up: BTreeSet<u32> = before
@@ -488,69 +335,33 @@ pub fn wait_for_active_adapter_diff(
     loop {
         let snapshots = list_wifi_adapters();
         let info = resolve_wfd_info(&snapshots, &before_up);
-        let newly_up = info.is_up && info.if_index.is_some_and(|i| !before_up.contains(&i));
-        let past_grace = start.elapsed() >= Duration::from_millis(500);
-        // In P2pMacAutoGo mode Windows assigns a routable IPv4 only after a peer joins,
-        // so return as soon as the GO adapter is up and p2p_device_mac is resolved.
-        if (info.is_up && info.p2p_device_mac.is_some() && (newly_up || past_grace))
-            || Instant::now() >= deadline
-        {
+        // Some drivers defer IPv4 configuration until the phone associates.
+        // Never infer the GO from a different (possibly idle) adapter number.
+        if info.is_up || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             return info;
         }
         thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn wfd_adapter_number(desc: &str) -> u32 {
-    desc.rsplit_once('#')
-        .and_then(|(_, n)| n.trim().parse::<u32>().ok())
-        .unwrap_or(u32::MAX)
-}
-
 fn resolve_wfd_info(
     snapshots: &[WifiAdapterSnapshot],
     before_up: &BTreeSet<u32>,
 ) -> HostWifiDirectInfo {
-    let ics_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 137, 1));
-    if let Some(best) = snapshots
-        .iter()
-        .filter(|c| c.is_wfd_virtual)
-        .max_by_key(|c| {
-            let routable = c
-                .ipv4s
-                .iter()
-                .any(|ip| matches!(ip, IpAddr::V4(v4) if !v4.is_link_local() && !v4.is_unspecified()));
-            let newly_up = c.is_up && !before_up.contains(&c.if_index);
-            let has_ics = c.ipv4s.contains(&ics_ip);
-            (
-                u8::from(c.is_up),
-                newly_up,
-                routable,
-                has_ics,
-                c.desc.to_ascii_lowercase().contains("#2"),
-                c.mac.is_some(),
-            )
-        })
-    {
-        let p2p_device_mac = snapshots
-            .iter()
-            .filter(|c| c.is_wfd_virtual && c.if_index != best.if_index && c.mac.is_some())
-            .min_by_key(|c| wfd_adapter_number(&c.desc))
-            .and_then(|c| c.mac.clone())
-            .or_else(|| best.mac.clone());
-        return HostWifiDirectInfo {
-            if_index: Some(best.if_index),
-            p2p_mac: best.mac.clone(),
-            p2p_device_mac,
-            ipv4_addrs: best.ipv4s.clone(),
-            is_up: best.is_up,
-        };
+    let mut candidates = snapshots.iter().filter(|a| {
+        a.is_up && a.is_wfd_virtual && !before_up.contains(&a.if_index)
+    });
+    let Some(go) = candidates.next() else {
+        return HostWifiDirectInfo::default();
+    };
+    if candidates.next().is_some() || go.mac.is_none() {
+        return HostWifiDirectInfo::default();
     }
-    let fallback_mac = snapshots.iter().find_map(|s| s.mac.clone());
     HostWifiDirectInfo {
-        p2p_mac: fallback_mac.clone(),
-        p2p_device_mac: fallback_mac,
-        ..HostWifiDirectInfo::default()
+        if_index: Some(go.if_index),
+        p2p_mac: go.mac.clone(),
+        ipv4_addrs: go.ipv4s.clone(),
+        is_up: true,
     }
 }
 
@@ -645,7 +456,6 @@ pub fn list_wifi_adapters() -> Vec<WifiAdapterSnapshot> {
             }
 
             out.push(WifiAdapterSnapshot {
-                desc,
                 if_index,
                 mac,
                 ipv4s,
@@ -657,7 +467,6 @@ pub fn list_wifi_adapters() -> Vec<WifiAdapterSnapshot> {
         ptr = node.Next;
     }
 
-    let _ = HashMap::<u32, ()>::new();
     out
 }
 
@@ -695,10 +504,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_wfd_info_picks_lowest_numbered_p2p_device_mac() {
-        let snapshots = vec![
+    fn go_must_be_new_active_and_unambiguous() {
+        let mut snapshots = vec![
             WifiAdapterSnapshot {
-                desc: "Microsoft Wi-Fi Direct Virtual Adapter #27".to_owned(),
                 if_index: 102,
                 mac: Some("b2:a4:60:33:6d:dc".to_owned()),
                 ipv4s: vec![IpAddr::V4(Ipv4Addr::new(192, 168, 137, 1))],
@@ -706,7 +514,6 @@ mod tests {
                 is_wfd_virtual: true,
             },
             WifiAdapterSnapshot {
-                desc: "Microsoft Wi-Fi Direct Virtual Adapter #26".to_owned(),
                 if_index: 92,
                 mac: Some("b0:a4:60:33:6d:dd".to_owned()),
                 ipv4s: vec![IpAddr::V4(Ipv4Addr::new(169, 254, 102, 83))],
@@ -714,7 +521,6 @@ mod tests {
                 is_wfd_virtual: true,
             },
             WifiAdapterSnapshot {
-                desc: "Microsoft Wi-Fi Direct Virtual Adapter #30".to_owned(),
                 if_index: 110,
                 mac: Some("b2:a4:60:33:6d:dd".to_owned()),
                 ipv4s: Vec::new(),
@@ -725,6 +531,9 @@ mod tests {
         let info = resolve_wfd_info(&snapshots, &BTreeSet::new());
         assert_eq!(info.if_index, Some(102));
         assert_eq!(info.p2p_mac.as_deref(), Some("b2:a4:60:33:6d:dc"));
-        assert_eq!(info.p2p_device_mac.as_deref(), Some("b0:a4:60:33:6d:dd"));
+        assert!(resolve_wfd_info(&snapshots, &BTreeSet::from([102])).if_index.is_none());
+        snapshots[1].is_up = true;
+        assert!(resolve_wfd_info(&snapshots, &BTreeSet::new()).if_index.is_none());
+        assert_eq!(resolve_wfd_info(&snapshots, &BTreeSet::from([92])).if_index, Some(102));
     }
 }

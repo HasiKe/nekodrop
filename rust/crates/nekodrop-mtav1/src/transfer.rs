@@ -226,6 +226,9 @@ pub fn prepare_zip(paths: &[PathBuf], cancel: &AtomicBool) -> Result<PreparedZip
     for root in paths {
         collect_input(root, None, &mut entries, cancel)?;
     }
+    if entries.len() > MAX_ZIP_ENTRIES {
+        return Err("too many files for one MTA transfer".into());
+    }
     if entries.is_empty() {
         return Err("no files selected to send".into());
     }
@@ -730,9 +733,8 @@ fn run_sender_ws(
         .get_mut()
         .set_read_timeout(Some(Duration::from_millis(250)));
 
-    let mut msg_id = 0u32;
-    let ver_msg = make_version_negotiation(msg_id, PROTOCOL_VERSION);
-    msg_id += 1;
+    let ver_msg = make_version_negotiation(1, PROTOCOL_VERSION);
+    let mut offered = false;
     if ws.send(Message::Text(ver_msg.serialize().into())).is_err() {
         let _ = shared
             .outcome_tx
@@ -789,11 +791,22 @@ fn run_sender_ws(
         };
         let lower = parsed.name.to_ascii_lowercase();
         match parsed.msg_type.as_str() {
-            "ack" if lower == "versionnegotiation" => {
-                eprintln!("mtav1: ws versionNegotiation acked; sending sendRequest");
+            "ack" if lower == "versionnegotiation" && parsed.id == ver_msg.id && !offered => {
+                if parsed.payload.as_ref().and_then(|v| v["version"].as_u64())
+                    .is_some_and(|v| v != u64::from(PROTOCOL_VERSION))
+                {
+                    let _ = shared.outcome_tx.send(SendOutcome::Failed("incompatible MTA version".into()));
+                    return;
+                }
+                offered = true;
                 let req = build_send_request(shared);
-                let req_msg = make_send_request(msg_id, &req);
-                msg_id += 1;
+                let mut req_msg = make_send_request(ver_msg.id + 1, &req);
+                // Native receivers use the per-item manifest as well as the summary.
+                if let Some(body) = req_msg.payload.as_mut() {
+                    body["file"] = serde_json::Value::Array(shared.specs.iter().map(|item| {
+                        serde_json::json!({"name": item.name, "size": item.size, "mimeType": item.mime_type})
+                    }).collect());
+                }
                 if ws.send(Message::Text(req_msg.serialize().into())).is_err() {
                     let _ = shared
                         .outcome_tx
@@ -808,6 +821,8 @@ fn run_sender_ws(
                     .as_ref()
                     .and_then(|v| serde_json::from_value::<TransferStatus>(v.clone()).ok())
                 {
+                    Some(st) if !status_matches(&st, &shared.task_id) => continue,
+                    Some(st) if st.status_type == STATUS_OK && !offered => continue,
                     Some(st) if st.status_type == STATUS_OK => {
                         shared.download_finished.store(true, Ordering::Release);
                         let total = shared.total_size.max(1);
@@ -831,6 +846,13 @@ fn run_sender_ws(
             _ => {}
         }
     }
+}
+
+fn status_matches(status: &TransferStatus, task_id: &str) -> bool {
+    // Some phones only echo one field, some send a bare type/reason.
+    // A supplied ID, however, must belong to this transfer.
+    (status.task_id.is_empty() || status.task_id == task_id)
+        && (status.id.is_empty() || status.id == task_id)
 }
 
 fn build_send_request(shared: &ServerShared) -> SendRequest {
@@ -1159,6 +1181,7 @@ fn compact_status_frame(msg_id: u32, task_id: &str, status_type: i32) -> String 
     format!(
         "action:{msg_id}:status?{}",
         serde_json::json!({
+            "id": task_id,
             "taskId": task_id,
             "type": status_type,
         })
@@ -1222,6 +1245,9 @@ where
                 .map_err(|e| ReceiveError::new("offer", format!("invalid sendRequest: {e}")))?;
             if !req.normalize_ids() {
                 return Err(ReceiveError::new("offer", "sendRequest missing taskId and id"));
+            }
+            if req.file_count > MAX_ZIP_ENTRIES {
+                return Err(ReceiveError::new("offer", "too many MTA files"));
             }
             // Ack sendRequest immediately before prompting the user so Android senders
             // do not time out waiting for the ack while the popup is shown.
@@ -1371,9 +1397,14 @@ where
     .map_err(|e| ReceiveError::new("download", e))?;
     eprintln!("mtav1: rx downloaded zip bytes={downloaded_bytes}");
 
-    // Send completion status BEFORE unpacking: MIUI cancels with error 127 if `status`
-    // does not arrive within ~100ms of its own `onFinish`, and ZIP extraction can exceed that.
-    let status_wire = compact_status_frame(0, &offer.task_id, STATUS_OK);
+    // Check the ZIP directory before success but avoid decompressing the whole
+    // batch inside MIUI's short completion window.
+    if let Err(reason) = verify_batch(&mut tmp_zip, offer.file_count, offer.total_bytes) {
+        let failure = compact_status_frame(1, &offer.task_id, STATUS_ERROR);
+        let _ = ws.send(Message::Text(failure.into()));
+        return Err(ReceiveError::new("unpack", reason));
+    }
+    let status_wire = compact_status_frame(1, &offer.task_id, STATUS_OK);
     ws.send(Message::Text(status_wire.into()))
         .map_err(|e| ReceiveError::new("download", format!("send completion status: {e}")))?;
 
@@ -1572,6 +1603,44 @@ fn strip_mtav1_index_prefix(raw_name: &str) -> Result<String, String> {
 }
 
 const MAX_ZIP_ENTRIES: usize = 4096;
+
+fn verify_batch(file: &mut File, count: usize, bytes: u64) -> Result<(), String> {
+    let mut zip = ZipArchive::new(file).map_err(|e| format!("open downloaded ZIP: {e}"))?;
+    if zip.len() > MAX_ZIP_ENTRIES {
+        return Err("too many MTA archive entries".into());
+    }
+    let mut actual = (0usize, 0u64);
+    for idx in 0..zip.len() {
+        let entry = zip.by_index_raw(idx).map_err(|e| format!("ZIP entry {idx}: {e}"))?;
+        if !entry.is_dir() {
+            actual.0 += 1;
+            actual.1 = actual.1.checked_add(entry.size()).ok_or("MTA size overflow")?;
+        }
+    }
+    if actual != (count, bytes) {
+        return Err(format!("MTA batch mismatch: expected {count}/{bytes}, got {}/{}", actual.0, actual.1));
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_batch_and_stale_status_are_not_success() {
+    let mut tmp = tempfile::tempfile().unwrap();
+    let mut writer = ZipWriter::new(&mut tmp);
+    writer.start_file("0/test.txt", SimpleFileOptions::default()).unwrap();
+    writer.write_all(b"abc").unwrap();
+    writer.finish().unwrap();
+    assert!(verify_batch(&mut tmp, 1, 3).is_ok());
+    assert!(verify_batch(&mut tmp, 2, 3).is_err());
+    assert!(verify_batch(&mut tmp, 1, 4).is_err());
+    let task = "-355403191669629663";
+    let msg = WsMessage::parse(&compact_status_frame(9, task, STATUS_OK)).unwrap();
+    let status: TransferStatus = serde_json::from_value(msg.payload.unwrap()).unwrap();
+    assert_eq!(status.id, task);
+    assert_eq!(status.task_id, task);
+    assert!(status_matches(&status, task));
+    assert!(!status_matches(&status, "888"));
+}
 
 fn extract_zip_to_folder(
     tmp_zip: &mut File,
@@ -1793,6 +1862,11 @@ mod tests {
             let req = WsMessage::parse(ws.read().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(req.name, "sendRequest");
             assert_eq!(req.payload.as_ref().unwrap()["taskId"], task_id);
+            let body = req.payload.as_ref().unwrap();
+            assert_eq!(body["id"], task_id);
+            assert_eq!(body["file"][0]["name"], "sample.bin");
+            assert_eq!(body["file"][0]["size"], 65536);
+            assert!(task_id.parse::<i64>().is_ok());
             ws.send(Message::Text(req.make_ack(None).serialize().into()))
                 .unwrap();
 

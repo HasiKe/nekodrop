@@ -28,13 +28,32 @@ pub const UUID_CHAR_9954_U128: u128 = 0x00009954_0000_1000_8000_00805f9b34fb;
 pub const ADV_SERVICE_UUID: Uuid = Uuid::from_u128(UUID_ADV_3331_U128);
 pub const ADV_SERVICE_UUID_ALT: Uuid = Uuid::from_u128(UUID_ADV_3331_ALT_U128);
 
-/// 16-bit Service Data UUID carrying scan-response device name and sender ID (`0xFFFF`).
+/// MTA-rs / Meizu name frame, and the older CatShare variant.
+pub const NAME_FRAME_UUID16: u16 = 0x0100;
 pub const SCAN_RESPONSE_UUID16: u16 = 0xFFFF;
 /// Minimum length of the `0xFFFF` scan-response payload (`[0..8]` reserved, `[8..10]` ID, `[10..]` name, `[last]` flags).
 pub const SCAN_RESPONSE_MIN_LEN: usize = 11;
 /// Standard `0xFFFF` scan-response payload length defined by MTA.
 pub const SCAN_RESPONSE_LEN: usize = 27;
-/// Default stale age for incomplete per-address advertisement fragments.
+
+/// MTA-rs (#739): the two frames carry 6 + 10 ASCII hex digits of the same ID
+/// that goes into P2pInfo and sendRequest. Keep the reserved byte at 25 zero.
+pub fn discovery_frames(name: &str) -> ([u8; 6], [u8; SCAN_RESPONSE_LEN]) {
+    let id = crate::crypto::generate_sender_id();
+    let mut prefix = [0; 6];
+    let mut response = [0; SCAN_RESPONSE_LEN];
+    prefix.copy_from_slice(&id.as_bytes()[..6]);
+    response[..10].copy_from_slice(&id.as_bytes()[6..]);
+    let name = name.trim();
+    let mut end = name.len().min(15);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    response[10..10 + end].copy_from_slice(&name.as_bytes()[..end]);
+    response[26] = 1;
+    (prefix, response)
+}
+
 pub const PARTIAL_STALE_AGE: Duration = Duration::from_secs(30);
 
 /// Metadata extracted from the 6-byte `0x01XX` / `0x00XX` brand service data section.
@@ -124,19 +143,20 @@ pub fn parse_service_data_16(section: &[u8]) -> Option<(u16, &[u8])> {
     Some((uuid16, &section[2..]))
 }
 
-/// Parse the 6-byte brand service data carried under 16-bit UUID `0x01XX` or `0x00XX`.
+/// Parse a six-byte prefix carried under the (capability flags, brand) UUID.
 pub fn parse_brand_service_data(uuid16: u16, payload: &[u8]) -> Option<BrandAdvInfo> {
     if payload.len() != 6 {
         return None;
     }
-    let high = ((uuid16 >> 8) & 0xFF) as u8;
-    let brand_id = (uuid16 & 0xFF) as u8;
-    if brand_id == 0 {
+    let high = (uuid16 >> 8) as u8;
+    let brand_id = uuid16 as u8;
+    // Unbranded MTA-rs peers (brand zero) need the 3331 marker as well.
+    if brand_id == 0 && (high > 3 || !payload.iter().all(u8::is_ascii_hexdigit)) {
         return None;
     }
     // Standard MTA uses high byte 0x00 / 0x01; Xiaomi HyperOS extends high byte flags
     // (e.g. 0x1B1E on Mi 10S where low byte 30=Xiaomi and bit 0=5GHz).
-    let is_standard = (uuid16 & 0xFE00) == 0x0000;
+    let is_standard = high <= 1 || brand_id == 0;
     let is_known_oem_extended = (high & 0xE0) == 0 && is_known_brand_id(brand_id);
     if !is_standard && !is_known_oem_extended {
         return None;
@@ -169,7 +189,14 @@ pub fn parse_scan_response_data(payload: &[u8]) -> Option<ScanResponseInfo> {
         return None;
     }
     let sender_raw = u16::from_be_bytes([payload[8], payload[9]]);
-    let sender_id = format!("{sender_raw:04x}");
+    // A binary short ID is used by CatShare. Native phones carry a 10-byte
+    // hex suffix. Using only its final two ASCII characters collapses 40 bits
+    // of identity into 8 and can redirect a send to a different nearby phone.
+    let sender_id = if payload[..10].iter().all(u8::is_ascii_hexdigit) {
+        String::from_utf8_lossy(&payload[..10]).to_ascii_lowercase()
+    } else {
+        format!("{sender_raw:04x}")
+    };
 
     let flag_index = payload.len() - 1;
     let raw_name = &payload[10..flag_index];
@@ -294,7 +321,8 @@ impl MtaV1Accumulator {
             entry.local_name = Some(local);
         }
 
-        let is_mta = entry.has_mta_uuid || entry.brand_info.is_some();
+        let is_mta = entry.has_mta_uuid
+            || entry.brand_info.as_ref().is_some_and(|b| b.brand_id != 0);
         if !is_mta {
             return None;
         }
@@ -347,6 +375,26 @@ impl MtaV1Accumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meizu_split_discovery_uses_the_same_identity_as_the_offer() {
+        let (prefix, mut scan) = discovery_frames("魅族手机测试设备");
+        assert_eq!([&prefix[..], &scan[..10]].concat(), crate::crypto::generate_sender_id().as_bytes());
+        assert_eq!(&scan[25..], &[0, 1]);
+        assert_eq!(parse_scan_response_data(&scan).unwrap().name, "魅族手机测");
+        let mut acc = MtaV1Accumulator::new();
+        let now = Instant::now();
+        for (address, tail) in [(1, b"bf15cf42e0"), (2, b"af15cf42e0")] {
+            scan[..10].copy_from_slice(tail);
+            let result = acc.ingest(&RawBleFrame {
+                ble_address: address, rssi: -47, local_name: None,
+                service_uuids: &[ADV_SERVICE_UUID],
+                service_data_16: &[(0x0332, b"c67802"), (NAME_FRAME_UUID16, &scan)],
+            }, now).unwrap();
+            assert_eq!(result.brand, "Meizu");
+            assert_eq!(result.peer_id, format!("mtav1:{}", String::from_utf8_lossy(tail)));
+        }
+    }
 
     fn make_scan_resp(sender_id: u16, name: &[u8], flags: u8) -> Vec<u8> {
         let mut buf = vec![0u8; SCAN_RESPONSE_LEN];

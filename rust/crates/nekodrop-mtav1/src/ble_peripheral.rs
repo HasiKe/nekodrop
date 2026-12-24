@@ -24,7 +24,7 @@ use crate::crypto::{
     BleSecurity, DeviceInfo, P2pInfo, CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
 };
 use crate::protocol::{
-    ADV_SERVICE_UUID, SCAN_RESPONSE_LEN, SCAN_RESPONSE_UUID16, UUID_CHAR_9954_U128,
+    discovery_frames, ADV_SERVICE_UUID, NAME_FRAME_UUID16, SCAN_RESPONSE_UUID16, UUID_CHAR_9954_U128,
     UUID_SVC_9955_U128,
 };
 
@@ -58,7 +58,7 @@ impl BlePeripheral {
         ensure_peripheral_role_supported()?;
 
         let security = Arc::new(BleSecurity::new());
-        let (sender_id, prefix) = random_sender_and_prefix();
+        let (prefix, sr_bytes) = discovery_frames(device_name);
         let gatt_guard = setup_gatt_server(&security, local_mac, &busy, p2p_tx)?;
 
         let adv3331 = wrap_provider("0x3331", create_provider("0x3331", ADV_SERVICE_UUID)?);
@@ -72,21 +72,25 @@ impl BlePeripheral {
             .map_err(|e| format!("StartAdvertising(3331): {e}"))?;
 
         let brand_adv = start_service_data_provider(
-            "0x01FF",
-            bluetooth_base_uuid128(0x01FF),
+            "0x02FF",
+            bluetooth_base_uuid128(0x02FF),
             &prefix,
             false,
         )?;
 
-        let sr_bytes = build_scan_response_data(sender_id, device_name, true);
         let sr_adv = start_service_data_provider(
+            "0x0100",
+            bluetooth_base_uuid128(NAME_FRAME_UUID16),
+            &sr_bytes,
+            false,
+        ).or_else(|_| start_service_data_provider(
             "0xFFFF",
             bluetooth_base_uuid128(SCAN_RESPONSE_UUID16),
             &sr_bytes,
             false,
-        )?;
+        ))?;
 
-        eprintln!("mtav1: BLE peripheral started (sender_id={sender_id:04x}, name={device_name})");
+        eprintln!("mtav1: BLE peripheral started");
         Ok(Self {
             _providers: vec![gatt_guard, adv3331, brand_adv, sr_adv],
             started_at: Instant::now(),
@@ -125,40 +129,6 @@ fn bluetooth_base_uuid128(uuid16: u16) -> Uuid {
         0x1000,
         &[0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb],
     )
-}
-
-fn random_sender_and_prefix() -> (u16, [u8; 6]) {
-    let id = Uuid::new_v4();
-    let b = id.as_bytes();
-    let sender_id = u16::from_be_bytes([b[0], b[1]]);
-    let mut prefix = [0u8; 6];
-    prefix.copy_from_slice(&b[2..8]);
-    (sender_id, prefix)
-}
-
-fn build_scan_response_data(
-    sender_id: u16,
-    device_name: &str,
-    supports_5ghz: bool,
-) -> [u8; SCAN_RESPONSE_LEN] {
-    const NAME_START: usize = 10;
-    const NAME_MAX: usize = SCAN_RESPONSE_LEN - NAME_START - 1;
-    let mut out = [0u8; SCAN_RESPONSE_LEN];
-    out[8..10].copy_from_slice(&sender_id.to_be_bytes());
-    let trimmed = device_name.trim();
-    let bytes = trimmed.as_bytes();
-    if bytes.len() <= NAME_MAX {
-        out[NAME_START..NAME_START + bytes.len()].copy_from_slice(bytes);
-    } else {
-        let mut end = NAME_MAX - 1;
-        while end > 0 && !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        out[NAME_START..NAME_START + end].copy_from_slice(&bytes[..end]);
-        out[NAME_START + end] = b'\t';
-    }
-    out[SCAN_RESPONSE_LEN - 1] = u8::from(supports_5ghz);
-    out
 }
 
 fn write_ibuffer(bytes: &[u8]) -> Result<IBuffer, String> {
@@ -382,8 +352,8 @@ fn handle_p2p_write(
             match decode_and_decrypt_p2p(&bytes, security) {
                 Ok(p2p) => {
                     eprintln!(
-                        "mtav1: BLE CHAR_P2P write ssid={} port={}",
-                        p2p.ssid, p2p.port
+                        "mtav1: BLE CHAR_P2P write ssid_len={} port={}",
+                        p2p.ssid.len(), p2p.port
                     );
                     if let Err(e) = p2p_tx.try_send(p2p) {
                         eprintln!("mtav1: dropping CHAR_P2P event while queue busy: {e}");
@@ -400,7 +370,7 @@ fn handle_p2p_write(
     }
 }
 
-fn decode_and_decrypt_p2p(raw: &[u8], security: &BleSecurity) -> Result<P2pInfo, String> {
+pub(crate) fn decode_and_decrypt_p2p(raw: &[u8], security: &BleSecurity) -> Result<P2pInfo, String> {
     let mut info: P2pInfo =
         serde_json::from_slice(raw).map_err(|e| format!("parse P2pInfo: {e}"))?;
     if let Some(peer_key) = info.key.as_deref() {
@@ -421,6 +391,9 @@ fn decode_and_decrypt_p2p(raw: &[u8], security: &BleSecurity) -> Result<P2pInfo,
         || info.ssid.chars().any(|c| c.is_control())
     {
         return Err("P2pInfo ssid is empty or invalid".into());
+    }
+    if !(8..=63).contains(&info.psk.len()) || info.psk.chars().any(char::is_control) {
+        return Err("invalid group passphrase".into());
     }
     Ok(info)
 }

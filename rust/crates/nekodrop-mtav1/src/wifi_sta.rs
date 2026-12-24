@@ -447,6 +447,66 @@ impl Drop for WifiStaSession {
     }
 }
 
+/// Query only the new GO, never the infrastructure interface (different channel).
+/// A virtual miniport may not expose this opcode. In that case omit the hint.
+pub fn group_frequency_mhz(index: u32) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToGuid,
+    };
+    let handle = WlanHandle::open().ok()?;
+    let mut luid = std::mem::MaybeUninit::uninit();
+    let mut guid = std::mem::MaybeUninit::uninit();
+    // SAFETY: the stack buffers are read only after successful conversions.
+    let id = unsafe {
+        if ConvertInterfaceIndexToLuid(index, luid.as_mut_ptr()) != 0
+            || ConvertInterfaceLuidToGuid(luid.as_ptr(), guid.as_mut_ptr()) != 0
+        {
+            return None;
+        }
+        guid.assume_init()
+    };
+    let iface = GUID::from_fields(id.data1, id.data2, id.data3, id.data4);
+    let mut size = 0;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: this opcode returns an allocated ULONG; release it even for short output.
+    unsafe {
+        let rc = WlanQueryInterface(
+            handle.raw(),
+            &iface,
+            windows::Win32::NetworkManagement::WiFi::wlan_intf_opcode_channel_number,
+            None,
+            &raw mut size,
+            &raw mut data,
+            None,
+        );
+        if rc != ERROR_SUCCESS.0 || data.is_null() {
+            return None;
+        }
+        let channel = (size >= 4).then(|| data.cast::<u32>().read_unaligned());
+        WlanFreeMemory(data);
+        channel.and_then(group_channel_mhz)
+    }
+}
+
+fn group_channel_mhz(channel: u32) -> Option<u32> {
+    match channel {
+        1..=13 => Some(2407 + channel * 5),
+        14 => Some(2484),
+        36..=144 if channel % 4 == 0 => Some(5000 + channel * 5),
+        149..=177 if channel % 4 == 1 => Some(5000 + channel * 5),
+        _ => None,
+    }
+}
+
+#[test]
+fn reports_only_known_go_channels() {
+    assert_eq!(group_channel_mhz(0), None);
+    assert_eq!(group_channel_mhz(6), Some(2437));
+    assert_eq!(group_channel_mhz(36), Some(5180));
+    assert_eq!(group_channel_mhz(149), Some(5745));
+    assert_eq!(group_channel_mhz(255), None);
+}
+
 fn select_wlan_interface(handle: HANDLE) -> Result<(GUID, WLAN_INTERFACE_STATE), StaConnectError> {
     let mut list_ptr = std::ptr::null_mut::<WLAN_INTERFACE_INFO_LIST>();
     // SAFETY: `list_ptr` receives an OS-allocated list freed below via `WlanFreeMemory`.
@@ -461,15 +521,21 @@ fn select_wlan_interface(handle: HANDLE) -> Result<(GUID, WLAN_INTERFACE_STATE),
         let list = &*list_ptr;
         let entries =
             std::slice::from_raw_parts(list.InterfaceInfo.as_ptr(), list.dwNumberOfItems as usize);
+        // Prefer a disconnected, radio-enabled card over disrupting an existing uplink.
         let picked = entries
             .iter()
-            .find(|info| info.isState == wlan_interface_state_connected)
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|info| info.isState != wlan_interface_state_not_ready)
+            .filter(|info| info.isState != wlan_interface_state_not_ready)
+            .filter(|info| check_wlan_radio_state(handle, &info.InterfaceGuid).is_ok())
+            .min_by_key(|info| {
+                use windows::Win32::NetworkManagement::WiFi::wlan_interface_state_disconnected;
+                if info.isState == wlan_interface_state_disconnected {
+                    0
+                } else if info.isState == wlan_interface_state_connected {
+                    1
+                } else {
+                    2
+                }
             })
-            .or_else(|| entries.first())
             .map(|info| (info.InterfaceGuid, info.isState));
         WlanFreeMemory(list_ptr.cast());
         picked
