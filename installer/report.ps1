@@ -573,7 +573,8 @@ if ($SelfTest) {
     @('PCI\VEN_14C3&DEV_7663&SUBSYS_766314C3\4&1', 'mtk', 'MediaTek MT7663'),
     @('PCI\VEN_14C3&DEV_7902&SUBSYS_790214C3\4&1', 'supported-mtk', 'MediaTek MT7902'),
     @('PCI\VEN_17CB&DEV_1103&SUBSYS_010817CB\4&1', 'qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)'),
-    @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800, E0F7105B)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&1', 'qcom-unverified', 'Qualcomm WCN7850 (unverified OEM board)'),
     @('PCI\VEN_168C&DEV_003E&SUBSYS_3212144F\4&1', 'qcom', 'Qualcomm Atheros QCA6174'),
     @('PCI\VEN_14E4&DEV_43A0&SUBSYS_0000106B\4&1', 'bcm', 'Broadcom BCM4360'),
     @('USB\VID_2357&PID_0150\00E04C000001', 'supported-rtl-usb', 'TP-Link RTL8832CU (USB)'),
@@ -633,6 +634,10 @@ if ($SelfTest) {
   if ($iwmCard.Status -notmatch 'on-demand' -or $iwmCard.Status -notmatch 'experimental') { $fail += "8086:A370 status missing on-demand/experimental: $($iwmCard.Status)" }
   $qcaCard = Classify-WifiCard 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1'
   if ($qcaCard.Status -notmatch 'on-demand' -or $qcaCard.Status -notmatch 'WCN7850') { $fail += "17CB:1107 status missing on-demand/WCN7850: $($qcaCard.Status)" }
+  $qcaVerified = [pscustomobject]@{ InstanceId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1'; FriendlyName = 'Qualcomm FastConnect 7800' }
+  $qcaUnverified = [pscustomobject]@{ InstanceId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&2'; FriendlyName = 'Qualcomm FastConnect 7800' }
+  if ($null -ne (Select-SupportedWifiCard @($qcaUnverified))) { $fail += 'unverified 17CB:1107 OEM board was selected as supported' }
+  if ((Select-SupportedWifiCard @($qcaUnverified, $qcaVerified)) -ne $qcaVerified) { $fail += 'expected verified E0F7105B board to be selected over unverified 17CB:1107' }
   foreach ($d in $SupportedIntelIds) {
     $kind = if ($d -eq 'A840') { 'intel-be-exp' } else { 'supported' }
     $id = if ($d -eq 'E440') { 'PCI\VEN_8086&DEV_E440&SUBSYS_00948086' } else { "PCI\VEN_8086&DEV_$d" }
