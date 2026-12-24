@@ -361,6 +361,9 @@ private:
     uint8_t tid = 0;
   };
   struct DeferredRx {
+    bool is_release = false;
+    uint8_t rel_baid = 0;
+    uint16_t rel_nssn = 0;
     std::vector<uint8_t> bytes;
     RxFrame meta{};
     uint32_t reorder_data = 0;

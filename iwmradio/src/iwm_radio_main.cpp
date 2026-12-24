@@ -741,6 +741,9 @@ int main(int argc, char **argv) {
         recoveries++;
         last_recovery = err_tp;
         agg.step = TxAggState::Off;
+        agg.answered = agg.refused = agg.delba = false;
+        agg.dest_frames = 0;
+        agg.bulk = {};
         agg.wait.clear();
         agg.pause = awdl_sched::PeerPauseState{};
         tx_q.clear();
