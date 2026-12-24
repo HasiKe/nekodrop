@@ -1130,7 +1130,10 @@ async fn run(
                     break;
                 };
                 dirty = true;
-                s.error.clear();
+                // A diagnostic snapshot is read-only: preserve the visible error and its presence bit.
+                if !matches!(&cmd, Action::Feedback(_)) {
+                    s.error.clear();
+                }
                 match cmd {
                     Action::App(slot,rev,id,values)=>{
                         if let Ok((owner,msg))=s.apps.dispatch(slot,rev,&id,&values){

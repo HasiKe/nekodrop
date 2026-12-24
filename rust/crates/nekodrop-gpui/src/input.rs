@@ -601,7 +601,8 @@ mod editing_tests {
 
 #[cfg(test)]
 mod feedback_text_tests {
-    use super::*;
+    use super::Edit;
+    use gpui::{point, px};
     #[test]
     fn only_multiline_preserves_breaks_and_counts_unicode_characters() {
         let mut single = Edit::default();
