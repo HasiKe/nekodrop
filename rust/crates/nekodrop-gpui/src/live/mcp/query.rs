@@ -114,7 +114,9 @@ fn subsystem(s: &str) -> Option<&'static str> {
     {
         return Some("tx_ba_fallback");
     }
-    if s.contains("windows is sending; short awdl bursts") {
+    if s.contains("windows is sending; short awdl bursts")
+        || s.contains("windows is sending; be201 1500 ms awdl bursts")
+    {
         return Some("awdl_yield_bursts");
     }
     let token = |term: &str| {
@@ -542,6 +544,10 @@ fn subsystem_signals() {
 fn radio_events_keep_only_static_signals() {
     let mut a = Access::default();
     for (line, expected) in [
+        (
+            "station: Windows is sending; BE201 1500 ms AWDL bursts / 100 ms Wi-Fi visits",
+            "awdl_yield_bursts",
+        ),
         (
             "station: Windows is sending; short AWDL bursts after BA warmup",
             "awdl_yield_bursts",

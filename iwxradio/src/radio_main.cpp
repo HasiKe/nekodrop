@@ -607,12 +607,16 @@ int main(int argc, char **argv) {
      * sustained burst (>= 8 payload frames >= 300 B within 500 ms) from one
      * peer, preferring an actively sending TX aggregate peer, and never switch
      * away while the current peer was active within 1.8 s. */
+    bool be201_tx = false;
     uint8_t active_awdl_peer[6] = {};
     uint64_t active_awdl_peer_us = 0;
     uint8_t burst_peer[6] = {};
     uint64_t burst_window_us = 0;
     unsigned burst_frames = 0;
     const auto note_bulk_peer = [&](const uint8_t peer[6], uint64_t t_now) {
+      // Once the BE201 transfer expires, require a fresh burst before
+      // taking the low-latency quota back from the station (#695).
+      if (be201_tx && !be201::peer_live(active_awdl_peer_us, t_now)) active_awdl_peer_us = 0;
       if (active_awdl_peer_us && t_now >= active_awdl_peer_us &&
           std::memcmp(active_awdl_peer, peer, 6) == 0) {
         active_awdl_peer_us = t_now;
@@ -627,8 +631,7 @@ int main(int argc, char **argv) {
         ++burst_frames;
       }
       if (burst_frames >= 8) {
-        const bool old_active =
-            active_awdl_peer_us && t_now >= active_awdl_peer_us && t_now - active_awdl_peer_us < 1800000ull;
+        const bool old_active = be201::peer_live(active_awdl_peer_us, t_now);
         if (!old_active) {
           std::memcpy(active_awdl_peer, peer, 6);
           active_awdl_peer_us = t_now;
@@ -689,7 +692,7 @@ int main(int argc, char **argv) {
           (!agg.wait.empty() || agg_queued() > 0 ||
            (agg.last_agg_us && t >= agg.last_agg_us && t - agg.last_agg_us < 1800000ull)))
         return agg.peer;
-      if (active_awdl_peer_us && t >= active_awdl_peer_us && t - active_awdl_peer_us < 1800000ull)
+      if (be201::peer_live(active_awdl_peer_us, t))
         return active_awdl_peer;
       return nullptr;
     };
@@ -736,7 +739,6 @@ int main(int argc, char **argv) {
     /* An agreed TX Block Ack session is kept between sends where the card
      * needs it (BE200, and the BE201 TX A-MPDU path). */
     bool keep_ba_session = false;
-    bool be201_tx = false;
     if constexpr (std::is_same_v<Dev, IwxDevice>) {
       keep_ba_session = dev.card().mld_agg_keep_session;
       be201_tx = dev.be201_txagg();
@@ -2207,16 +2209,20 @@ int main(int argc, char **argv) {
             ap_busy = down || interactive;
             if (ap_busy != ap_busy_logged) {
               ap_busy_logged = ap_busy;
-              log_line(ap_busy ? (interactive ? "station: Windows is sending; short AWDL bursts after BA warmup"
-                                              : "station: the access point is in use; a third of the air in 200 ms windows")
-                               : "station: the access point is quiet; back to 4.5 s AWDL bursts");
+              if (!ap_busy)
+                log_line("station: the access point is quiet; back to 4.5 s AWDL bursts");
+              else if (be201_interactive)
+                log_line("station: Windows is sending; BE201 1500 ms AWDL bursts / 100 ms Wi-Fi visits");
+              else
+                log_line(interactive ? "station: Windows is sending; short AWDL bursts after BA warmup"
+                                     : "station: the access point is in use; a third of the air in 200 ms windows");
             }
           }
           /* A peer that just opened its Block Ack session is climbing its rate
            * and A-MPDU depth; leave it a long window to do it in. */
           const bool ba_grace = rx_ba_open_us != 0 && t - rx_ba_open_us < sta_yield::kBaGraceUS;
-          const uint64_t busy_pause = nd_ap_pause(ba_grace, interactive,
-              sta_yield::kBaGraceUS, sta_yield::kApBusyPauseUS);
+          const uint64_t busy_pause = be201_interactive ? be201::kInputBurstUS
+              : nd_ap_pause(ba_grace, interactive, sta_yield::kBaGraceUS, sta_yield::kApBusyPauseUS);
           yield.idle_us = hold_for_ba ? 8000000ull : yield_idle_base;
           yield.max_pause_us = hold_for_ba ? 15000000ull
                              : ap_busy     ? busy_pause

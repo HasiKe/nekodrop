@@ -6,6 +6,26 @@
 
 ---
 
+## v3.6.6 (Preview / 预览版)
+
+### 中文
+
+- **BE201 同时模式**：Windows 连续发送小包时，跨信道投送从每传 100 毫秒就回访 Wi-Fi，调整为连续传 1.5 秒、回访 100 毫秒。没有这类流量时仍按 4.5 秒传输、500 毫秒回访。
+- **空闲时的鼠标卡顿**（#695）：BE201 收发数据后等待 250 毫秒再进入省电状态。A840 聚合路径在跨信道空闲时优先照顾 Wi-Fi，传输结束后旧设备的零星数据包不再重新抢占优先级。
+- **BE201 收发**（#709）：8086:A840 在兼容的 c107 固件上默认启用 A-MPDU 聚合发送，切换对端时恢复接收端 Block Ack 会话。8086:7740 保留原发送路径。
+- **MCP 诊断**（#712）：区分网卡启动、同时模式回访和 Block Ack 回退等事件，帮助定位收发慢的原因。
+
+### English
+
+- **BE201 Concurrent mode:** Sustained small Windows packets now allow 1.5 s of cross-channel AirDrop traffic per 100 ms Wi-Fi visit instead of alternating every 100 ms. Quiet links keep the 4.5 s / 500 ms schedule.
+- **Idle input lag** (#695): BE201 waits 250 ms after data before dozing. The A840 aggregation path favors Wi-Fi between transfers and requires a fresh burst before an expired peer can reclaim priority.
+- **BE201 transfers** (#709): Enable TX A-MPDU by default on 8086:A840 with compatible c107 firmware and restore RX Block Ack sessions on peer changes. 8086:7740 retains its existing TX path.
+- **MCP diagnostics** (#712): Distinguish radio startup, Concurrent airtime sharing and Block Ack fallback events.
+
+Thanks to @Zhanyuanium for #709 and #712 and @suntian6666 for reporting #695.
+
+---
+
 ## v3.6.5 (Stable / 稳定版)
 
 ### 中文

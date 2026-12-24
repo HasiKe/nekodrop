@@ -628,6 +628,11 @@ int main(int argc, char **argv) {
                pm.tx_data_timeout == 0 && pm.skip_dtim_periods == 15 ? 0 : 1;
       });
       CHECK(yield == 0, "BE201 MAC 1 PM yield retains skip-DTIM 15");
+      CHECK(be201::station_timeout_us(true) == 250000 && be201::station_timeout_us(false) == 50000,
+            "BE201 bridges short input gaps without changing other MAC timeouts");
+      CHECK(!be201::peer_live(0, 1) && !be201::peer_live(100, 99) &&
+            be201::peer_live(100, 1800099) && !be201::peer_live(100, 1800100),
+            "expired BE201 peer cannot reclaim low latency with a lone packet");
       {
         using be201::Priority;
         bool correct = true;
@@ -1180,6 +1185,21 @@ int main(int argc, char **argv) {
       CHECK(busy, "small interactive packets reclaim BE201 airtime");
       for (int i = 0; i < 70; ++i, t += 50000) busy = input.tick(t, n);
       CHECK(!busy, "BE201 returns to long bursts after input stops");
+    }
+    {
+      sta_yield::Controller y;
+      y.max_pause_us = be201::kInputBurstUS;
+      y.min_back_us = y.visit_us = sta_yield::kApBusyVisitUS;
+      y.idle_us = 1500000;
+      y.tick(100000, 0, true);
+      CHECK(y.tick(200000, 10, true) == sta_yield::Action::Pause, "BE201 transfer starts");
+      bool uninterrupted = true;
+      for (unsigned i = 1; i < 15; ++i)
+        uninterrupted &= y.tick(200000 + i * 100000, 10 + i * 10, true) == sta_yield::Action::None;
+      CHECK(uninterrupted && y.tick(1700000, 160, true) == sta_yield::Action::Resume &&
+            y.visiting(1799999) && !y.visiting(1800000) &&
+            y.tick(1800000, 170, true) == sta_yield::Action::Pause,
+            "BE201 interactive traffic allows 1.5 s of AWDL then a 100 ms AP visit");
     }
     {
       awdl::AddbaRequest r{};

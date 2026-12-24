@@ -10,6 +10,20 @@
 namespace be201 {
 enum class Priority { None, Station, Awdl };
 
+// #695: bridge gaps between input events before dozing. PM yield still
+// uses zero timeouts and skip-DTIM while AWDL has the radio.
+constexpr uint32_t station_timeout_us(bool be201_card) {
+  return be201_card ? 250000u : 50000u;
+}
+
+// At a 100 ms scheduling tick the generic interactive policy would
+// alternate one tick of data with one tick back on the AP.
+constexpr uint64_t kInputBurstUS = 1500000;
+constexpr uint64_t kPeerHoldUS = 1800000;
+constexpr bool peer_live(uint64_t last, uint64_t now) {
+  return last && now >= last && now - last < kPeerHoldUS;
+}
+
 // PM yield leaves MAC 1's link active, so it still competes for airtime.
 constexpr Priority low_latency_target(bool txagg, bool associated, bool sta_mac, bool shared,
                                       bool awdl_mac, bool transfer, bool paused) {

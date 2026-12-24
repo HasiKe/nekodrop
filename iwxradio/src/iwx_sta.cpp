@@ -568,7 +568,8 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
        * which otherwise cuts AWDL bursts in Concurrent mode. Device-level power
        * save (IWX_POWER_TABLE_CMD) is also required for sta_pause() PM yield. */
       const int e = mld_sta_power(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
-                                  IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK, 50000);
+                                  IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK,
+                                  be201::station_timeout_us(_card.be201_interactive_yield));
       iwx_device_power_cmd pw{};
       pw.flags = htole16(IWX_DEVICE_POWER_FLAGS_POWER_SAVE_ENA_MSK);
       const int device_error = send_cmd(IWX_POWER_TABLE_CMD, &pw, sizeof(pw), false, nullptr);
@@ -704,7 +705,7 @@ bool IwxDevice::sta_pause(bool pause) {
       }
       if (!err) _sta_paused = true;
     } else {
-      err = mld_sta_power(flags, 50000);
+      err = mld_sta_power(flags, be201::station_timeout_us(_card.be201_interactive_yield));
       _sta_paused = false;
     }
     if (_be201_txagg && _sta_paused == pause) update_dynamic_quota_priority();
