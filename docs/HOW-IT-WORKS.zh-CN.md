@@ -35,7 +35,7 @@
 | 仅限联系人（Apple ID 登录 / Apple ID Plus / Mac 证书） | ✅ 支持标准 Apple ID 登录、Mac 加密私钥导入，以及面向安全密钥账户的可选 Apple ID Plus 模块（`v3.3.5+`） |
 | 并发连 Wi-Fi、已保存网络、隐藏网络、网页登录页 | ✅ 支持 WPA/WPA2/混合模式与 Captive Portal；内置 Clash TUN 联动插件 |
 | Intel Wi-Fi 6 / 6E（AX200、AX201、AX203、AX210、AX211、AX411、9560） | ✅ 广泛真机验证，支持并发与按需（含 Arrow Lake / Meteor Lake / Lunar Lake / Panther Lake CNVi） |
-| Intel Wi-Fi 7（BE200、BE201、BE211） | 🧪 实验性：BE200 按需 A-MPDU 发送约 **32 MB/s**；BE201（`A840` / `7740` FM）与 BE211（Panther Lake，24.6 MB/s 发 / 23.8 MB/s 收）已内置 |
+| Intel Wi-Fi 7（BE200、BE201、BE211） | 🧪 实验性：BE200 按需 A-MPDU 发送约 **32 MB/s**；BE201 FM（`7740` 未实测）在一台 `A840/00E48086` 上，c107 默认启用 TX A-MPDU。按需发送至 iPhone Duo（HE80）达 31.5 MiB/s，至 2014 款 iMac（自动降级至 VHT80）达 15.9 MiB/s。跨信道同时联网（路由器 36，AWDL 149）发送 12–15.2 MiB/s，接收 10.2–19.1 MiB/s；BE211（Panther Lake，24.6 MB/s 发 / 23.8 MB/s 收）已内置 |
 | MediaTek（MT7902、MT7920、MT7921、MT7922/RZ616、MT7925/RZ717、MT7927） | ✅ MT7922 升为 **Diamond**（47.8 MB/s 并发）、MT7925 实测 52.5 MB/s 峰值；MT7920 5 GHz 并发；MT7921/MT7927 按需实验性支持 |
 | Realtek PCIe & USB（RTL8852CE/BE、RTL8822CE、RTL8922AE、USB RTL8832CU/8821CU） | ✅ RTL8922AE 实测 22–33 MB/s、RTL8852BE 实测 32–40 MB/s、USB RTL8832CU 升为 **Gold**；RTL8822CE 与 USB RTL8821CU 实验性按需 |
 | 仅局域网互传网卡（如 Intel AC 3165） | ✅ `v3.3.5+`：保留原厂驱动，直接使用小米互传、LocalSend 等局域网协议 |

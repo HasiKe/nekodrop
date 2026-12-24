@@ -52,7 +52,8 @@ public sealed class IwxChip : IChipModule
         var options = RadioOptions.None;
         if (caps.SupportsConcurrentWifi)
             options |= RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6;
-        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe200(profile))
+        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe200(profile) &&
+            !CardCatalog.IsBe201(profile))
             options |= RadioOptions.HighThroughput;
         return options;
     }

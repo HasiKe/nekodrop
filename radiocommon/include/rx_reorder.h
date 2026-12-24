@@ -39,6 +39,8 @@ public:
     _pending.clear();
   }
   bool is_open(unsigned baid) const { return baid < kMaxBaid && _buf[baid] != nullptr; }
+  /* Window and restart SSN after close() delivers all held frames. */
+  bool session_state(unsigned baid, uint16_t &ssn, uint16_t &window) const;
 
   /* One received MPDU with its descriptor's reorder data. False: no session
    * for its BAID, the caller delivers it. True: delivered (now or after the
