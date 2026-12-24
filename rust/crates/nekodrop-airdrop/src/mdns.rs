@@ -722,6 +722,27 @@ pub struct Browser {
     pub heard: u64,
 }
 
+fn direct_question(peer: SocketAddrV6, index: u32, own: Option<Ipv6Addr>) -> Option<SocketAddrV6> {
+    if index == 0 || peer.scope_id() != index || !peer.ip().is_unicast_link_local()
+        || Some(*peer.ip()) == own
+    {
+        return None;
+    }
+    Some(SocketAddrV6::new(*peer.ip(), PORT, 0, index))
+}
+
+#[test]
+fn reverse_discovery_uses_only_the_same_link_and_mdns_port() {
+    let ip = "fe80::123".parse::<Ipv6Addr>().unwrap();
+    let peer = SocketAddrV6::new(ip, 61405, 3, 4);
+    assert_eq!(direct_question(peer, 4, None), Some(SocketAddrV6::new(ip, PORT, 0, 4)));
+    assert_eq!(direct_question(peer, 5, None), None);
+    assert_eq!(direct_question(peer, 4, Some(ip)), None);
+    for bad in [GROUP, Ipv6Addr::LOCALHOST, Ipv6Addr::UNSPECIFIED, "2001:db8::1".parse().unwrap()] {
+        assert_eq!(direct_question(SocketAddrV6::new(bad, 443, 0, 4), 4, None), None);
+    }
+}
+
 impl Browser {
     pub fn new(service_type: &str, index: u32, own: Option<Ipv6Addr>) -> std::io::Result<Self> {
         let own = own.or_else(|| crate::netif::link_local_address(index));
@@ -764,6 +785,15 @@ impl Browser {
             }
             self.eph_sock = open_ephemeral_socket_on(self.index, Some(own)).ok();
         }
+    }
+
+    pub(crate) async fn ask_recent_sender(&self, peer: SocketAddrV6) {
+        let Some(to) = direct_question(peer, self.index, self.own) else { return };
+        let packet = query_qu(&[(crate::receiver::SERVICE_TYPE.to_owned(), TYPE_PTR)]);
+        let socket = self.eph_sock.as_ref().unwrap_or(&self.sock);
+        // This optional question must not fault the multicast socket or
+        // stall the normal browse loop on a missing neighbour.
+        let _ = tokio::time::timeout(MIN_REPLY_GAP, socket.send_to(&packet, to)).await;
     }
 
     pub(crate) fn reset_pacing(&mut self) {

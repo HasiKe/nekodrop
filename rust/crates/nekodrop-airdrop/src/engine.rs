@@ -185,6 +185,8 @@ pub struct Incoming {
     waiting: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     active: Mutex<HashMap<String, Arc<Accepted>>>,
     receiving_since: Mutex<Option<Instant>>,
+    // Only active browsers subscribe. Never persist a sender as a receiver.
+    pub(crate) reverse_hint: tokio::sync::broadcast::Sender<(std::net::SocketAddrV6, Instant)>,
     next: AtomicU64,
 }
 
@@ -197,6 +199,7 @@ impl Incoming {
             waiting: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             receiving_since: Mutex::new(None),
+            reverse_hint: tokio::sync::broadcast::channel(1).0,
             next: AtomicU64::new(1),
         })
     }

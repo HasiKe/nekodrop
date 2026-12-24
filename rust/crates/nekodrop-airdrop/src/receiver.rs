@@ -423,7 +423,7 @@ impl Receiving {
                 let conn_stop = accept_stop.clone();
                 tokio::spawn(async move {
                     let _limits = (session, buffers);
-                    serve_tls(tcp, v6.port(), peer_ip, acc_clone, st_clone, inc_clone, conn_stop).await;
+                    serve_tls(tcp, v6, peer_ip, acc_clone, st_clone, inc_clone, conn_stop).await;
                 });
             }
         }));
@@ -482,13 +482,14 @@ impl Receiving {
 
 async fn serve_tls(
     tcp: TcpStream,
-    peer_port: u16,
+    peer_addr: std::net::SocketAddrV6,
     peer_ip: String,
     acceptor: TlsAcceptor,
     settings: Settings,
     incoming: Arc<Incoming>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
+    let peer_port = peer_addr.port();
     let tls = tokio::select! {
         r = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => match r {
             Ok(Ok(s)) => s,
@@ -564,6 +565,11 @@ async fn serve_tls(
                     let reply = identity_plist(&settings, Some(sc), snapshot.record);
                     if answer(&mut conn, &reply, false).await.is_err() {
                         break;
+                    }
+                    // A successful /Discover confirms reachability, not a listening
+                    // port or identity. Never use a sender-supplied destination.
+                    if peer_addr.ip().is_unicast_link_local() {
+                        let _ = incoming.reverse_hint.send((peer_addr, std::time::Instant::now()));
                     }
                 } else {
                     let keep = handle_ask(&mut conn, &dict, snapshot, &peer_ip, &mut accepted, &settings, &incoming, &mut stop_rx).await;
