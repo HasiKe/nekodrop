@@ -97,11 +97,6 @@ pub fn analysis(s: &Value) -> Value {
             "这条记录未显示失败",
             "按故障时间和收发方向查找失败记录。",
         ),
-        _ if bluetooth_failed_start(s) => (
-            "Windows 报告 USB 蓝牙控制器启动失败（Code 10）",
-            "蓝牙发现可能受影响；Wi-Fi 在线不能排除蓝牙故障，也不能据此确定原因",
-            "在设备管理器中核对蓝牙控制器状态。若有多个控制器，请确认实际使用的是哪一个。",
-        ),
         _ if s["online"] == false => (
             "没有运行中的传输协议",
             "设备发现可能尚未启动",
@@ -126,6 +121,11 @@ pub fn analysis(s: &Value) -> Value {
             "并发模式已回退",
             "当前模式与所选模式不同",
             "核对网卡支持的模式和当前信道。",
+        ),
+        _ if bluetooth_failed_start(s) => (
+            "Windows 报告 USB 蓝牙控制器启动失败（Code 10）",
+            "蓝牙发现可能受影响；Wi-Fi 在线不能排除蓝牙故障，也不能据此确定原因",
+            "在设备管理器中核对蓝牙控制器状态。若有多个控制器，请确认实际使用的是哪一个。",
         ),
         _ if s["error_present"] == true => (
             "客户端报告错误",
@@ -490,6 +490,18 @@ mod tests {
         assert!(bluetooth_failed_start(&s));
         assert!(analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
         assert!(render(&s).split("## 01").next().unwrap().contains("Code 10"));
+        for (key, value, expected) in [
+            ("online", json!(false), "没有运行中的传输协议"),
+            ("service_connected", json!(false), "本机服务未连接"),
+            ("radio", json!({"mode":"off"}), "无线电已关闭"),
+            ("radio", json!({"deaf":true}), "无线电接收停滞"),
+            ("radio", json!({"concurrentFallback":true}), "并发模式已回退"),
+        ] {
+            let mut other = s.clone();
+            other[key] = value;
+            assert_eq!(analysis(&other)["observed"], expected);
+            assert!(bluetooth_failed_start(&other));
+        }
         s["unix_ms"] = json!(2000);
         s["trace"] = json!([[1900,"airdrop","declined",0,1]]);
         assert_eq!(analysis(&s)["observed"], "发送请求被拒绝");
