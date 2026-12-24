@@ -1785,13 +1785,13 @@ uint32_t QcaMonSession::oldest_mgmt_inflight_age_ms(uint64_t now_ms) const {
   return oldest;
 }
 
-bool QcaMonSession::submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const uint8_t> frame,
-                                         uint32_t freq_mhz, std::string &error,
-                                         const TxSendParams *tx_params,
-                                         uint32_t *desc_id_out) {
+MgmtTxResult QcaMonSession::submit_mgmt_tx_ex(PostReadyContext &ctx,
+                                              std::span<const uint8_t> frame, uint32_t freq_mhz,
+                                              std::string &error, const TxSendParams *tx_params,
+                                              uint32_t *desc_id_out) {
   if (!_mgmt_tx_buf || frame.empty() || frame.size() > kMgmtSlotBytes) {
     error = "invalid MGMT TX buffer/length";
-    return false;
+    return MgmtTxResult::Reject;
   }
   /* Scan for a genuinely free DMA slot; NEVER forcibly overwrite an unconfirmed slot on
    * timeout, because WCN7850 firmware does not bound DMA read completion to 500 ms. */
@@ -1803,7 +1803,7 @@ bool QcaMonSession::submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const 
   }
   if (scanned >= kMgmtSlots) {
     error = "MGMT TX ring full";
-    return false;
+    return MgmtTxResult::Busy;
   }
   /* WCN7850 FW echoes a 16-bit desc_id in WMI_MGMT_TX_COMPLETION; stay in 1..65535 with
    * (desc_id % kMgmtSlots) == slot so completion lookup stays O(1). */
@@ -1824,11 +1824,11 @@ bool QcaMonSession::submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const 
       build_wmi_mgmt_tx(cmd, sizeof(cmd), 0u, cur_id, pa, frame, freq_mhz, tx_params);
   if (clen == 0u) {
     error = "build_wmi_mgmt_tx failed";
-    return false;
+    return MgmtTxResult::Reject;
   }
   if (!ctx.send_wmi(kWmiCmdMgmtTxSend, cmd, clen, "MGMT_TX_SEND")) {
     error = "MGMT_TX_SEND failed" + ctx.diag_suffix();
-    return false;
+    return MgmtTxResult::Busy;
   }
   _mgmt_slot_busy[slot] = true;
   _mgmt_slot_id[slot] = cur_id;
@@ -1837,7 +1837,15 @@ bool QcaMonSession::submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const 
   _mgmt_cur = (slot + 1u) % kMgmtSlots;
   if (desc_id_out) *desc_id_out = cur_id;
   ++_mgmt_inflight;
-  return true;
+  return MgmtTxResult::Ok;
+}
+
+bool QcaMonSession::submit_mgmt_tx_async(PostReadyContext &ctx, std::span<const uint8_t> frame,
+                                         uint32_t freq_mhz, std::string &error,
+                                         const TxSendParams *tx_params,
+                                         uint32_t *desc_id_out) {
+  return submit_mgmt_tx_ex(ctx, frame, freq_mhz, error, tx_params, desc_id_out) ==
+         MgmtTxResult::Ok;
 }
 
 bool QcaMonSession::send_mgmt_tx(PostReadyContext &ctx, std::span<const uint8_t> frame,

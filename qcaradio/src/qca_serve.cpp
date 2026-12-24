@@ -177,6 +177,10 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
         ServeQueuedTx rq{};
         rq.frame.assign(aresp, aresp + rlen);
         rq.enqueued_ms = now_ms;
+        rq.deadline_ms = now_ms + kRxBaTimeoutMs;
+        rq.require_peer = e.peer;
+        rq.require_peer_gen = e.peer_gen;
+        rq.require_peer_ready = false;
         queue_mgmt_front(std::move(rq));
       }
       if (log) {
@@ -201,8 +205,10 @@ uint32_t process_pending_rx_ba(PostReadyContext &ctx, QcaDpTxSession &dptx,
         ServeQueuedTx rq{};
         rq.frame.assign(aresp, aresp + rlen);
         rq.enqueued_ms = now_ms;
+        rq.deadline_ms = e.ts_ms + kRxBaTimeoutMs;
         rq.require_peer = e.peer;
         rq.require_peer_gen = e.peer_gen;
+        rq.require_peer_ready = true;
         queue_mgmt_front(std::move(rq));
       }
       if (log) {
@@ -224,21 +230,39 @@ uint32_t drain_mgmt_tx_queue(PostReadyContext &ctx, QcaMonSession &mon, const Qc
                              uint32_t &dropped_out, uint32_t &stale_dropped_out,
                              const LogFn &log) {
   uint32_t sent = 0u;
+  const uint64_t now_ms = ctx.bus.now_ms();
   auto has_credits = [&]() -> bool { return !ctx.wmi_credits || ctx.wmi_credits() > 0u; };
   while (sent < max_send && !mgmt_tx_q.empty() && has_credits()) {
-    ServeQueuedTx q = std::move(mgmt_tx_q.front());
-    mgmt_tx_q.pop_front();
-    if (q.require_peer_gen != 0u &&
-        (!dptx || dptx->ready_peer_gen(q.require_peer) != q.require_peer_gen)) {
+    const ServeQueuedTx &front = mgmt_tx_q.front();
+    if (front.require_peer_gen != 0u) {
+      const uint64_t cur_gen =
+          !dptx ? 0u
+                : (front.require_peer_ready ? dptx->ready_peer_gen(front.require_peer)
+                                            : dptx->active_peer_gen(front.require_peer));
+      if (cur_gen != front.require_peer_gen) {
+        mgmt_tx_q.pop_front();
+        ++stale_dropped_out;
+        emit(log, "radio: serve: dropped stale RX ADDBA-RESP (peer disconnected/rebuilt)");
+        continue;
+      }
+    }
+    if (front.deadline_ms != 0u && now_ms >= front.deadline_ms) {
+      mgmt_tx_q.pop_front();
       ++stale_dropped_out;
-      emit(log, "radio: serve: dropped stale RX ADDBA-RESP (peer disconnected/rebuilt)");
+      emit(log, "radio: serve: dropped expired RX ADDBA-RESP (past deadline)");
       continue;
     }
     std::string terr;
     uint32_t did = 0u;
-    if (mon.submit_mgmt_tx_async(ctx, q.frame, 0u, terr, nullptr, &did)) {
+    const MgmtTxResult res = mon.submit_mgmt_tx_ex(ctx, front.frame, 0u, terr, nullptr, &did);
+    if (res == MgmtTxResult::Ok) {
+      mgmt_tx_q.pop_front();
       ++sent;
+    } else if (res == MgmtTxResult::Busy) {
+      /* MGMT TX ring full or WMI transport temporarily busy: preserve front frame for retry. */
+      break;
     } else {
+      mgmt_tx_q.pop_front();
       ++dropped_out;
       if (dropped_out <= 5u) emit(log, "radio: serve: tx drop: " + terr);
     }
@@ -712,16 +736,18 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   auto rebuild_vdev = [&](const std::array<uint8_t, 6> &mac, const char *why,
                           std::string &rerr) -> bool {
     for (PendingRxBaEntry &e : pending_rx_ba) e.valid = false;
+    for (InflightUc &uc : uc_inflight) uc.valid = false;
     uc_retries.clear();
     data_tx_q.clear();
     dp_noack_streak = 0u;
     dp_stuck_warned = false;
-    if (dp_tx_on && !dptx.reset_peer(ctx, why, log)) {
+    if (dp_tx_on && !dptx.reset_peer(ctx, why, log, [&]() { mon.poll(ctx, {}, log); })) {
       rerr = "DP TX peers or inflight DMA slots did not drain cleanly (infl=" +
              std::to_string(dptx.stats().inflight) + "); hardware reset required";
       return false;
     }
     mon.teardown(ctx, log);
+    uc_retries.clear();
     mon.clear_vdev_fault();
     if (!mon.setup_vdev(ctx, cur_channel.load(), vtype, mac, kAwdlBssid,
                         false /* DBS already configured */, false /* promisc */,
@@ -940,12 +966,14 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       }
     }
     if (!dp_hold_data && data_infl < max_data_inflight && wmi_credits() > 0u && !data_tx_q.empty()) {
-      ServeQueuedTx q = std::move(data_tx_q.front());
-      data_tx_q.pop_front();
-      const TxSendParams *tp = q.has_txp ? &q.txp : nullptr;
+      const ServeQueuedTx &front = data_tx_q.front();
+      const TxSendParams *tp = front.has_txp ? &front.txp : nullptr;
       std::string terr;
       uint32_t did = 0;
-      if (mon.submit_mgmt_tx_async(ctx, q.frame, 0u, terr, tp, &did)) {
+      const MgmtTxResult mres = mon.submit_mgmt_tx_ex(ctx, front.frame, 0u, terr, tp, &did);
+      if (mres == MgmtTxResult::Ok) {
+        ServeQueuedTx q = std::move(data_tx_q.front());
+        data_tx_q.pop_front();
         ++tx_sub;
         ++tx_data_sub;
         ++did_tx;
@@ -966,7 +994,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
           uc.txp = q.txp;
           uc.frame = std::move(q.frame);
         }
-      } else {
+      } else if (mres == MgmtTxResult::Reject) {
+        data_tx_q.pop_front();
         ++tx_drop;
         if (tx_drop <= 5u) emit(log, "radio: serve: tx drop: " + terr);
       }
@@ -1152,7 +1181,8 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
       log(sb);
     }
     const bool has_immediate_queue_work = !mgmt_tx_q.empty() || !data_tx_q.empty();
-    const bool has_pending_inflight = dp_tx_on && dptx.stats().inflight > 0u;
+    const bool has_pending_inflight =
+        (dp_tx_on && dptx.stats().inflight > 0u) || mon.mgmt_inflight() > 0u;
     const uint64_t next_retry_due_ms = uc_retries.empty() ? 0u : uc_retries.front().due_ms;
     const ServeWaitDecision wait_dec =
         decide_serve_wait(poll_work, tx_reqs, did_tx, has_immediate_queue_work,
@@ -1183,7 +1213,7 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
   if (reader.joinable()) reader.join();
   pipe.drop_client();
   if (ok) {
-    if (dp_tx_on) dptx.teardown(ctx, log);
+    if (dp_tx_on) dptx.teardown(ctx, log, [&]() { mon.poll(ctx, {}, log); });
     mon.teardown(ctx, log);
   }
   if (log) {
