@@ -14,7 +14,13 @@ jobs:
       - run: npm install --ignore-scripts --no-save playwright-core@1.55.0
       - name: Check production gates and render the two public views
         run: |
-          curl -sS -D - -o /dev/null --retry 2 --max-time 18 https://nekodrop.studiozhe.com/feedback/ || true
+          node --input-type=module <<'JS'
+          const root='https://nekodrop.studiozhe.com/api/feedback/'
+          for(const op of ['status','list','detail','me','submit']){
+            const res=await fetch(root+op,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+            console.log('empty request',op,res.status,res.headers.get('cf-mitigated'),res.headers.get('content-type'))
+          }
+          JS
           node --input-type=module <<'JS'
           import { chromium } from 'playwright-core'
           import { strict as assert } from 'node:assert'
