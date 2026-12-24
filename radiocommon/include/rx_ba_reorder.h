@@ -30,8 +30,11 @@ public:
    * may have ended it, or numbered on from elsewhere, while we were away). */
   static constexpr uint64_t kIdleResyncUs = 5000000; /* 5 s */
   static constexpr size_t kMaxSessions = 8;
-  /* How far behind the window start a skipped frame may still come in. */
-  static constexpr uint16_t kLateSpan = 1024;
+  /* How far behind the window start a skipped frame may still come in.
+   * Keep <= kMaxWin (and clamped to s->win_size) so a retransmitted duplicate
+   * of an already-emitted late frame stays inside the duplicate region instead
+   * of exceeding s->win_size and triggering a false backward resync. */
+  static constexpr uint16_t kLateSpan = kMaxWin;
 
   struct BufferedFrame {
     bool present = false;
@@ -81,6 +84,7 @@ public:
     if (!s) return;
     flush_all(*s, emit);
     s->active = false;
+    s->skipped.reset();
   }
 
   /* 802.11 BlockAckReq (type=Control 0x04, subtype=0x80 -> fc0 == 0x84). */
@@ -107,8 +111,8 @@ public:
   template <typename EmitFn>
   bool process(const uint8_t *frame, size_t len, uint8_t channel, int8_t dbm,
                uint64_t now_us, EmitFn &&emit) {
-    /* Only QoS Data frames (type=2, subtype bit 3 set => (fc0 & 0x8c) == 0x88). */
-    if (len < 26 || (frame[0] & 0x8cu) != 0x88u) return false;
+    /* Only QoS Data frames (type=2, subtype=8 => (fc0 & 0xfc) == 0x88; exclude QoS Null 0xc8). */
+    if (len < 26 || (frame[0] & 0xfcu) != 0x88u) return false;
     const uint8_t *src = frame + 10;
     const uint16_t seqctl = static_cast<uint16_t>(frame[22] | (frame[23] << 8));
     const uint16_t seq = static_cast<uint16_t>((seqctl >> 4) & 0x0fffu);
@@ -119,9 +123,10 @@ public:
     const bool idle = s->last_used_us && now_us - s->last_used_us > kIdleResyncUs;
     s->last_used_us = now_us;
     uint16_t diff = seq_diff(seq, s->head_seq);
+    const uint16_t late_span = s->win_size < kLateSpan ? s->win_size : kLateSpan;
 
     if (_deliver_late && !idle && diff >= 2048u && s->skipped.test(seq) &&
-        seq_diff(s->head_seq, seq) <= kLateSpan) {
+        seq_diff(s->head_seq, seq) <= late_span) {
       s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
       _late++;
@@ -159,6 +164,10 @@ public:
       const uint16_t new_head =
           static_cast<uint16_t>((seq - s->win_size + 1u) & 0x0fffu);
       advance_to(*s, new_head, emit);
+      /* Drain consecutive frames starting at new_head so slots[head_seq & 63]
+       * is never left occupied (otherwise buffered reaches win_size and a
+       * subsequent flush_expired() d=1 scan orphans head_seq permanently). */
+      drain_in_order(*s, now_us, emit);
     }
 
     /* Check again in case window shift moved head_seq onto seq. */
@@ -179,7 +188,8 @@ public:
     if (slot.present) {
       /* Stale occupant from an earlier wrap (shouldn't happen, emit safely). */
       emit(slot.data.data(), slot.data.size(), slot.channel, slot.dbm);
-      s->buffered--;
+      slot.present = false;
+      if (s->buffered > 0) s->buffered--;
     }
     slot.present = true;
     slot.seq = seq;
@@ -196,6 +206,12 @@ public:
   void flush_expired(uint64_t now_us, EmitFn &&emit) {
     for (auto &s : _sessions) {
       if (!s.active || s.buffered == 0) continue;
+      /* Defensively drain if head_seq is already buffered so d=1 never orphans d=0. */
+      const auto &head_slot = s.slots[s.head_seq & (kMaxWin - 1u)];
+      if (head_slot.present && head_slot.seq == s.head_seq) {
+        drain_in_order(s, now_us, emit);
+        if (s.buffered == 0) continue;
+      }
       if (now_us < s.oldest_us ||
           now_us - s.oldest_us < nd_reorder_wait(s.buffered, s.win_size)) continue;
       /* Find the nearest occupied slot ahead of head_seq and jump to it. */
@@ -216,6 +232,10 @@ public:
         _timeouts++;
         drain_in_order(s, now_us, emit);
       } else {
+        for (auto &sl : s.slots) {
+          sl.present = false;
+          sl.data.clear();
+        }
         s.buffered = 0;
         s.oldest_us = 0;
       }
@@ -226,6 +246,8 @@ public:
     for (auto &s : _sessions) {
       s.active = false;
       s.buffered = 0;
+      s.oldest_us = 0;
+      s.skipped.reset();
       for (auto &sl : s.slots) {
         sl.present = false;
         sl.data.clear();
@@ -283,6 +305,7 @@ private:
 
   template <typename EmitFn>
   void drain_in_order(Session &s, uint64_t now_us, EmitFn &&emit) {
+    bool drained = false;
     while (s.buffered > 0) {
       auto &slot = s.slots[s.head_seq & (kMaxWin - 1u)];
       if (!slot.present || slot.seq != s.head_seq) break;
@@ -291,8 +314,13 @@ private:
       s.skipped.reset(s.head_seq);
       s.buffered--;
       s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
+      drained = true;
     }
-    s.oldest_us = s.buffered > 0 ? now_us : 0;
+    if (s.buffered == 0) {
+      s.oldest_us = 0;
+    } else if (drained || s.oldest_us == 0) {
+      s.oldest_us = now_us;
+    }
   }
 
   template <typename EmitFn>
