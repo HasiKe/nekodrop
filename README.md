@@ -515,6 +515,12 @@ Donations are dedicated primarily to subsidizing Wi-Fi card purchases for commun
 - **Optional Accounts, Plugins & Distribution**: Optional sign-in features (such as Contacts Only) are strictly opt-in and communicate directly from your local machine to the respective official services; this project does not collect, store, or relay user credentials or transferred files. Third-party plugins, themes, and any binaries distributed outside this repository's official [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) or official website [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/en/) are solely the responsibility of their respective publishers and are unaffiliated with this project.
 - **No Warranty**: nekodrop temporarily takes over your Wi-Fi adapter via a user-mode proxy while running. It is experimental software provided "AS IS" under GPL-2.0 without warranty of any kind, express or implied. You assume all risks of network disruption, system instability, data loss, or compatibility issues arising from its use.
 
+## GitHub Contributors
+
+<a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
+  <img alt="nekodrop · GitHub Contributors" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+</a>
+
 ## Star History
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">

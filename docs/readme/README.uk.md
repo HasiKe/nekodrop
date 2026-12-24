@@ -282,6 +282,12 @@
 - **Опціональні облікові записи, плагіни та джерела завантаження**: Опціональний вхід (наприклад, «Лише для контактів») вмикається добровільно й працює локально напряму з офіційними сервісами; проєкт не збирає, не зберігає й не ретранслює облікові дані чи файли. Сторонні плагіни, теми та будь-які збірки поза офіційними [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) або офіційним сайтом [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) є виключною відповідальністю їхніх авторів і не пов'язані з цим проєктом.
 - **Без гарантій**: Під час роботи nekodrop тимчасово перебирає керування Wi-Fi адаптером через user-mode проксі. Це експериментальне ПЗ, яке надається «як є» (AS IS) за ліцензією GPL-2.0 без жодних гарантій; усі ризики збоїв мережі, нестабільності системи чи втрати даних користувач бере на себе.
 
+## Учасники проєкту на GitHub
+
+<a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
+  <img alt="nekodrop · Учасники проєкту на GitHub" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+</a>
+
 ## Історія зірок
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">

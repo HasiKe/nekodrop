@@ -285,6 +285,12 @@
 - **可選帳號、外掛與分發管道邊界**：「僅限聯絡人」等可選登入功能完全由使用者自願啟用並在本機直連官方服務，本專案不收集、不儲存、不中轉任何帳號憑據或傳輸檔案；第三方外掛、主題以及任何非本倉庫 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 或官方主頁 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 分發的安裝包均由各自發布者獨立負責，與本專案無關。
 - **無擔保與風險自擔**：nekodrop 執行時會透過使用者態代理暫時接管無線網卡，屬於實驗性軟體，依據 GPL-2.0 按「原樣（AS IS）」提供，不提供任何明示或暗示擔保。因安裝、使用或解除安裝本軟體引發的網路中斷、系統異常、資料遺失或相容性風險均由使用者自行承擔。
 
+## GitHub 貢獻者
+
+<a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
+  <img alt="nekodrop · GitHub 貢獻者" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+</a>
+
 ## Star 趨勢
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">

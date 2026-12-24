@@ -529,6 +529,12 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 - **可选账号、插件与分发渠道边界**：「仅限联系人」等可选登录功能完全由用户自愿启用并在本地直连官方服务，本项目不收集、不存储、不中转任何账号凭据或传输文件；第三方插件、主题以及任何非本仓库 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 或官方主页 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 分发的安装包均由各自发布者独立负责，与本项目无关。
 - **无担保与风险自担**：nekodrop 运行时会通过用户态代理临时接管无线网卡，属于实验性软件，依据 GPL-2.0 按「原样（AS IS）」提供，不提供任何明示或暗示担保。因安装、使用或卸载本软件引发的网络中断、系统异常、数据丢失或兼容性风险均由使用者自行承担。
 
+## GitHub 贡献者
+
+<a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
+  <img alt="nekodrop · GitHub 贡献者" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+</a>
+
 ## Star 趋势
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">
