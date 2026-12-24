@@ -27,7 +27,7 @@ jobs:
           cat >> test.mjs <<'JS'
           import { chromium } from 'playwright-core'
           import { existsSync } from 'node:fs'
-          sql.exec('DELETE FROM reports')
+          sql.exec('DELETE FROM reports; DELETE FROM quotas')
           const labels=['双网卡切换后，手机偶尔无法发现电脑','传输结束后没有收到通知','休眠唤醒后蓝牙不可用','接收照片时进度停留在 99%','设备重命名后仍显示旧名称']
           for(const [i,label] of labels.entries()){
             const item={...report,id:String(i).repeat(32),fields:[label],images:[]}
