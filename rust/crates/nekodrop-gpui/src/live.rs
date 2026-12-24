@@ -81,6 +81,8 @@ pub struct Snapshot {
     pub folder: String,
     pub protocols: Vec<String>,
     pub online: bool,
+    // Kept separately from transient errors: another protocol may still be online.
+    pub airdrop_issue: Option<&'static str>,
     pub error: String,
     pub files: Vec<String>,
     pub default_dispatch:Value,
@@ -99,6 +101,7 @@ pub struct Snapshot {
     pub sort_language: String,
     pub identity_revision:u64,
     pub auto_accept: String,
+    pub xiaomi_mode: String,
     pub original_media:bool,
     pub heic:bool,
     pub trusted:Vec<String>,
@@ -298,7 +301,57 @@ fn linked_settings_reload_invalidates_old_edits_and_recovers() {
     assert!(!s.links_invalid && s.link_notice.is_empty());
 }
 
+#[test]
+fn airdrop_identity_notice_survives_retries_until_airdrop_is_ready() {
+    let mut s = Snapshot { online: true, ..Default::default() };
+    let missing = json!({"event":"protocol.failed","protocol":"airdrop",
+        "data":{"reason":nekodrop_core::airdrop_engine::TPM_IDENTITY_INCOMPLETE}});
+    assert!(s.airdrop_failure(&missing));
+    assert_eq!(s.airdrop_issue, Some("aid.tpmIncomplete"));
+    for event in [
+        json!({"protocol":"airdrop","event":"protocol.started"}),
+        json!({"protocol":"airdrop","event":"protocol.stopped"}),
+        json!({"protocol":"quickshare","event":"protocol.event","data":{"event":"ready"}}),
+        json!({"protocol":"localsend","event":"protocol.event",
+            "data":{"event":"fatal","reason":"no_certificate"}}),
+    ] {
+        assert!(!s.airdrop_failure(&event));
+        assert_eq!(s.airdrop_issue, Some("aid.tpmIncomplete"));
+    }
+    assert!(s.airdrop_failure(&json!({"protocol":"airdrop","event":"protocol.event",
+        "data":{"event":"fatal","reason":"no_certificate","detail":"private detail"}})));
+    assert_eq!(s.airdrop_issue, Some("aid.airCertificate"));
+    assert!(s.online);
+    assert!(!s.airdrop_failure(&json!({"protocol":"airdrop","event":"protocol.event",
+        "data":{"event":"ready"}})));
+    assert_eq!(s.airdrop_issue, None);
+}
+
 impl Snapshot {
+    // Consume only identity failures. A spawned process has not yet loaded its
+    // certificate, so wait for the worker's own ready event before clearing.
+    fn airdrop_failure(&mut self, v: &Value) -> bool {
+        use nekodrop_core::airdrop_engine::TPM_IDENTITY_INCOMPLETE;
+        if v["protocol"] != "airdrop" {
+            return false;
+        }
+        let data = &v["data"];
+        match (v["event"].as_str(), data["event"].as_str(), data["reason"].as_str()) {
+            (Some("protocol.failed"), _, Some(TPM_IDENTITY_INCOMPLETE)) => {
+                self.airdrop_issue = Some("aid.tpmIncomplete");
+            }
+            (Some("protocol.event"), Some("fatal"), Some("no_certificate")) => {
+                self.airdrop_issue = Some("aid.airCertificate");
+            }
+            (Some("protocol.event"), Some("ready"), _) => {
+                self.airdrop_issue = None;
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn reload_links(&mut self, value: &Value) {
         let parsed = nekodrop_core::linked_devices::Book::load(value);
         self.links_invalid = parsed.is_none();
@@ -1484,6 +1537,7 @@ async fn run(
                 }
             }
             Input::Frame(ev) => match ev {
+                Ok(v) if s.airdrop_failure(&v) => dirty = true,
                 Ok(v) => match v["event"].as_str().unwrap_or("") {
                     "protocol.log" if v["protocol"] == "airdrop" => {
                         if let Some(line) = v["data"]["line"].as_str().filter(|line| speed_metric(line)) {
@@ -1624,6 +1678,10 @@ async fn run(
                         s.sync_modules(&modules, settings.finder_look);
                         if settings.language != prev_language {
                             L::use_lang(&settings.language);
+                        }
+                        if !settings.discoverable {
+                            // The worker is being removed, so no ready event will follow.
+                            s.airdrop_issue = None;
                         }
                         if !was_enabled && settings.apple_id_on {renewal.retry(std::time::Instant::now());}
                         tr.reconcile(&d.core, &settings);
@@ -1812,6 +1870,11 @@ async fn run(
                     s.sort_language = settings.sort_folder_language.clone();
                     s.contacts = settings.receive == "contacts";
                     s.auto_accept = settings.auto_accept_mode.clone();
+                    s.xiaomi_mode = if settings.xiaomi_mode == "everyone" {
+                        "everyone".to_string()
+                    } else {
+                        "account".to_string()
+                    };
                     s.original_media=settings.media_format=="original";
                     s.heic=settings.auto_convert_heic;
                     s.trusted=settings.always_accept.clone();
