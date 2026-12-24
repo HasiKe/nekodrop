@@ -40,7 +40,7 @@ pub(super) fn shell_display_path(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[cfg(all(test, windows))]
-#[test]
+#[::core::prelude::v1::test]
 fn history_shell_paths_preserve_special_names_and_convert_drive_and_unc() {
     use std::path::Path;
     for (source, expected) in [
@@ -826,7 +826,7 @@ mod history_tests {
         history_visible_range,
     };
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn failed_sent_record_can_retry_but_not_copy() {
         assert_eq!(history_actions(true, true, true), (false, true));
         assert_eq!(history_actions(false, true, true), (false, false));
@@ -834,7 +834,7 @@ mod history_tests {
         assert_eq!(history_actions(false, false, true), (true, false));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn retry_preserves_order_and_directories_after_missing_first_path() {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a.txt");
@@ -853,7 +853,7 @@ mod history_tests {
     // Approximate number of rows visible in one 476 px page (476 / 64 = 7.4375).
     const ONE_PAGE_ROWS: usize = 8;
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_at_top_of_long_list() {
         // 8 intersecting rows plus 2 overscan rows on the leading edge.
         assert_eq!(
@@ -873,7 +873,7 @@ mod history_tests {
         );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_mid_scroll_adds_overscan_on_both_edges() {
         // Ten whole rows scrolled past the top: first visible = 10, last = 18.
         let offset = HISTORY_ROW_STRIDE * 10.;
@@ -884,7 +884,7 @@ mod history_tests {
         assert_eq!(history_visible_range(639., 100), (7, 20));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_bottom_clamps_to_count() {
         let count = 50usize;
         let content_h = history_content_height(count);
@@ -901,7 +901,7 @@ mod history_tests {
         assert_eq!((start, end), (40, 50));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_beyond_end_clamps_to_bottom_window() {
         let max_offset = history_content_height(50) - HISTORY_VIEWPORT_HEIGHT;
         let bottom = history_visible_range(max_offset, 50);
@@ -918,14 +918,14 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_empty_list_is_always_empty() {
         for offset in [0., 1., 640., 100_000., -50., f32::INFINITY, f32::NAN] {
             assert_eq!(history_visible_range(offset, 0), (0, 0));
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_count_smaller_than_one_page_includes_everything() {
         for count in 1..ONE_PAGE_ROWS {
             assert_eq!(history_visible_range(0., count), (0, count));
@@ -939,7 +939,7 @@ mod history_tests {
         assert_eq!(history_visible_range(f32::INFINITY, 5), (0, 5));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_negative_offset_is_treated_as_top() {
         assert_eq!(history_visible_range(-1., 100), (0, 10));
         assert_eq!(history_visible_range(-100_000., 100), (0, 10));
@@ -948,7 +948,7 @@ mod history_tests {
         assert_eq!(history_visible_range(f32::NAN, 100), (0, 10));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_indexes_are_contiguous_unique_and_cover_visible_rows() {
         let count = 100usize;
         let max_offset = (history_content_height(count) - HISTORY_VIEWPORT_HEIGHT).max(0.);
@@ -974,7 +974,7 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_is_monotonic_and_always_clamped() {
         for count in [0usize, 1, 2, 7, 8, 9, 10, 11, 50, 1000] {
             let mut prev = (0usize, 0usize);
@@ -999,7 +999,7 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn row_y_uses_top_padding_and_stride() {
         assert_eq!(history_row_y(0), HISTORY_ROW_TOP);
         assert_eq!(history_row_y(1), HISTORY_ROW_TOP + HISTORY_ROW_STRIDE);
@@ -1018,7 +1018,7 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn content_height_matches_legacy_formula() {
         assert_eq!(history_content_height(0), 20.);
         assert_eq!(history_content_height(1), 84.);
@@ -1037,7 +1037,7 @@ mod history_tests {
 #[cfg(test)]
 mod thumb_tests {
     use super::ThumbDrag;
-    #[test]
+    #[::core::prelude::v1::test]
     fn dragging_scroll_thumb_respects_grab_point_and_clamps_to_track() {
         let drag = ThumbDrag { origin: 105., travel: 300. };
         assert_eq!(drag.offset(0., 900.), 0.);
