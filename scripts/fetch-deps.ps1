@@ -2,13 +2,13 @@
 #   winawdl         radio pipe, RTL8852CE radio, awdld (OWL), Wintun, AirDrop engine (MIT/GPL-2.0/GPL-3.0)
 #   devourer        winawdl's Realtek RTL8852CE user-mode radio library (GPL-2.0)
 #   ForbiddenItlwm  iwlwifi firmware and its licence (GPL-2.0 / Intel redistribution)
-#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE, Intel 9560 (9000-series) and Intel BE200/BE201 firmware and their licences
+#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE, Qualcomm WCN7850, Intel 9560 (9000-series) and Intel BE200/BE201 firmware and their licences
 #   anDrop          its Huawei Share runtime for the optional Huawei Share worker (GPL-3.0)
 #   WirDrop         its Apple ID sign-in (appleid.exe, appleid-anisette.exe) for Contacts Only (MIT)
 #   winlibs MinGW   GCC for awdld
 #   WDK (NuGet)     UMDF headers and tools, only when no WDK is installed
 # Pinned to the versions nekodrop is tested with; the downloads are checked by SHA-256.
-param([switch]$Rtw89Only, [switch]$IwmOnly, [switch]$WirDropOnly)
+param([switch]$Rtw89Only, [switch]$IwmOnly, [switch]$QcaOnly, [switch]$WirDropOnly)
 
 $ErrorActionPreference = 'Stop'
 $tp = Join-Path (Split-Path $PSScriptRoot -Parent) 'third_party'
@@ -62,12 +62,32 @@ function Get-IwmFirmware {
   "linux-firmware (Intel 9560 / 9000-series) @ $($lfw.Substring(0, 7))"
 }
 
+$qcaFirmware = @(
+  @('ath12k/WCN7850/hw2.0/ncm865/amss.bin',   'amss.bin',    'FFBCCCBDFB19402B734132544D30C4C6DD940E71FE6C530AC11E9C6F494B3477'),
+  @('ath12k/WCN7850/hw2.0/ncm865/m3.bin',     'm3.bin',      '0E72F44DF7DEFC269FE92DCEA25D4D409046C04B77D41C510C52879B3DFC1055'),
+  @('ath12k/WCN7850/hw2.0/board-2.bin',       'board-2.bin', '6A98237C743D864773A547E81E23F0C6DC721DCD7331926BEE7381E2152E00FD'),
+  @('ath12k/WCN7850/hw2.0/ncm865/Notice.txt', 'Notice.txt',  '515BF4C9D620A87458E4447FE01A0E9BC384D1C3E0037CC4C3D2037B1FF25525')
+)
+function Get-QcaFirmware {
+  $qcaFw = Join-Path $tp 'linux-firmware-wcn7850'
+  New-Item -ItemType Directory -Force $qcaFw | Out-Null
+  foreach ($f in $qcaFirmware) {
+    Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
+             (Join-Path $qcaFw $f[1]) $f[2]
+  }
+  "linux-firmware (Qualcomm WCN7850) @ $($lfw.Substring(0, 7))"
+}
+
 if ($Rtw89Only) {
   Get-Rtw89Firmware
   return
 }
 if ($IwmOnly) {
   Get-IwmFirmware
+  return
+}
+if ($QcaOnly) {
+  Get-QcaFirmware
   return
 }
 
@@ -169,6 +189,9 @@ Get-Rtw89Firmware
 
 # Intel Wireless-AC 9560 (9000-series, 8086:A370) API 46 firmware and licence.
 Get-IwmFirmware
+
+# Qualcomm WCN7850 (FastConnect 7800 / NCM865) firmware and notice from the same pinned linux-firmware commit.
+Get-QcaFirmware
 
 # Intel BE200 (GL/FM) API 100 and BE201 (Bz/FM) API 107 firmware (embeds PNVM in TLV 74).
 $be200Fw = Join-Path $tp 'linux-firmware-iwlwifi-be200'

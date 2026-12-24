@@ -196,6 +196,7 @@
 | **Realtek** | `devourer` | RTL8821CU · USB<br><sub>0BDA:C820 · MI_02</sub> | 按需 · USB | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599)</sub> |
 | **Realtek** | `devourer` | RTL8811CU · USB<br><sub>0BDA:C811</sub> | 按需 · USB | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614)</sub> |
 | **Intel** | `iwmradio` | AC 9560 · Jefferson Peak<br><sub>8086:A370</sub> | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>实验性按需，社区有双向记录，仅 A370。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659)</sub> |
+| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0F7105B</sub> | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。 [#670](https://github.com/zheznanohana/nekodrop/issues/670)</sub> |
 
 **[网卡等级与实测依据 ↗](https://nekodrop.studiozhe.com/cards/?lang=zh-CN)** · 已适配 / 适配中 / 暂未适配 · 2026-12-22
 

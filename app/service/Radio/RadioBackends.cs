@@ -18,7 +18,7 @@ namespace NekoDrop.Service;
  */
 
 /// <summary>Who makes the card; one backend each.</summary>
-public enum RadioVendor { Intel, MediaTek, Realtek }
+public enum RadioVendor { Intel, MediaTek, Realtek, Qualcomm }
 
 /// <summary>Chip families: each has exactly one chip module (adapter).</summary>
 public enum ChipKind
@@ -48,6 +48,8 @@ public enum ChipKind
     Mt792x,
     /// <summary>MediaTek MT7927 / AMD RZ738: nekodrop-radio-mt.exe --mt7927 (MT7925 path, MT7927 rings and bands). On demand.</summary>
     Mt7927,
+    /// <summary>Qualcomm WCN7850 / FastConnect 7800: nekodrop-radio-qca.exe (qcaradio/). On-demand AWDL VHT80.</summary>
+    QcaWcn7850,
 }
 
 /// <summary>What a card's start needs. Chip modules adapt it; the vendor backend turns it into a command line.</summary>
@@ -69,6 +71,8 @@ public sealed record RadioStart(AdapterProfile Profile, int Channel, string Coun
     public int Width { get; init; } = Channel <= 14 ? 20 : 80;
     /// <summary>Set by a chip module that narrowed the start: awdld must not advertise HE80.</summary>
     public bool AwdlHe80Off { get; init; }
+    /// <summary>Specific PnP device instance ID to bind end-to-end when launching the radio daemon.</summary>
+    public string? InstanceId { get; init; }
 
     /// <summary>A country the firmware can use: two letters, not "ZZ" (unknown) or "00" (world).</summary>
     public string? FirmwareCountry => Country is { Length: 2 } c && c != "ZZ" && c != "00" ? c : null;
@@ -182,6 +186,7 @@ public static class RadioBackends
         [RadioVendor.Intel] = new(() => new IntelBackend()),
         [RadioVendor.MediaTek] = new(() => new MediaTekBackend()),
         [RadioVendor.Realtek] = new(() => new RealtekBackend()),
+        [RadioVendor.Qualcomm] = new(() => new QualcommBackend()),
     };
 
     public static RadioVendor VendorOf(ChipKind chip) => chip switch
@@ -189,6 +194,7 @@ public static class RadioBackends
         ChipKind.Iwx or ChipKind.Iwm => RadioVendor.Intel,
         ChipKind.Rtl8852 or ChipKind.Rtl8821 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
         ChipKind.Mt7902 or ChipKind.Mt7925 or ChipKind.Mt792x or ChipKind.Mt7927 => RadioVendor.MediaTek,
+        ChipKind.QcaWcn7850 => RadioVendor.Qualcomm,
         _ => throw new NotSupportedException($"no vendor for chip {chip}"),
     };
 

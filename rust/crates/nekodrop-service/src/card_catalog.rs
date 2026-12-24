@@ -24,10 +24,15 @@ const REALTEK_PROVIDERS: &[&str] = &["Realtek"];
 const TPLINK_USB_PROVIDERS: &[&str] = &["Realtek", "TP-Link"];
 const MEDIATEK_PROVIDERS: &[&str] = &["MediaTek"];
 const MTK_RADIO_PROVIDERS: &[&str] = &["MediaTek", "AMD"];
+const QUALCOMM_PROVIDERS: &[&str] = &["Qualcomm"];
 
 const AX201_SOF_HR_ID: &str = r"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
 const AX201_SOF_HR_7A70_ID: &str = r"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
 const E440_GF_SUBSYS_ID: &str = r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086";
+/// Verified Qualcomm WCN7850 board (MSI MS-7E59 / NCM865). Automatic takeover
+/// is restricted to this subsystem until other OEM boards have verified BDFs
+/// and qcwlan restore results.
+pub const WCN7850_VERIFIED_SUBSYS_ID: &str = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B";
 /// 8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).
 const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
     r"PCI\VEN_8086&DEV_A840&SUBSYS_00908086",
@@ -59,6 +64,7 @@ pub enum ChipKind {
     Mt7925,
     Mt7927,
     Mt792x,
+    QcaWcn7850,
     Plugin,
 }
 
@@ -76,6 +82,7 @@ impl ChipKind {
         ChipKind::Mt7925,
         ChipKind::Mt7927,
         ChipKind::Mt792x,
+        ChipKind::QcaWcn7850,
     ];
 }
 
@@ -174,6 +181,14 @@ impl AdapterCapabilities {
         supports_fast_send: false,
         supports_aggregate: false,
         min_bar_bytes: 0x100000,
+        station_on_24ghz: true,
+    };
+    /// Qualcomm WCN7850 (FastConnect 7800, 17CB:1107): 2 MiB BAR0, on-demand AWDL VHT80.
+    pub const QCA_WCN7850: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0x200000,
         station_on_24ghz: true,
     };
     pub const MT7902: Self = Self {
@@ -453,6 +468,23 @@ pub fn ax211_sc_profile() -> AdapterProfile {
         INTEL_PROVIDERS,
         None,
     )
+}
+
+/// Diagnostic-only inactive profile for unverified Qualcomm WCN7850 (`17CB:1107`) OEM boards
+/// other than verified `SUBSYS_E0F7105B`. Keeps `qcwlan` untouched and reports the unsupported board.
+pub fn qca_wcn7850_unverified_profile() -> AdapterProfile {
+    let mut profile = pcie(
+        "17CB",
+        "1107",
+        "Qualcomm",
+        "WCN7850 (unsupported OEM board; keep qcwlan)",
+        ChipKind::QcaWcn7850,
+        AdapterCapabilities::QCA_WCN7850,
+        QUALCOMM_PROVIDERS,
+        None,
+    );
+    profile.active = false;
+    profile
 }
 
 /// Whether `profile` is the BE211 (WH radio), not the AX211 that shares `8086:E440`.
@@ -750,6 +782,17 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             MTK_RADIO_PROVIDERS,
             None,
         ),
+        // Qualcomm WCN7850 / FastConnect 7800 (1)
+        pcie(
+            "17CB",
+            "1107",
+            "Qualcomm",
+            "WCN7850 (FastConnect 7800)",
+            ChipKind::QcaWcn7850,
+            AdapterCapabilities::QCA_WCN7850,
+            QUALCOMM_PROVIDERS,
+            None,
+        ),
         // TP-Link RTL8832CU (USB, C8852C die): WinUSB, on-demand only, no register BAR (1)
         AdapterProfile {
             vendor_id: "2357".to_string(),
@@ -913,6 +956,14 @@ pub fn classify_instance_id_with_plugins(
             // CardCatalog.Classify in C#. Both are taken now: the Sc/WH port is
             // in this build, so the card no longer has to be refused here.
             return Some(ax211_sc_profile());
+        }
+        if bus == RadioBus::Pci && vendor == "17CB" && device == "1107" {
+            if matches_prefix_id(instance_id, WCN7850_VERIFIED_SUBSYS_ID) {
+                return builtin_profiles()
+                    .into_iter()
+                    .find(|p| p.chip == ChipKind::QcaWcn7850);
+            }
+            return Some(qca_wcn7850_unverified_profile());
         }
         if let Some(builtin) = builtin_profiles()
             .into_iter()
@@ -1085,6 +1136,16 @@ pub fn manual_models() -> Vec<ManualModel> {
             vendor_name: "",
         },
         ManualModel {
+            key: "wcn7850",
+            name: "Qualcomm WCN7850 (FastConnect 7800)",
+            vendor_id: "17CB",
+            chip: ChipKind::QcaWcn7850,
+            capabilities: AdapterCapabilities::QCA_WCN7850,
+            vendor_provider_patterns: QUALCOMM_PROVIDERS,
+            bus: RadioBus::Pci,
+            vendor_name: "Qualcomm",
+        },
+        ManualModel {
             key: "rtl8832cu",
             name: "TP-Link RTL8832CU (USB)",
             vendor_id: "2357",
@@ -1134,6 +1195,11 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     if m.chip == ChipKind::Rtw89 && !matches!(d.as_str(), "8922" | "892B") {
         return None;
     }
+    if m.chip == ChipKind::QcaWcn7850
+        && (d != "1107" || !matches_prefix_id(instance_or_hw_id, WCN7850_VERIFIED_SUBSYS_ID))
+    {
+        return None;
+    }
     // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (--mt7925 / --mt7927).
     let chip = if m.chip == ChipKind::Mt7902 && matches!(d.as_str(), "7925" | "0717") {
         ChipKind::Mt7925
@@ -1155,6 +1221,7 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
         match v.as_str() {
             "8086" => "Intel".to_string(),
             "14C3" => "MediaTek".to_string(),
+            "17CB" => "Qualcomm".to_string(),
             _ => "Realtek".to_string(),
         }
     };
@@ -1243,9 +1310,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_43_active_unique_valid_profiles() {
+    fn catalog_has_44_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 43);
+        assert_eq!(profiles.len(), 44);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1526,7 +1593,7 @@ mod tests {
     #[test]
     fn manual_models_and_rules_match_csharp() {
         let models = manual_models();
-        assert_eq!(models.len(), 15);
+        assert_eq!(models.len(), 16);
         let keys: HashSet<_> = models.iter().map(|m| m.key).collect();
         assert_eq!(keys.len(), models.len(), "duplicate manual model keys");
 
@@ -1600,6 +1667,34 @@ mod tests {
         assert!(manual_profile(r"USB\VID_2357&PID_0150", "rtl8852ce").is_none());
         assert!(manual_profile(r"PCI\VEN_10EC&DEV_C852", "qu").is_none());
         assert!(manual_profile(r"PCI\VEN_8086&DEV_2723", "nope").is_none());
+    }
+
+    #[test]
+    fn qca_wcn7850_restricts_takeover_to_verified_subsystem_e0f7105b() {
+        let verified = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1";
+        let p = match_active(verified).expect("verified WCN7850 E0F7105B must be active");
+        assert_eq!(p.chip, ChipKind::QcaWcn7850);
+        assert_eq!(p.vendor_name, "Qualcomm");
+        assert!(p.active);
+        assert_eq!(
+            match_active(r"pci\ven_17cb&dev_1107&subsys_e0f7105b&rev_01\4&1"),
+            Some(p.clone())
+        );
+
+        // Unknown OEM boards and bare VID:DID must stay inactive so qcwlan is kept in place.
+        for unknown in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_110717CB&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107",
+        ] {
+            let diag = classify_instance_id(unknown).expect("unknown WCN7850 board must still classify for diagnostics");
+            assert!(!diag.active, "{unknown} must not be active");
+            assert!(diag.family_name.contains("unsupported OEM board"), "{unknown}: {}", diag.family_name);
+            assert!(match_active(unknown).is_none(), "{unknown} must not be taken over automatically");
+            assert!(manual_profile(unknown, "wcn7850").is_none(), "{unknown} must not match manual wcn7850");
+        }
+        assert!(manual_profile(verified, "wcn7850").is_some());
+        assert!(manual_profile(r"PCI\VEN_17CB&DEV_1103&SUBSYS_E0F7105B", "wcn7850").is_none());
     }
 
     #[test]

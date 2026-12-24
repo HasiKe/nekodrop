@@ -230,7 +230,7 @@ fn cmd_verify_manifests(root: &Path) -> ExitCode {
     let mut errors = 0usize;
     let mut radio_ok = 0usize;
     let mut manifest_pci_ids: BTreeSet<(String, String)> = BTreeSet::new();
-    for dir in ["iwxradio", "iwmradio", "mtradio", "mtkradio", "rtw89radio"] {
+    for dir in ["iwxradio", "iwmradio", "mtradio", "mtkradio", "rtw89radio", "qcaradio"] {
         let p = root.join(dir).join("radio.json");
         match std::fs::read_to_string(&p)
             .map_err(|e| e.to_string())

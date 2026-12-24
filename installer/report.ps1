@@ -100,7 +100,7 @@ $WifiChips = @{
   # Qualcomm (Linux ath11k/ath12k) and Qualcomm Atheros (ath10k/ath9k).
   '17CB:1101' = @('qcom', 'Qualcomm QCA6390')
   '17CB:1103' = @('qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)')
-  '17CB:1107' = @('qcom', 'Qualcomm WCN7850 (FastConnect 7800)')
+  '17CB:1107' = @('qcom-unverified', 'Qualcomm WCN7850 (FastConnect 7800)')
   '168C:003E' = @('qcom', 'Qualcomm Atheros QCA6174')
   '168C:0042' = @('qcom', 'Qualcomm Atheros QCA9377')
   '168C:0036' = @('qcom', 'Qualcomm Atheros QCA9565')
@@ -133,6 +133,8 @@ $WifiKinds = @{
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in Realtek devourer backend: RTL8821CE/RTL8822CE/RTL8852BE/RTL8852CE)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
+  'supported-qca' = @('supported by nekodrop (on-demand AirDrop, built-in Qualcomm WCN7850 backend; verified board E0F7105B)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Uses exact BDF bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255.')
+  'qcom-unverified' = @('not supported: unverified Qualcomm WCN7850 OEM board (keeping qcwlan)', 'Automatic takeover is currently restricted to verified subsystem E0F7105B. Keep Qualcomm qcwlan in place on other OEM boards until an exact BDF and hand-back are verified.')
   'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
   'intel-old'     = @('not supported: an older Intel generation that needs a separate radio driver', 'Adding its ID is not enough, so nekodrop has no plan for it. An Intel AX200 or AX210 works if the laptop accepts another card.')
@@ -142,7 +144,7 @@ $WifiKinds = @{
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
   'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
-  'qcom'          = @('not supported: Qualcomm', 'No user-mode Windows driver exists for Qualcomm Wi-Fi yet.')
+  'qcom'          = @('not supported: Qualcomm', 'Among Qualcomm chips, nekodrop currently has built-in support for WCN7850 (17CB:1107) only.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
   'usb'           = @('not supported: USB adapter', 'nekodrop drives PCIe cards only.')
   'other'         = @('not supported: unrecognized wireless adapter', '')
@@ -190,6 +192,10 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     # A840 on these subsystems is an AX211 (GF radio), not a BE201 (#383).
     elseif ($id -match '^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Wi-Fi 6E, CNVi)' }
     elseif ($id -match '^PCI\\VEN_8086&DEV_E440&SUBSYS_00948086(?=&|\\|$)') { $kind = 'supported'; $chip = 'Intel AX211 (Panther Lake GF)' }
+    elseif ($vendor -eq '17CB' -and $device -eq '1107') {
+      if ($id -match '^PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B(?=&|\\|$)') { $kind = 'supported-qca'; $chip = 'Qualcomm WCN7850 (FastConnect 7800, E0F7105B)' }
+      else { $kind = 'qcom-unverified'; $chip = 'Qualcomm WCN7850 (unverified OEM board)' }
+    }
     elseif (Test-UnportedBe211 $id $FriendlyName) { $kind = 'intel-be211'; $chip = 'Intel BE211 (Wi-Fi 7, CNVi)' }
     elseif ($WifiChips.ContainsKey($key)) { $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1] }
     elseif ($vendor -eq '8086' -and $SupportedIntelIds -contains $device) { $kind = 'supported'; $chip = 'Intel Wi-Fi 6/6E' }
@@ -567,6 +573,8 @@ if ($SelfTest) {
     @('PCI\VEN_14C3&DEV_7663&SUBSYS_766314C3\4&1', 'mtk', 'MediaTek MT7663'),
     @('PCI\VEN_14C3&DEV_7902&SUBSYS_790214C3\4&1', 'supported-mtk', 'MediaTek MT7902'),
     @('PCI\VEN_17CB&DEV_1103&SUBSYS_010817CB\4&1', 'qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1', 'supported-qca', 'Qualcomm WCN7850 (FastConnect 7800, E0F7105B)'),
+    @('PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&1', 'qcom-unverified', 'Qualcomm WCN7850 (unverified OEM board)'),
     @('PCI\VEN_168C&DEV_003E&SUBSYS_3212144F\4&1', 'qcom', 'Qualcomm Atheros QCA6174'),
     @('PCI\VEN_14E4&DEV_43A0&SUBSYS_0000106B\4&1', 'bcm', 'Broadcom BCM4360'),
     @('USB\VID_2357&PID_0150\00E04C000001', 'supported-rtl-usb', 'TP-Link RTL8832CU (USB)'),
@@ -624,6 +632,12 @@ if ($SelfTest) {
   if ($rtw89Card.Status -notmatch 'on-demand' -or $rtw89Card.Status -notmatch 'RTL8922AE') { $fail += "10EC:8922 status missing on-demand/RTL8922AE: $($rtw89Card.Status)" }
   $iwmCard = Classify-WifiCard 'PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&1'
   if ($iwmCard.Status -notmatch 'on-demand' -or $iwmCard.Status -notmatch 'experimental') { $fail += "8086:A370 status missing on-demand/experimental: $($iwmCard.Status)" }
+  $qcaCard = Classify-WifiCard 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1'
+  if ($qcaCard.Status -notmatch 'on-demand' -or $qcaCard.Status -notmatch 'WCN7850') { $fail += "17CB:1107 status missing on-demand/WCN7850: $($qcaCard.Status)" }
+  $qcaVerified = [pscustomobject]@{ InstanceId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1'; FriendlyName = 'Qualcomm FastConnect 7800' }
+  $qcaUnverified = [pscustomobject]@{ InstanceId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01\4&2'; FriendlyName = 'Qualcomm FastConnect 7800' }
+  if ($null -ne (Select-SupportedWifiCard @($qcaUnverified))) { $fail += 'unverified 17CB:1107 OEM board was selected as supported' }
+  if ((Select-SupportedWifiCard @($qcaUnverified, $qcaVerified)) -ne $qcaVerified) { $fail += 'expected verified E0F7105B board to be selected over unverified 17CB:1107' }
   foreach ($d in $SupportedIntelIds) {
     $kind = if ($d -eq 'A840') { 'intel-be-exp' } else { 'supported' }
     $id = if ($d -eq 'E440') { 'PCI\VEN_8086&DEV_E440&SUBSYS_00948086' } else { "PCI\VEN_8086&DEV_$d" }
@@ -972,7 +986,7 @@ function Wireless-Summary($dev) {
   $hw = if ($c.Bus -and $c.HardwareId -and $c.HardwareId -ne $c.Bus) { "$($c.Bus)\$($c.HardwareId)" } else { $c.HardwareId }
   return "$(Dev-Name $dev) (``$(Redact $hw)``): $($c.Chip), $($c.Status)"
 }
-$procs = @('nekodrop-radio', 'nekodrop-radio-iwm', 'nekodrop-radio-rtl', 'nekodrop-radio-rtw89', 'nekodrop-radio-mt', 'nekodrop-radio-mtk', 'awdld', 'nekodrop', 'nekodrop-service-rs', 'NekoDropService') | ForEach-Object {
+$procs = @('nekodrop-radio', 'nekodrop-radio-iwm', 'nekodrop-radio-rtl', 'nekodrop-radio-rtw89', 'nekodrop-radio-qca', 'nekodrop-radio-mt', 'nekodrop-radio-mtk', 'awdld', 'nekodrop', 'nekodrop-service-rs', 'NekoDropService') | ForEach-Object {
   $p = Get-Process $_ -ErrorAction SilentlyContinue
   if ($p) { "$_ (running)" } else { "$_ (not running)" }
 }
@@ -987,7 +1001,7 @@ $engineStatus = try {
 $attempt = @()
 $lastRadio = -1; $lastTake = -1
 for ($i = 0; $i -lt $serviceLog.Count; $i++) {
-  if ($serviceLog[$i] -match 'radio: card 0x|mtkradio: regproxy opened:|mt79\d\d: register proxy open on') { $lastRadio = $i }
+  if ($serviceLog[$i] -match 'radio: card 0x|radio: checkpoint 1 \(bus\):|mtkradio: regproxy opened:|mt79\d\d: register proxy open on') { $lastRadio = $i }
   elseif ($serviceLog[$i] -match 'taking the card from') { $lastTake = $i }
 }
 $start = $lastRadio

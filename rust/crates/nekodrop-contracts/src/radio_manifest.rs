@@ -723,6 +723,7 @@ mod tests {
             ("mtradio", "nekodrop-mtradio", "nekodrop-radio-mt.exe"),
             ("mtkradio", "nekodrop-mtkradio", "nekodrop-radio-mtk.exe"),
             ("rtw89radio", "nekodrop-rtw89radio", "nekodrop-radio-rtw89.exe"),
+            ("qcaradio", "nekodrop-qcaradio", "nekodrop-radio-qca.exe"),
         ];
         for (dir, id, exe) in cases {
             let manifest = repo_manifest(dir);
