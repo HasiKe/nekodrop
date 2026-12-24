@@ -135,13 +135,16 @@ pub fn status(s: &Value, window: Option<&Value>) -> Value {
     json!({"stage":stage,"service_connected":s["service_connected"],"hardwareId":radio["hardwareId"],
         "radio":radio["radio"],"channel":radio["channel"],"mode":radio["effectiveMode"],
         "window":window.map(|w|&w["session"]),"local_airdrop_sent":seen("sent"),"local_airdrop_stored":seen("stored"),
-        "manual":["Verify firmware and AWDL RX in one run log","Confirm peer receipt and open files","Stop AirDrop; confirm Windows Wi-Fi returns","Retest after sleep"]})
+        "manual":["Verify firmware and AWDL RX in one run log","Confirm peer receipt and open files","Stop AirDrop; confirm Windows Wi-Fi returns","Retest after sleep",
+            "multi_peer_switch (if available) — Test A -> B -> A across Apple devices without restarting",
+            "concurrent_channel_relation — Record AP and AWDL channels (same/cross-channel) and Windows background traffic (idle/busy)"]})
 }
 
 pub fn handoff(id: &str) -> Result<Value, &'static str> {
     let mut result = assess(id, true)?;
     result["evidence"] = json!({"commit_and_build_hash":null,"windows_and_driver":null,"peer_and_os":null,
         "radio_ready_channel":null,"awdl_rx":null,"peer_observed_tx":null,"sent":null,"received":null,
+        "multi_peer_switch":null,"concurrent_channel_relation":null,
         "wifi_restored":null,"resume":null,"first_failure":null,"next_owner":null});
     result["instructions"]=json!("Fill only observed evidence for this ID, redact logs, keep unknowns null. No upload. Use prepare_feedback before sharing.");
     Ok(result)
@@ -167,7 +170,17 @@ mod tests {
                 assert_eq!(a["family"], t[2], "{id}")
             }
         }
-        assert!(handoff(r"PCI\VEN_8086&DEV_A370").unwrap()["evidence"]["sent"].is_null());
+        let evidence = &handoff(r"PCI\VEN_8086&DEV_A370").unwrap()["evidence"];
+        assert_eq!(evidence.get("sent"), Some(&Value::Null));
+        let checklist = status(&json!({}), None);
+        for key in ["multi_peer_switch", "concurrent_channel_relation"] {
+            assert_eq!(evidence.get(key), Some(&Value::Null));
+            assert!(checklist["manual"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item.as_str().unwrap().starts_with(key)));
+        }
     }
     #[test]
     fn local_evidence_is_not_peer_verification() {
