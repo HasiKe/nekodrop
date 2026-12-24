@@ -1061,5 +1061,8 @@
   "aid.plusContactKeyClear": "ล้าง",
   "aid.plusContactKeyInvalid": "กรอกรหัสผ่านเฉพาะแอปที่ถูกต้อง",
   "aid.plusContactKeyNeeded": "ยังไม่ได้บันทึกรหัสผ่านเฉพาะแอป ให้กรอกและบันทึกก่อน",
-  "aid.plusContactKeySaveFailed": "บันทึกรหัสผ่านเฉพาะแอปไม่ได้"
+  "aid.plusContactKeySaveFailed": "บันทึกรหัสผ่านเฉพาะแอปไม่ได้",
+  "mta.emptyTitle": "ยังไม่ได้ติดตั้งโมดูลแชร์หรือรีเลย์",
+  "mta.emptyHint": "การติดตั้งนี้เปิดใช้เฉพาะ AirDrop เพิ่ม OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share หรือรีเลย์ในหน้าปลั๊กอิน แล้วเปิดสวิตช์ที่นี่",
+  "mta.openPlugins": "เปิดปลั๊กอิน"
 }
