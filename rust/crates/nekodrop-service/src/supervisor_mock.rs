@@ -13,12 +13,15 @@ struct Sim {
     dirty: bool,
     /// Device restarts until the Windows driver starts.
     code10: u32,
+    // SetupAPI can succeed while the vendor driver reports Code 10.
+    bind_succeeds_but_stopped: bool,
     busy: bool,
     current: Option<WlanNetwork>,
     silent: bool,
     no_gateway: bool,
     restore_fail: bool,
     fail_proxy: bool,
+    no_auto_saved: bool,
     last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
@@ -92,7 +95,10 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn find(&self, _: Option<&str>) -> Option<CardInfo> {
         self.record("find");
-        let proxy = self.state().proxy;
+        let (proxy, failed) = {
+            let m = self.state();
+            (m.proxy, !m.proxy && m.code10 > 0)
+        };
         Some(CardInfo {
             instance_id: "PCI\\mock".into(),
             hardware_id: self.profile.hardware_id(),
@@ -105,8 +111,8 @@ impl HardwareBackend for MockHardwareBackend {
             inf_path: if proxy { "proxy.inf" } else { "vendor.inf" }.into(),
             provider: "vendor".into(),
             network_interface_id: Some(Uuid::nil()),
-            problem: 0,
-            started: true,
+            problem: if failed { 10 } else { 0 },
+            started: !failed,
         })
     }
     fn candidates(&self) -> Vec<CardCandidate> {
@@ -125,12 +131,16 @@ impl HardwareBackend for MockHardwareBackend {
         self.record("profiles");
         self.record("radio-state");
         self.record("windows-mac");
+        let (current, no_auto_saved) = {
+            let m = self.state();
+            (m.current.clone(), m.no_auto_saved)
+        };
         Native {
             current_denied: false,
-            current: self.state().current.clone(),
+            current,
             saved: vec![SavedProfile {
                 ssid: "Home".into(),
-                auto_connect: true,
+                auto_connect: !no_auto_saved,
                 passphrase: Some("password".into()),
                 ..Default::default()
             }],
@@ -164,7 +174,7 @@ impl HardwareBackend for MockHardwareBackend {
             return Err("driver bind pending".into());
         }
         m.proxy = false;
-        if m.code10 > 0 {
+        if m.code10 > 0 && !m.bind_succeeds_but_stopped {
             return Err("driver did not start".into());
         }
         Ok(())
@@ -1025,6 +1035,40 @@ fn sleep_wipes_the_card() {
         assert_eq!(s.lock().rt.unclean, !works, "code10={code10}");
     }
 }
+#[cfg(test)]
+#[test]
+fn failed_vendor_start_never_claims_handback_or_reclaims_on_passive_wake() {
+    for dirty in [false, true] {
+        let (s, h, t) = setup(
+            ServiceConfig { mode: NetMode::Concurrent, ..Default::default() },
+            ChipKind::Mt792x,
+        );
+        boot(&s, &h, t);
+        {
+            let mut m = h.state();
+            m.dirty = dirty;
+            m.code10 = 10;
+            m.bind_succeeds_but_stopped = true;
+            m.ops.clear();
+        }
+        s.dispatch(1, &json!({"do": "mode", "mode": "off"}), t + sec(10));
+        s.tick(t + sec(11));
+        {
+            let st = s.lock();
+            assert_eq!(st.state, RadioState::Error);
+            assert!(st.detail.contains("Code 10"));
+            assert!(st.rt.hold && st.rt.retry_at.is_none());
+            assert!(!st.rt.vendor_returned);
+            assert!(!wake_can_start(false, st.rt.hold, false, false, false));
+            assert!(wake_can_start(true, st.rt.hold, false, false, false));
+        }
+        s.tick(t + sec(120));
+        let m = h.state();
+        assert_eq!(m.ops.iter().filter(|op| *op == "restart").count(), if dirty { 1 } else { 2 });
+        assert!(!m.ops.iter().any(|op| op == "restore-wlan" || op == "proxy"));
+    }
+}
+
 /// MT7922/RZ616 can hit Code 10 on hand-back even when the radio stopped cleanly (#598):
 /// hand_back must still restart the device so Windows Wi-Fi recovers.
 #[cfg_attr(test, test)]
@@ -1512,7 +1556,103 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
     }
 }
 
+#[cfg_attr(test, test)]
+fn mt7925_skips_auto_scans_without_auto_connect_networks() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt7925);
+    h.state().no_auto_saved = true;
+    boot(&s, &h, t);
+    // Without any auto_connect saved network, MT7925 must never fire periodic 10 s
+    // full-band scans that break AWDL transfers every 40 s.
+    for sec_off in [25, 45, 75, 115, 165, 225] {
+        s.tick(t + sec(sec_off));
+    }
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "unexpected background scan without auto_connect networks: {:?}",
+        h.state().ops
+    );
+    // Explicit UI Wi-Fi scan still sends a foreground "scan".
+    s.dispatch(1, &json!({"do":"wifi-scan"}), t + sec(230));
+    s.tick(t + sec(230));
+    assert!(
+        h.state().ops.iter().any(|o| o == "scan"),
+        "manual wifi-scan should send foreground scan: {:?}",
+        h.state().ops
+    );
+}
+#[cfg_attr(test, test)]
+fn mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt7925);
+    boot(&s, &h, t);
+    // Boot queued an initial background scan because "Home" has auto_connect=true;
+    // MT7925 must use "scan-bg" so the radio can yield to AirDrop.
+    assert!(
+        h.state().ops.iter().any(|o| o == "scan-bg"),
+        "expected scan-bg on MT7925: {:?}",
+        h.state().ops
+    );
+    h.line("event: scan-interrupted air-drop");
+    s.tick(t + sec(1));
+    assert_eq!(s.snapshot()["scanning"], false);
+    h.state().ops.clear();
+
+    // Immediately after an air-drop yield (and while AirDrop traffic keeps last_use
+    // fresh), the watchdog must NOT spam another scan on the next ticks.
+    s.tick(t + sec(2));
+    s.tick(t + sec(25));
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "scan re-fired too soon after scan-interrupted: {:?}",
+        h.state().ops
+    );
+
+    // Keep AirDrop active across the 30 s window via unicast rx stats.
+    h.line("rx: 100 frames, 10 awdl, 5 addressed to us");
+    s.tick(t + sec(35));
+    h.line("rx: 200 frames, 20 awdl, 50 addressed to us");
+    s.tick(t + sec(40));
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "background scan fired during active AirDrop transfer: {:?}",
+        h.state().ops
+    );
+
+    // Once quiet for >10 s and past the 30 s delay, a backed-off "scan-bg" is allowed
+    // and advances slow_scans so the next automatic scan waits 60 s instead of 30 s.
+    s.tick(t + sec(55));
+    assert!(
+        h.state().ops.iter().any(|o| o == "scan-bg"),
+        "expected scan-bg once AirDrop went idle: {:?}",
+        h.state().ops
+    );
+    assert!(
+        !h.state().ops.iter().any(|o| o == "scan"),
+        "automatic MT7925 scan must never send foreground scan: {:?}",
+        h.state().ops
+    );
+    h.line("event: scan-interrupted air-drop");
+    s.tick(t + sec(56));
+    h.state().ops.clear();
+    // 40 s later is past 30 s but still inside the 60 s backoff window: must not scan.
+    s.tick(t + sec(96));
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "scan fired before 60 s slow_scan backoff expired: {:?}",
+        h.state().ops
+    );
+    // An explicit connect right after scan-interrupted must not treat the interrupted
+    // scan as fresh results; it should trigger a foreground scan.
+    s.dispatch(1, &json!({"do":"wifi-connect","ssid":"Home"}), t + sec(97));
+    s.tick(t + sec(97));
+    assert!(
+        h.state().ops.iter().any(|o| o.starts_with("scan ") || o == "scan"),
+        "explicit connect after scan-interrupted should run foreground scan: {:?}",
+        h.state().ops
+    );
+}
 pub fn selftest() {
+    mt7925_skips_auto_scans_without_auto_connect_networks();
+    mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
     ax201_sof_7a70_adaptive_width();
     qca_wcn7850_board_guard_and_multi_adapter_isolation();
     hold_radio_blocks_ondemand_wake_until_released_or_disconnected();
