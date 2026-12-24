@@ -383,6 +383,11 @@ int main(int argc, char **argv) {
       failures++;
     }
     const CardInfo be201_7740 = cards::select(0x7740, 0x460, 0x00112000);
+    if (!be201_card.be201_interactive_yield || !be201_7740.be201_interactive_yield ||
+        c.be201_interactive_yield) {
+      std::printf("FAIL BE201 interactive yield profile selection\n");
+      failures++;
+    }
     if (!be201_7740.known || !be201_7740.late_listener || be201_7740.tested || !be201_7740.pnvm.empty() ||
         be201_7740.ax210 != be201_card.ax210 || be201_7740.bz != be201_card.bz ||
         be201_7740.integrated != be201_card.integrated || be201_7740.xtal_latency != be201_card.xtal_latency ||
@@ -647,6 +652,11 @@ int main(int argc, char **argv) {
       CHECK(busy, "one page request brings the station back at once");
       for (int i = 0; i < 30; i++, t += 100000) busy = c.tick(t, n); /* 3 s later */
       CHECK(!busy, "the click is served and AWDL gets its bursts back");
+      // Repeated small Windows packets, not one large page request (#695).
+      for (int i = 0; i < 6; ++i, t += 50000) busy = c.tick(t, n += 140);
+      CHECK(busy, "small interactive packets reclaim BE201 airtime");
+      for (int i = 0; i < 70; ++i, t += 50000) busy = c.tick(t, n);
+      CHECK(!busy, "BE201 returns to long bursts after input stops");
     }
     {
       awdl::AddbaRequest r{};

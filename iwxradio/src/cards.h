@@ -30,6 +30,7 @@ struct CardInfo {
    * AWDL listener's MAC 0 exists, so this card creates PHY 0 at start-up and
    * the rest of the listener after the station associates (docs/BE200.md §6). */
   bool late_listener = false;
+  bool be201_interactive_yield = false; /* short AWDL pauses on active Windows TX (#695) */
   bool wait_for_awdl_address = false; /* BE200, and BE201 on Arrow Lake: see IwxDevice::set_address. */
   bool disable_sta_tx_agg = false; /* Keep station ADDBA off independently of the monitor rate. */
   /* Fixed-rate monitor queue only. Sc/WH c102 and Bz/FM c107 assert
@@ -260,6 +261,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.vht_1ss = true;
       c.disable_sta_tx_agg = true;
       c.name = "Intel(R) Wi-Fi 7 BE201 320MHz";
+      c.be201_interactive_yield = true;
       c.tested = false;
       c.late_listener = true;
       c.wait_for_awdl_address = device == 0x7740;

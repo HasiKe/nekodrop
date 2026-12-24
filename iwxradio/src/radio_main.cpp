@@ -743,9 +743,10 @@ int main(int argc, char **argv) {
      * off the AWDL channel during a transfer (Concurrent mode drops to KB/s). */
     const bool pm_yield = late_card || ma;
     const bool yield_capable = ax203 || pm_yield;
-    bool vht_1ss = false, wh = false;
+    bool vht_1ss = false, wh = false, be201_interactive = false;
     if constexpr (std::is_same_v<Dev, IwxDevice>) {
       vht_1ss = dev.vht_single_stream();
+      be201_interactive = dev.card().be201_interactive_yield && !opt.sta_yield_hold;
       wh = dev.card().wh; /* BE211 retry and PM yield policy is independent of NSS. */
     }
     /* Ma keeps Block Ack: declined, the iPhone sent no data frame at all
@@ -2052,8 +2053,11 @@ int main(int argc, char **argv) {
            * the air in 200 ms windows, and after kApHoldUS of quiet the
            * transfer goes back to its 4.5 s bursts. */
           bool ap_busy = false, interactive = false;
-          if (wh) {
-            const bool down = ap_watch.tick(t, sta->rx_bytes());
+          // #695: sustained small outbound packets (e.g. remote input)
+          // must not sit in the FM queue for the entire 4.5 s pause.
+          // Do not let background multicast RX shorten BE201 bursts.
+          if (wh || be201_interactive) {
+            const bool down = wh && ap_watch.tick(t, sta->rx_bytes());
             interactive = click_watch.tick(t, sta->tx_offered_bytes());
             ap_busy = down || interactive;
             if (ap_busy != ap_busy_logged) {
@@ -2072,7 +2076,7 @@ int main(int argc, char **argv) {
           yield.max_pause_us = hold_for_ba ? 15000000ull
                              : ap_busy     ? busy_pause
                                            : yield_max_base;
-          if (wh) {
+          if (wh || be201_interactive) {
             yield.visit_us = ap_busy ? sta_yield::kApBusyVisitUS : 500000ull;
             yield.min_back_us = ap_busy ? sta_yield::kApBusyVisitUS : 500000ull;
           }
