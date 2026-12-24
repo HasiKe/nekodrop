@@ -22,6 +22,10 @@ pub(super) fn shell_display_path(path: &std::path::Path) -> std::path::PathBuf {
         }
         _ => return path.into(),
     };
+    // Do not force extended-length names through the legacy MAX_PATH limit.
+    if candidate.encode_utf16().count() >= 260 {
+        return path.into();
+    }
     if rest.contains('/') || rest.split('\\').any(|part| {
         let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
         part.ends_with(['.', ' '])
@@ -47,6 +51,13 @@ fn history_shell_paths_preserve_special_names_and_convert_drive_and_unc() {
     ] {
         assert_eq!(shell_display_path(Path::new(source)).as_os_str(), expected);
     }
+    // A non-BMP character contributes two UTF-16 units. Drive root is 3.
+    let below = format!(r"C:\{}\{}", "x".repeat(125), "📷".repeat(65));
+    assert_eq!(below.encode_utf16().count(), 259);
+    let extended = format!(r"\\?\{below}");
+    assert_eq!(shell_display_path(Path::new(&extended)), Path::new(&below));
+    let long = format!("{extended}z");
+    assert_eq!(shell_display_path(Path::new(&long)), Path::new(&long));
     for same in [
         r"C:\dir\a.jpg", r"\\server\share\a.jpg", r"\\.\PhysicalDrive0",
         r"\\?\Volume{abc}\file", r"\\?\C:\dir\name.", r"\\?\D:\foo\..\x",
