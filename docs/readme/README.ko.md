@@ -254,12 +254,6 @@
 
 커뮤니티 링크: [LINUX DO](https://linux.do/).
 
-## 기여자
-
-[@ZyphrZero](https://github.com/ZyphrZero) 님이 [AX201 SoF/HR2 변종](../AX201-SOF.md)에서 양방향 AirDrop, 채널 폭 및 Wi-Fi 모드를 실기기 검증했습니다.
-
-[@BaiBaiAi](https://github.com/BaiBaiAi), [@XXD051030](https://github.com/XXD051030), [@GGBond-cer](https://github.com/GGBond-cer), [@DaiJiequn](https://github.com/DaiJiequn), [@sh17632](https://github.com/sh17632), [@YiHoooong](https://github.com/YiHoooong), [@Yanlyn](https://github.com/Yanlyn), [@lincoo2019](https://github.com/lincoo2019), [@CarzyBilly](https://github.com/CarzyBilly), [@Aobing-code](https://github.com/Aobing-code), [@Futaoj](https://github.com/Futaoj), [@Benson5650](https://github.com/Benson5650), [@FaithAluten](https://github.com/FaithAluten), [@CaoLiang114](https://github.com/CaoLiang114), [@LiGonghao3](https://github.com/LiGonghao3), [@Zhanyuanium](https://github.com/Zhanyuanium), [@fysdm](https://github.com/fysdm), [@xiaohei2333](https://github.com/xiaohei2333), [@dddd-zdf](https://github.com/dddd-zdf), [@xiaoyueRX](https://github.com/xiaoyueRX), [@GUOLTAI](https://github.com/GUOLTAI), [@leod86](https://github.com/leod86), [@jebhi](https://github.com/jebhi), [@imReker](https://github.com/imReker), [@mitang-tal](https://github.com/mitang-tal), [@Kaleidoscope-C](https://github.com/Kaleidoscope-C), [@Valtarean](https://github.com/Valtarean), [@projecthorizon993](https://github.com/projecthorizon993), [@luna-kaze](https://github.com/luna-kaze), [@charleszhang309](https://github.com/charleszhang309), [@RayrenSX](https://github.com/RayrenSX), [@konik-yt](https://github.com/konik-yt), [@mihomoQ](https://github.com/mihomoQ), [@eitelkeit0708](https://github.com/eitelkeit0708), [@cute-aaa](https://github.com/cute-aaa), [@TakeruF](https://github.com/TakeruF), [@Anira-Dev](https://github.com/Anira-Dev), [@zero1025](https://github.com/zero1025), [@Windyskr](https://github.com/Windyskr), [@Shigz007](https://github.com/Shigz007), [@puppywang](https://github.com/puppywang), [@yiming564](https://github.com/yiming564), [@Ptnan7](https://github.com/Ptnan7), [@pedestrian139](https://github.com/pedestrian139), [@nyako-cake](https://github.com/nyako-cake), [@J1mmyLau](https://github.com/J1mmyLau) 님과 로그·실기기 피드백을 보내주신 모든 분들께 감사드립니다. 자세한 내용은 [크레딧](../CREDITS.md#contributors).
-
 UI 번역(중국어 번체, 일본어, 한국어, 프랑스어, 스페인어, 러시아어, 우크라이나어)은 [Crowdin](https://crowdin.com/project/nekodrop)에서 협업합니다. 새 문구는 AI가 먼저 채워 미승인 상태로 두므로 원어민의 검토와 개선을 환영합니다.
 
 버그 제보는 [진단 보고서](../SUPPORT.md#reporting-a-problem-the-diagnostic-report)와 함께 [Issues](../../../../issues)에 올려주세요.
@@ -282,7 +276,7 @@ UI 번역(중국어 번체, 일본어, 한국어, 프랑스어, 스페인어, �
 - **선택적 계정, 플러그인 및 배포 경로**: '연락처만' 등 선택적 로그인 기능은 사용자가 직접 활성화하여 로컬 기기에서 공식 서비스로 직접 연결하며, 본 프로젝트는 계정 자격 증명이나 전송 파일을 수집·저장·중계하지 않습니다. 서드파티 플러그인·테마 및 본 저장소의 공식 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 및 공식 웹사이트 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 외부에서 배포된 모든 파일은 각 배포자의 책임이며 본 프로젝트와 무관합니다.
 - **무보증**: nekodrop은 실행 중 사용자 모드 프록시를 통해 Wi-Fi 어댑터를 일시적으로 제어하는 실험적 소프트웨어이며, GPL-2.0에 따라 어떠한 보증도 없이 '있는 그대로(AS IS)' 제공됩니다. 사용으로 인한 네트워크 끊김, 시스템 오류, 데이터 손실 또는 호환성 문제의 책임은 사용자 본인에게 있습니다.
 
-## GitHub 기여자
+## 기여자
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
   <img alt="nekodrop · GitHub 기여자" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
