@@ -112,6 +112,7 @@ public:
   bool set_address(const uint8_t address[6]);
   bool set_sniffer(bool enable);
   bool peer_tx_ba_active(const uint8_t mac[6], uint8_t tid = 0) const;
+  bool peer_tx_ba_amsdu(const uint8_t mac[6], uint8_t tid = 0) const;
   bool peer_rx_ba_active(const uint8_t mac[6], uint8_t tid = 0) const;
 
   /* Second own address (own MAC 1, BSS 1) for the concurrent Wi-Fi station. */
@@ -247,6 +248,7 @@ private:
   bool mcu_set_tx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, uint16_t ssn,
                      uint16_t winsize, bool amsdu, bool enable);
   void snoop_rx_ba(const uint8_t *frame, size_t len);
+  void flush_pending_ba_ops();
   void snoop_tx_ba(const uint8_t *frame, size_t len);
 
   void log(const std::string &msg);
@@ -255,6 +257,7 @@ private:
     bool in_use = false;
     std::array<uint8_t, 6> mac{};
     std::array<bool, 8> tx_ba_active{};
+    std::array<bool, 8> tx_ba_amsdu{};
     std::array<bool, 8> rx_ba_active{};
     bool long_amsdu = false;
     uint64_t long_amsdu_ask_ms = 0; /* when the firmware may be asked (again) */
@@ -281,14 +284,14 @@ private:
       kTxBaTokenBase + static_cast<uint16_t>(kTxBaTokenSlots);
   static constexpr uint64_t kTxTokenTimeoutMs = 300u;
   static constexpr size_t kTxFirstSegBytes = 4092u; /* a TXP segment holds at most 4095 */
-  struct PendingAddba {
-    bool valid = false;
+  using PendingAddba = PendingAddbaEntry;
+  struct PendingBaOp {
+    enum class Kind : uint8_t { EnableTx, DisableRx, DisableTx } kind = Kind::EnableTx;
     std::array<uint8_t, 6> peer_mac{};
     uint8_t tid = 0;
-    uint8_t token = 0;
     uint16_t ssn = 0;
-    bool amsdu = true;
-    uint64_t ts_ms = 0;
+    uint16_t winsize = 0;
+    bool amsdu = false;
   };
   struct DeferredRx {
     std::vector<uint8_t> frame;
@@ -335,8 +338,9 @@ private:
   Ring _rx_data;
 
   std::array<PeerEntry, MT792X_WTBL_RESERVED> _peers{}; /* slots 1..18 */
-  std::array<PendingAddba, 32> _pending_addba{};
-  std::array<PendingAddba, 32> _pending_tx_addba{};
+  std::array<PendingAddbaEntry, 32> _pending_addba{};
+  std::array<PendingAddbaEntry, 32> _pending_tx_addba{};
+  std::deque<PendingBaOp> _pending_ba_ops;
   std::vector<uint8_t> _rx_pkt_buf;
   std::vector<uint8_t> _rx_unpad_buf;
   std::deque<DeferredRx> _deferred_rx;

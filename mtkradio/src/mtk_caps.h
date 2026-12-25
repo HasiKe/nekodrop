@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -187,6 +188,77 @@ inline uint16_t awdl_peer_max_mpdu(const uint8_t *f, size_t len) {
     i += 3 + n;
   }
   return 0;
+}
+
+/* Pending 802.11 ADDBA handshake entry used to correlate ADDBA Responses with
+ * their originating ADDBA Requests so retransmitted/unsolicited responses
+ * cannot reprogram hardware BA with ssn=0. */
+struct PendingAddbaEntry {
+  bool valid = false;
+  std::array<uint8_t, 6> peer_mac{};
+  uint8_t tid = 0;
+  uint8_t token = 0;
+  uint16_t ssn = 0;
+  bool amsdu = true;
+  uint64_t ts_ms = 0;
+};
+
+template <size_t N>
+inline void record_pending_addba(std::array<PendingAddbaEntry, N> &table,
+                                 const uint8_t peer_mac[6], uint8_t tid, uint8_t token,
+                                 uint16_t ssn, bool amsdu, uint64_t ts_ms) {
+  static_assert(N > 0, "pending ADDBA table must be non-empty");
+  if (!peer_mac || tid >= 8) return;
+  size_t match_slot = N;
+  size_t empty_slot = N;
+  size_t oldest_slot = 0;
+  uint64_t oldest_ts = ~0ULL;
+  /* Scan the entire table first so an earlier free slot never causes a
+   * retransmitted ADDBA_REQ to create a duplicate entry alongside an existing
+   * (peer, tid, token) entry. */
+  for (size_t i = 0; i < N; i++) {
+    const auto &e = table[i];
+    if (e.valid && e.tid == tid && e.token == token &&
+        std::memcmp(e.peer_mac.data(), peer_mac, 6) == 0) {
+      match_slot = i;
+      break;
+    }
+    if (!e.valid) {
+      if (empty_slot == N) empty_slot = i;
+      continue;
+    }
+    if (e.ts_ms < oldest_ts) {
+      oldest_ts = e.ts_ms;
+      oldest_slot = i;
+    }
+  }
+  const size_t slot =
+      (match_slot < N) ? match_slot : (empty_slot < N ? empty_slot : oldest_slot);
+  auto &dst = table[slot];
+  dst.valid = true;
+  std::memcpy(dst.peer_mac.data(), peer_mac, 6);
+  dst.tid = tid;
+  dst.token = token;
+  dst.ssn = ssn;
+  dst.amsdu = amsdu;
+  dst.ts_ms = ts_ms;
+}
+
+template <size_t N>
+inline bool consume_pending_addba(std::array<PendingAddbaEntry, N> &table,
+                                  const uint8_t peer_mac[6], uint8_t tid, uint8_t token,
+                                  uint16_t &ssn_out, bool &amsdu_inout) {
+  if (!peer_mac || tid >= 8) return false;
+  for (auto &e : table) {
+    if (e.valid && e.tid == tid && e.token == token &&
+        std::memcmp(e.peer_mac.data(), peer_mac, 6) == 0) {
+      ssn_out = e.ssn;
+      amsdu_inout = amsdu_inout && e.amsdu;
+      e.valid = false;
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace mtk
