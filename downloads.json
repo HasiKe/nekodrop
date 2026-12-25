@@ -1,15 +1,23 @@
 {
-  "updated_at": "2026-12-24T15:01:19Z",
-  "total_downloads": 49503,
-  "active_downloads": 46685,
-  "archived_downloads": 2818,
+  "updated_at": "2026-12-25T03:27:14Z",
+  "total_downloads": 52624,
+  "active_downloads": 49575,
+  "archived_downloads": 3049,
   "releases": [
+    {
+      "tag": "v3.6.7",
+      "name": "v3.6.7 (Preview)",
+      "prerelease": true,
+      "published_at": "2026-12-25T03:27:13Z",
+      "downloads": 0,
+      "archived": false
+    },
     {
       "tag": "v3.6.6",
       "name": "v3.6.6 (Preview)",
       "prerelease": true,
       "published_at": "2026-12-24T15:01:17Z",
-      "downloads": 0,
+      "downloads": 945,
       "archived": false
     },
     {
@@ -17,7 +25,7 @@
       "name": "nekodrop 3.6.5 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-24T10:50:09Z",
-      "downloads": 2290,
+      "downloads": 4079,
       "archived": false
     },
     {
@@ -25,7 +33,7 @@
       "name": "v3.6.4 (Preview)",
       "prerelease": true,
       "published_at": "2026-12-24T08:57:48Z",
-      "downloads": 412,
+      "downloads": 442,
       "archived": false
     },
     {
@@ -33,7 +41,7 @@
       "name": "v3.6.3 (Preview)",
       "prerelease": true,
       "published_at": "2026-12-23T08:30:29Z",
-      "downloads": 2378,
+      "downloads": 2396,
       "archived": false
     },
     {
@@ -41,7 +49,7 @@
       "name": "v3.6.3-alpha (Alpha, testing only)",
       "prerelease": true,
       "published_at": "2026-12-23T07:02:09Z",
-      "downloads": 35,
+      "downloads": 36,
       "archived": false
     },
     {
@@ -49,8 +57,9 @@
       "name": "v3.6.2 (Preview)",
       "prerelease": true,
       "published_at": "2026-12-23T05:52:57Z",
-      "downloads": 225,
-      "archived": false
+      "downloads": 231,
+      "archived": true,
+      "archived_at": "2026-12-25T03:27:14Z"
     },
     {
       "tag": "v3.6.1",
@@ -66,7 +75,7 @@
       "name": "nekodrop 3.6.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-21T08:05:31Z",
-      "downloads": 8759,
+      "downloads": 8781,
       "archived": false
     },
     {
@@ -83,7 +92,7 @@
       "name": "nekodrop 3.5.8 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-20T11:56:45Z",
-      "downloads": 1734,
+      "downloads": 1737,
       "archived": false
     },
     {
@@ -118,7 +127,7 @@
       "name": "nekodrop 3.5.4 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-19T09:46:15Z",
-      "downloads": 1409,
+      "downloads": 1412,
       "archived": false
     },
     {
@@ -153,7 +162,7 @@
       "name": "nekodrop 3.5.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-18T13:05:33Z",
-      "downloads": 1227,
+      "downloads": 1241,
       "archived": false
     },
     {
@@ -161,7 +170,7 @@
       "name": "nekodrop 3.4.4 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-18T11:20:27Z",
-      "downloads": 331,
+      "downloads": 332,
       "archived": false
     },
     {
@@ -194,7 +203,7 @@
       "name": "nekodrop 3.4.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-17T13:36:52Z",
-      "downloads": 1113,
+      "downloads": 1114,
       "archived": false
     },
     {
@@ -210,7 +219,7 @@
       "name": "nekodrop 3.2.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-14T03:37:06Z",
-      "downloads": 5398,
+      "downloads": 5409,
       "archived": false
     },
     {
@@ -242,7 +251,7 @@
       "name": "nekodrop 3.0.8 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-13T03:02:11Z",
-      "downloads": 821,
+      "downloads": 822,
       "archived": false
     },
     {
@@ -250,7 +259,7 @@
       "name": "nekodrop 3.0.3 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-12T13:43:04Z",
-      "downloads": 1164,
+      "downloads": 1180,
       "archived": false
     },
     {
@@ -258,7 +267,7 @@
       "name": "nekodrop 2.9.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-08T11:58:55Z",
-      "downloads": 9759,
+      "downloads": 10018,
       "archived": false
     },
     {
@@ -266,7 +275,7 @@
       "name": "nekodrop 2.8.0 (Stable)",
       "prerelease": false,
       "published_at": "2026-12-07T06:34:39Z",
-      "downloads": 6044,
+      "downloads": 6045,
       "archived": false
     }
   ]
