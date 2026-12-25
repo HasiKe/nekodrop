@@ -7,11 +7,16 @@
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[cfg(any(windows, test))]
+mod advert_health;
 #[cfg(windows)]
 mod ble_peripheral;
 #[cfg(windows)]
 mod bluetooth;
 pub mod crypto;
+mod device_id;
+#[cfg(any(windows, test))]
+mod offer_resend;
 pub mod protocol;
 pub mod selftest;
 pub mod transfer;

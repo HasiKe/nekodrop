@@ -7,6 +7,7 @@ pub mod names;
 pub mod netif;
 pub mod paths;
 pub mod progress;
+pub mod restart_gate;
 pub mod store;
 pub mod time;
 pub mod tuning;

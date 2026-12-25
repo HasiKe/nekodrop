@@ -69,6 +69,7 @@ impl Radio {
  }
  },move||{let _=nudge.try_send(Signal::Nudge);},|line|eprintln!("Quick Share: {line}")));
         q.configure(true, &s.device_name, None, None);
+        q.set_shared_air(s.mta_v1_on || s.mta_on);
         q.set_discoverable(s.discoverable);
         q.set_looking(on);
         self.proxy(core)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
+use nekodrop_transfer::restart_gate::RestartGate;
 use protocol::{LinkKey, Session};
 use std::{
     collections::HashMap,
@@ -474,6 +475,11 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
     let (mut looking, mut visible, mut paused) = (false, false, false);
     let mut retry = Instant::now();
     let mut health_check = Instant::now();
+    let mut advert_gate = RestartGate::new(
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+        Duration::from_secs(60),
+    );
     loop {
         let now = Instant::now();
         // WinRT can retain an aborted watcher/provider after Bluetooth recovers.
@@ -493,7 +499,10 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                     p.AdvertisementStatus() == Ok(GattServiceProviderAdvertisementStatus::Aborted)
                 })
             });
-            if restart_advertising(aborted, recv.pending.is_some(), recv.active.is_some()) {
+            // Each start interrupts the other advertisers, so repeated ones back off (#735).
+            let restart =
+                restart_advertising(aborted, recv.pending.is_some(), recv.active.is_some());
+            if advert_gate.observe(now, restart) {
                 ads = None;
                 eprintln!("MTA advertise: restarting aborted provider");
             }

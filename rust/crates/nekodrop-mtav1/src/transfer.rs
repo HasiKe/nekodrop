@@ -183,6 +183,7 @@ struct ServerShared {
     progress: ProgressFn,
     outcome_tx: mpsc::SyncSender<SendOutcome>,
     download_finished: AtomicBool,
+    contacted: AtomicBool,
     last_activity: Mutex<Instant>,
 }
 
@@ -475,6 +476,7 @@ impl SenderServer {
             progress,
             outcome_tx,
             download_finished: AtomicBool::new(false),
+            contacted: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
         });
 
@@ -491,6 +493,7 @@ impl SenderServer {
                         {
                             continue;
                         }
+                        shared_loop.contacted.store(true, Ordering::Release);
                         let tls = Arc::clone(&tls_cfg);
                         let sh = Arc::clone(&shared_loop);
                         let st = Arc::clone(&stop_loop);
@@ -517,9 +520,25 @@ impl SenderServer {
         })
     }
 
+    /// The phone has opened a connection to this server.
+    pub fn contacted(&self) -> bool {
+        self.shared.contacted.load(Ordering::Acquire)
+    }
+
     pub fn wait_outcome(&self, cancel: &AtomicBool, idle_timeout: Duration) -> SendOutcome {
+        self.wait_outcome_with(cancel, idle_timeout, || {})
+    }
+
+    /// `tick` runs a few times a second until the outcome is known. It must not block.
+    pub fn wait_outcome_with(
+        &self,
+        cancel: &AtomicBool,
+        idle_timeout: Duration,
+        mut tick: impl FnMut(),
+    ) -> SendOutcome {
         self.shared.touch_activity();
         loop {
+            tick();
             if cancel.load(Ordering::Relaxed) {
                 self.stop.store(true, Ordering::Relaxed);
                 return SendOutcome::Cancelled;

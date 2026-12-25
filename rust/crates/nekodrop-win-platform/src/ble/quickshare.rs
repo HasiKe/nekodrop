@@ -6,6 +6,7 @@
 
 use crate::ble::{format_mac, parse_mac};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use nekodrop_transfer::restart_gate::RestartGate;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -305,6 +306,7 @@ struct ConfigState {
     discoverable: bool,
     looking: bool,
     radio_yield: bool,
+    shared_air: bool,
     disposed: bool,
     device_name: String,
     endpoint_id: Option<[u8; 4]>,
@@ -390,6 +392,16 @@ impl QuickShareBleHandle {
         }
     }
 
+    /// MTA advertises next to us. An aborted GATT advert is then retried with
+    /// back-off, since each retry makes Windows interrupt the MTA adverts (#735).
+    /// Without MTA the retry stays at every tick.
+    pub fn set_shared_air(&self, shared: bool) {
+        let mut st = self.state.lock().unwrap();
+        if !st.disposed {
+            st.shared_air = shared;
+        }
+    }
+
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         if st.disposed {
@@ -408,6 +420,23 @@ impl Drop for QuickShareBleHandle {
         self.stop();
         let _ = &self.rt_handle;
     }
+}
+
+/// Whether to start the `0xFEF3` GATT advert now. `down`: it was never started
+/// or was stopped, which is not a contest with anyone.
+fn start_gatt_advert(
+    gate: &mut RestartGate,
+    now: Instant,
+    shared_air: bool,
+    down: bool,
+    aborted: bool,
+) -> bool {
+    let paced = gate.observe(now, aborted);
+    down || (aborted && (paced || !shared_air))
+}
+
+fn gatt_advert_gate() -> RestartGate {
+    RestartGate::new(Duration::ZERO, Duration::from_secs(10), Duration::from_secs(60))
 }
 
 /// Starts the Quick Share BLE/GATT/RFCOMM + `127.0.0.1` loopback proxy subsystem.
@@ -854,6 +883,7 @@ mod win {
         let handles = Arc::new(Mutex::new(RadioHandles::default()));
         let gatt_cooldowns = Arc::new(Mutex::new(HashMap::<String, Instant>::new()));
         let gatt_inflight = Arc::new(Mutex::new(HashSet::<u32>::new()));
+        let advert_gate = Arc::new(Mutex::new(gatt_advert_gate()));
         let gatt_sem = Arc::new(tokio::sync::Semaphore::new(2));
         let rt_handle = tokio::runtime::Handle::current();
 
@@ -875,9 +905,11 @@ mod win {
                     st.adv_version,
                     st.endpoint_id,
                     st.device_name.clone(),
+                    st.shared_air,
                 )
             };
-            let (ready, disc_flag, look_flag, yield_flag, version, endpoint_id, name) = snapshot;
+            let (ready, disc_flag, look_flag, yield_flag, version, endpoint_id, name, shared_air) =
+                snapshot;
             let discoverable = ready && disc_flag;
             let want_gatt = discoverable && !yield_flag;
             let want_scan = ready && !yield_flag && look_flag;
@@ -908,6 +940,7 @@ mod win {
             let log_c = log.clone();
             let gatt_cd = gatt_cooldowns.clone();
             let gatt_inf = gatt_inflight.clone();
+            let gate_c = advert_gate.clone();
             let gatt_s = gatt_sem.clone();
             let stopped_c = stopped.clone();
             let rt_c = rt_handle.clone();
@@ -1298,11 +1331,17 @@ mod win {
                             == Some(BluetoothLEAdvertisementPublisherStatus::Started);
                         if let Some(gatt) = h.gatt.as_ref() {
                             if let Ok(st) = gatt.AdvertisementStatus() {
-                                if st == GattServiceProviderAdvertisementStatus::Created
-                                    || st == GattServiceProviderAdvertisementStatus::Stopped
-                                    || st == GattServiceProviderAdvertisementStatus::Aborted
-                                {
-                                    if st == GattServiceProviderAdvertisementStatus::Aborted {
+                                let aborted = st == GattServiceProviderAdvertisementStatus::Aborted;
+                                let down = st == GattServiceProviderAdvertisementStatus::Created
+                                    || st == GattServiceProviderAdvertisementStatus::Stopped;
+                                if start_gatt_advert(
+                                    &mut gate_c.lock().unwrap(),
+                                    Instant::now(),
+                                    shared_air,
+                                    down,
+                                    aborted,
+                                ) {
+                                    if aborted {
                                         let _ = gatt.StopAdvertising();
                                     }
                                     if let Ok(p) = GattServiceProviderAdvertisingParameters::new() {
@@ -1492,6 +1531,31 @@ mod tests {
         assert!(!should_fetch_gatt_slots(true, true));
         assert!(should_fetch_gatt_slots(true, false));
         assert!(should_fetch_gatt_slots(false, true));
+    }
+
+    #[test]
+    fn an_aborted_advert_backs_off_only_next_to_mta() {
+        let starts = |shared| {
+            let mut gate = gatt_advert_gate();
+            let t0 = Instant::now();
+            (0..24)
+                .map(|tick| tick * 5)
+                .filter(|s| {
+                    let now = t0 + Duration::from_secs(*s);
+                    start_gatt_advert(&mut gate, now, shared, false, true)
+                })
+                .collect::<Vec<u64>>()
+        };
+        // MTA off: every 5 s tick, as before.
+        assert_eq!(starts(false), (0..24).map(|t| t * 5).collect::<Vec<u64>>());
+        assert_eq!(starts(true), [0, 10, 30, 70]);
+
+        // A first start is never delayed, and a running advert is left alone.
+        let (mut gate, now) = (gatt_advert_gate(), Instant::now());
+        for shared in [false, true] {
+            assert!(start_gatt_advert(&mut gate, now, shared, true, false));
+            assert!(!start_gatt_advert(&mut gate, now, shared, false, false));
+        }
     }
 
     #[test]
