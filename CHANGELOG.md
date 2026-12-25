@@ -10,10 +10,12 @@
 
 ### 中文
 
+- **右键菜单里直接选设备**（#759）：Windows 11 资源管理器的“用 nekodrop 发送”在已发现设备时变成子菜单，点设备立即发送，“选择要发送到的设备”则像以前一样打开发送窗口。设备已离开时最多等 12 秒，同名设备不会乱发。设置了默认设备或 Finder 外观时，右键菜单保持原样。
 - **装有 Radmin VPN 的电脑**（#753）：Radmin VPN 的虚拟网卡不再被当成有线网络，「上网和 AirDrop 同时用」模式下开机会正常自动连接 Wi-Fi。感谢 [@Shigz007](https://github.com/Shigz007)。
 
 ### English
 
+- **Pick a device right from the Explorer menu** (#759): On Windows 11, **Send with nekodrop** becomes a submenu while nekodrop knows nearby devices. A click on a device sends right away; **Choose who to send to** opens the send window as before. If the device is gone it waits up to 12 seconds, and two devices with the same name are never guessed. With a default device or the Finder look set, the menu stays as it was.
 - **PCs with Radmin VPN** (#753): Its virtual adapter no longer counts as a wired connection, so Wi-Fi connects by itself at startup with Wi-Fi and AirDrop together. Thanks to [@Shigz007](https://github.com/Shigz007).
 
 ---

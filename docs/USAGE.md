@@ -16,6 +16,7 @@ Links are local to this PC. A valid HTTPS LocalSend fingerprint can be saved as 
 - **Receive from iPhone, iPad, and Mac.** Your PC shows up in the Apple AirDrop sheet like any Apple device. Files land in the folder you choose (default `Downloads\nekodrop`, with optional auto-sorting by file type), and you can accept or decline each transfer right from the Windows notification.
 - **Send from anywhere.**
   - Right-click files in Explorer → **Send with nekodrop** (Windows 11 top-level menu, classic menu, and *Send to*), or pick nekodrop in the Windows **Share** sheet.
+  - While nekodrop is running and knows nearby devices, the Windows 11 entry opens a submenu (up to 10 devices). **Choose device...** opens the send window as before; a device sends right away, and the send window only shows progress. If the device is gone, nekodrop waits up to 12 seconds for it to come back, then leaves the send window open. If two devices share a name, nothing is sent and you choose manually. Without a device list, or with a default device or the Finder look set, the entry stays a single command. The classic menu and *Send to* are unchanged.
   - Drag files, links, or browser-cached images onto the main panel, a device bubble, or the floating drag-to-send window.
   - Press `Ctrl+V` (or click **Paste**) in the main panel to send clipboard files, screenshots, URLs, or text.
   - Select files in Explorer and press your global shortcut (`Win+Shift+D` by default; customizable in Settings).
