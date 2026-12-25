@@ -10,6 +10,7 @@
 #include <cstring>
 #include <sstream>
 
+#include "awdl_fcs.h"
 #include "plat.h"
 
 namespace {
@@ -93,7 +94,9 @@ size_t ieee80211_hdrlen(const uint8_t *frame, size_t len) {
 } // namespace
 
 IwmDevice::IwmDevice(LogFn log_fn, IwmOptions opt)
-    : _log(std::move(log_fn)), _opt(std::move(opt)) {}
+    : _log(std::move(log_fn)),
+      _opt(std::move(opt)),
+      _reorder([this](const RxFrame &rf) { deliver_rx_frame(rf); }) {}
 
 IwmDevice::~IwmDevice() { stop(); }
 
@@ -362,6 +365,7 @@ void IwmDevice::stop_device() {
   reset_tx_ring(_cmdq);
   reset_tx_ring(_auxq);
   reset_tx_ring(_monq);
+  reset_tx_ring(_aggq);
 
   disable_interrupts();
   prepare_card_hw();
@@ -449,6 +453,7 @@ bool IwmDevice::nic_tx_init() {
     if (q == _cmdq.qid) pa = _cmdq.desc.pa;
     else if (q == _auxq.qid) pa = _auxq.desc.pa;
     else if (q == _monq.qid) pa = _monq.desc.pa;
+    else if (q == _aggq.qid) pa = _aggq.desc.pa;
     wr(IWM_FH_MEM_CBBC_QUEUE(q), static_cast<uint32_t>(pa >> 8));
   }
 
@@ -525,6 +530,7 @@ bool IwmDevice::alloc_rings(std::string &error) {
   need.push_back(pages_of(IWM_TX_RING_COUNT * sizeof(iwm_tfd)));          /* 8 pages: cmdq desc */
   need.push_back(pages_of(IWM_TX_RING_COUNT * sizeof(iwm_tfd)));          /* 8 pages: auxq desc */
   need.push_back(pages_of(IWM_TX_RING_COUNT * sizeof(iwm_tfd)));          /* 8 pages: monq desc */
+  need.push_back(pages_of(IWM_TX_RING_COUNT * sizeof(iwm_tfd)));          /* 8 pages: aggq desc */
 
   if (_fw.paging_mem_size > 0) {
     const uint32_t npages = _fw.paging_mem_size / IWM_FW_PAGING_SIZE;
@@ -581,7 +587,8 @@ bool IwmDevice::alloc_rings(std::string &error) {
 
   if (!alloc_tx_ring(_cmdq, _cmdqid, false) ||
       !alloc_tx_ring(_auxq, _auxqid, false) ||
-      !alloc_tx_ring(_monq, _monqid, true)) {
+      !alloc_tx_ring(_monq, _monqid, true) ||
+      !alloc_tx_ring(_aggq, _aggqid, true)) {
     error = "failed to allocate TX rings";
     return false;
   }
@@ -782,7 +789,10 @@ bool IwmDevice::enable_ac_txq(uint8_t qid, uint8_t fifo) {
 
 bool IwmDevice::enable_txq(uint8_t sta_id, uint8_t qid, uint8_t fifo, uint16_t ssn, uint8_t tid, uint8_t agg) {
   const uint16_t idx = ssn & 0xFFu;
-  TxRing *ring = (qid == _auxqid) ? &_auxq : (qid == _monqid) ? &_monq : &_cmdq;
+  TxRing *ring = (qid == _auxqid)   ? &_auxq
+                 : (qid == _monqid) ? &_monq
+                 : (qid == _aggqid) ? &_aggq
+                                    : &_cmdq;
   ring->cur = idx;
   ring->tail = idx;
   ring->queued = 0;
@@ -826,6 +836,21 @@ bool IwmDevice::enable_txq(uint8_t sta_id, uint8_t qid, uint8_t fifo, uint16_t s
   if (nic_lock()) {
     write_prph(IWM_SCD_EN_CTRL, read_prph(IWM_SCD_EN_CTRL) | (1u << qid));
     nic_unlock();
+  }
+  return true;
+}
+
+bool IwmDevice::disable_txq(uint8_t sta_id, uint8_t qid, uint8_t tid) {
+  iwm_scd_txq_cfg_cmd cmd{};
+  cmd.scd_queue = qid;
+  cmd.enable = IWM_SCD_CFG_DISABLE_QUEUE;
+  cmd.sta_id = sta_id;
+  cmd.tid = tid;
+  const int err = send_cmd(IWM_SCD_QUEUE_CFG, &cmd, sizeof(cmd), false);
+  if (err) {
+    _log("ERR: SCD_QUEUE_CFG(disable) qid=" + std::to_string(qid) +
+         " sta=" + std::to_string(sta_id) + " err=" + std::to_string(err));
+    return false;
   }
   return true;
 }
@@ -1003,7 +1028,15 @@ bool IwmDevice::wait_for(const std::function<bool()> &pred, unsigned timeout_ms)
   return true;
 }
 
-int IwmDevice::poll(const RxFn &on_rx) { return poll_once(&on_rx); }
+int IwmDevice::poll(const RxFn &on_rx) {
+  const RxFn *prev = _active_rx_cb;
+  _active_rx_cb = &on_rx;
+  drain_deferred_rx();
+  const int n = poll_once(&on_rx);
+  _reorder.expire(now_us());
+  _active_rx_cb = prev;
+  return n;
+}
 
 int IwmDevice::poll_once(const RxFn *on_rx) {
   const uint32_t r1 = rd(IWM_CSR_INT);
@@ -1107,6 +1140,60 @@ void IwmDevice::handle_rx_slot(unsigned slot, const RxFn *on_rx) {
       _init_complete = true;
     } else if (code == IWM_REPLY_RX_MPDU_CMD) {
       handle_rx_mpdu(pay, pay_len, on_rx);
+    } else if (code == IWM_FRAME_RELEASE) {
+      if (pay_len >= sizeof(iwm_frame_release)) {
+        const auto *r = reinterpret_cast<const iwm_frame_release *>(pay);
+        const uint8_t baid = r->baid;
+        const uint16_t nssn = static_cast<uint16_t>(le16toh(r->nssn) & 0x0FFFu);
+        if (!on_rx || !(*on_rx)) {
+          if (_mac_added && _deferred_rx.size() < IWM_RX_MQ_RING_COUNT) {
+            DeferredRx d{};
+            d.is_release = true;
+            d.rel_baid = baid;
+            d.rel_nssn = nssn;
+            _deferred_rx.push_back(std::move(d));
+          }
+        } else {
+          _reorder.release(baid, nssn);
+        }
+      }
+    } else if (code == IWM_BAR_FRAME_RELEASE) {
+      if (pay_len >= sizeof(iwm_bar_frame_release)) {
+        const auto *r = reinterpret_cast<const iwm_bar_frame_release *>(pay);
+        const uint32_t info = le32toh(r->ba_info);
+        const uint8_t baid = static_cast<uint8_t>((info & IWM_BAR_FRAME_RELEASE_BAID_MASK) >> 24);
+        const uint16_t nssn = static_cast<uint16_t>(info & IWM_BAR_FRAME_RELEASE_NSSN_MASK);
+        if (!on_rx || !(*on_rx)) {
+          if (_mac_added && _deferred_rx.size() < IWM_RX_MQ_RING_COUNT) {
+            DeferredRx d{};
+            d.is_release = true;
+            d.rel_baid = baid;
+            d.rel_nssn = nssn;
+            _deferred_rx.push_back(std::move(d));
+          }
+        } else {
+          _reorder.release(baid, nssn);
+        }
+      }
+    } else if (code == IWM_BA_NOTIF) {
+      if (pay_len >= sizeof(iwm_ba_notif)) {
+        const auto *ba = reinterpret_cast<const iwm_ba_notif *>(pay);
+        const uint16_t flow = le16toh(ba->scd_flow);
+        if (flow == _aggqid && _agg_queue_enabled) {
+          const uint16_t next_tail = static_cast<uint16_t>(le16toh(ba->scd_ssn) & (IWM_TX_RING_COUNT - 1u));
+          const uint16_t advance = static_cast<uint16_t>((next_tail - _aggq.tail) & (IWM_TX_RING_COUNT - 1u));
+          const uint16_t reclaim = (advance <= _aggq.queued) ? advance : 0u;
+          for (uint16_t k = 0; k < reclaim; k++) {
+            const uint16_t slot_idx = _aggq.tail;
+            reset_sched(_aggqid, slot_idx, _agg_sta_id);
+            _aggq.tail = static_cast<uint16_t>((slot_idx + 1u) % IWM_TX_RING_COUNT);
+            if (_aggq.queued > 0) _aggq.queued--;
+          }
+          _agg_stats.notifs++;
+          _agg_stats.txed += ba->txed;
+          _agg_stats.acked += ba->txed_2_done;
+        }
+      }
     } else if (code == IWM_TX_CMD) {
       /* TX completion on data queue */
       if (qid == _monqid) {
@@ -1155,6 +1242,47 @@ void IwmDevice::handle_rx_slot(unsigned slot, const RxFn *on_rx) {
                " rate=" + hex32(init_rate) + " reclaim=" + std::to_string(reclaim) +
                " len=" + std::to_string(pay_len));
         }
+      } else if (qid == _aggqid && _agg_queue_enabled) {
+        uint8_t frame_count = 1;
+        uint32_t init_rate = 0;
+        uint16_t tx_status = 0;
+        uint16_t next_tail = static_cast<uint16_t>((idx + 1u) % IWM_TX_RING_COUNT);
+        if (pay_len >= 40) {
+          frame_count = pay[0];
+          std::memcpy(&init_rate, pay + 4, 4);
+          init_rate = le32toh(init_rate);
+          std::memcpy(&tx_status, pay + 36, 2);
+          tx_status = le16toh(tx_status);
+          const size_t ssn_off = 36u + size_t(frame_count) * 4u;
+          if (frame_count > 0 && ssn_off + 4u <= pay_len) {
+            uint32_t raw_ssn = 0;
+            std::memcpy(&raw_ssn, pay + ssn_off, 4);
+            next_tail = static_cast<uint16_t>(le32toh(raw_ssn) & (IWM_TX_RING_COUNT - 1u));
+          }
+        }
+        if (init_rate != 0) {
+          _agg_stats.last_rate = init_rate;
+          _last_data_tx_rate = init_rate;
+        }
+        /* For aggregated bursts (frame_count > 1), IWM_BA_NOTIF advances _aggq.tail;
+         * for single-frame fallbacks (frame_count <= 1), firmware sends only IWM_TX_CMD. */
+        if (frame_count <= 1) {
+          const uint16_t advance = static_cast<uint16_t>((next_tail - _aggq.tail) & (IWM_TX_RING_COUNT - 1u));
+          const uint16_t reclaim = (advance > 0 && advance <= _aggq.queued) ? advance : 0u;
+          for (uint16_t k = 0; k < reclaim; k++) {
+            const uint16_t slot_idx = _aggq.tail;
+            reset_sched(_aggqid, slot_idx, _agg_sta_id);
+            _aggq.tail = static_cast<uint16_t>((slot_idx + 1u) % IWM_TX_RING_COUNT);
+            if (_aggq.queued > 0) _aggq.queued--;
+          }
+          _agg_stats.singles++;
+          const uint8_t st_code = static_cast<uint8_t>(tx_status & 0xFFu);
+          if (st_code == 0x01 || st_code == 0x02) _agg_stats.singles_ok++;
+          else {
+            _agg_stats.singles_fail++;
+            _agg_stats.last_fail_status = tx_status;
+          }
+        }
       }
     } else if (_opt.verbose && _other_notif_logged < 12) {
       _other_notif_logged++;
@@ -1172,8 +1300,36 @@ void IwmDevice::handle_rx_slot(unsigned slot, const RxFn *on_rx) {
   std::memset(_rx_bufs[slot].va, 0, sizeof(uint32_t) + sizeof(iwm_cmd_header));
 }
 
+void IwmDevice::deliver_rx_frame(const RxFrame &rf) {
+  if (!_active_rx_cb || !(*_active_rx_cb)) return;
+  IwmRxFrame f;
+  f.data = rf.data;
+  f.len = rf.len;
+  f.channel = rf.channel;
+  f.rssi_dbm = rf.dbm;
+  f.rate_n_flags = rf.rate_n_flags;
+  f.tsf = 0;
+  (*_active_rx_cb)(f);
+}
+
+void IwmDevice::drain_deferred_rx() {
+  while (!_deferred_rx.empty()) {
+    DeferredRx d = std::move(_deferred_rx.front());
+    _deferred_rx.pop_front();
+    if (d.is_release) {
+      _reorder.release(d.rel_baid, d.rel_nssn);
+      continue;
+    }
+    d.meta.data = d.bytes.data();
+    d.meta.len = d.bytes.size();
+    if (!_reorder.frame(d.meta, d.reorder_data, d.amsdu, d.last_subframe, now_us())) {
+      deliver_rx_frame(d.meta);
+    }
+  }
+}
+
 void IwmDevice::handle_rx_mpdu(const uint8_t *payload, size_t payload_len, const RxFn *on_rx) {
-  if (!on_rx || !(*on_rx) || payload_len < sizeof(iwm_rx_mpdu_desc)) return;
+  if (payload_len < sizeof(iwm_rx_mpdu_desc)) return;
   const auto *desc = reinterpret_cast<const iwm_rx_mpdu_desc *>(payload);
   const uint16_t st = le16toh(desc->status);
   if ((st & IWM_RX_MPDU_RES_STATUS_CRC_OK) == 0 || (st & IWM_RX_MPDU_RES_STATUS_OVERRUN_OK) == 0) {
@@ -1196,8 +1352,11 @@ void IwmDevice::handle_rx_mpdu(const uint8_t *payload, size_t payload_len, const
     frame_len = mpdu_len - 2;
   }
 
-  /* Strip trailing 4-byte FCS if present (CRC32 filter enabled) */
-  if (frame_len >= 14) frame_len -= 4;
+  /* Strip trailing 4-byte FCS ONLY when it actually matches the frame's IEEE CRC-32.
+   * With IN_PROMISC=0 on a peer STA_LINK (RX Block Ack), Intel 9000 firmware may omit
+   * the trailing FCS on unicast BA MPDUs; unconditionally subtracting 4 bytes truncates
+   * IPv6 payloads and causes awdld to drop every unicast packet! */
+  frame_len = awdl::strip_valid_fcs(frame_ptr, frame_len);
 
   const int ea = -int(desc->v1.energy_a);
   const int eb = -int(desc->v1.energy_b);
@@ -1206,26 +1365,57 @@ void IwmDevice::handle_rx_mpdu(const uint8_t *payload, size_t payload_len, const
   else if (desc->v1.energy_a) rssi = ea;
   else if (desc->v1.energy_b) rssi = eb;
 
-  IwmRxFrame f;
-  f.data = frame_ptr;
-  f.len = frame_len;
-  f.channel = desc->v1.channel;
-  f.rssi_dbm = static_cast<int8_t>(std::clamp(rssi, -120, -10));
-  f.rate_n_flags = le32toh(desc->v1.rate_n_flags);
-  f.tsf = le64toh(desc->v1.tsf_on_air_rise);
   if (frame_len >= 16) {
     auto &rt = _rx_trace[_rx_trace_pos % _rx_trace.size()];
     rt.len = static_cast<uint16_t>(frame_len);
     rt.fc0 = frame_ptr[0];
     rt.fc1 = frame_ptr[1];
-    rt.ch = f.channel;
-    rt.rate_n_flags = f.rate_n_flags;
+    rt.ch = desc->v1.channel;
+    rt.rate_n_flags = le32toh(desc->v1.rate_n_flags);
     std::memcpy(rt.da, frame_ptr + 4, 6);
     std::memcpy(rt.sa, frame_ptr + 10, 6);
     rt.valid = true;
     _rx_trace_pos++;
   }
-  (*on_rx)(f);
+
+  RxFrame rf{};
+  rf.data = frame_ptr;
+  rf.len = frame_len;
+  rf.dbm = static_cast<int8_t>(std::clamp(rssi, -120, -10));
+  rf.channel = desc->v1.channel;
+  rf.rate_n_flags = le32toh(desc->v1.rate_n_flags);
+  rf.status = st;
+
+  const uint32_t reorder_data = le32toh(desc->reorder_data);
+  const bool amsdu = (desc->mac_flags2 & IWM_RX_MPDU_MFLG2_AMSDU) != 0;
+  const bool last_subframe = (desc->amsdu_info & IWM_RX_MPDU_AMSDU_LAST_SUBFRAME) != 0;
+
+  if (!on_rx || !(*on_rx)) {
+    if (_mac_added && _deferred_rx.size() < IWM_RX_MQ_RING_COUNT) {
+      DeferredRx d{};
+      d.bytes.assign(frame_ptr, frame_ptr + frame_len);
+      d.meta = rf;
+      d.reorder_data = reorder_data;
+      d.amsdu = amsdu;
+      d.last_subframe = last_subframe;
+      _deferred_rx.push_back(std::move(d));
+    }
+    return;
+  }
+
+  const RxFn *prev = _active_rx_cb;
+  _active_rx_cb = on_rx;
+  if (!_reorder.frame(rf, reorder_data, amsdu, last_subframe, now_us())) {
+    IwmRxFrame f;
+    f.data = frame_ptr;
+    f.len = frame_len;
+    f.channel = rf.channel;
+    f.rssi_dbm = rf.dbm;
+    f.rate_n_flags = rf.rate_n_flags;
+    f.tsf = le64toh(desc->v1.tsf_on_air_rise);
+    (*on_rx)(f);
+  }
+  _active_rx_cb = prev;
 }
 
 /* ---- NVM, PHY_DB, and MVM Initialization Commands ---- */
@@ -1532,13 +1722,18 @@ bool IwmDevice::send_phy_ctxt(unsigned phy_id, uint8_t channel, unsigned width_m
 
 bool IwmDevice::send_mac_ctxt(uint32_t action, const uint8_t mac[6]) {
   static constexpr uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  static constexpr uint8_t kAwdlBssid[6] = {0x00, 0x25, 0x00, 0xFF, 0x94, 0x73};
   iwm_mac_ctx_cmd cmd{};
   cmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
   cmd.action = htole32(action);
   cmd.mac_type = htole32(IWM_FW_MAC_TYPE_LISTENER);
   cmd.tsf_id = htole32(IWM_TSF_ID_A);
   std::memcpy(cmd.node_addr, mac, 6);
-  std::memcpy(cmd.bssid_addr, kBcast, 6);
+  /* When IN_PROMISC is cleared for an active RX Block Ack peer station, set the
+   * AWDL BSSID so Intel firmware keeps accepting unicast AWDL frames and sends
+   * hardware Block ACKs (matches iwx.cpp / ForbiddenItlwm PR #57). */
+  const bool rx_ba_filtered = (!_promisc && _ba_station);
+  std::memcpy(cmd.bssid_addr, rx_ba_filtered ? kAwdlBssid : kBcast, 6);
   cmd.cck_rates = htole32(_channel <= 14 ? 0x0Fu : 0u);
   cmd.ofdm_rates = htole32(0x15u); /* 6, 12, 24 Mbps basic ACK rates — required for fast RX ACKs on 9560 */
   cmd.short_slot = htole32(_channel > 14 ? IWM_MAC_FLG_SHORT_SLOT : 0u);
@@ -1563,12 +1758,13 @@ bool IwmDevice::send_mac_ctxt(uint32_t action, const uint8_t mac[6]) {
     a.edca_txop = htole16(e.txop_us);
   }
   cmd.qos_flags = htole32(IWM_MAC_QOS_FLG_UPDATE_EDCA);
-  cmd.filter_flags = htole32(IWM_MAC_FILTER_IN_PROMISC |
-                             IWM_MAC_FILTER_IN_CONTROL_AND_MGMT |
-                             IWM_MAC_FILTER_ACCEPT_GRP |
-                             IWM_MAC_FILTER_IN_BEACON |
-                             IWM_MAC_FILTER_IN_PROBE_REQUEST |
-                             IWM_MAC_FILTER_IN_CRC32);
+  const uint32_t filter = (_promisc ? IWM_MAC_FILTER_IN_PROMISC : 0u) |
+                          IWM_MAC_FILTER_IN_CONTROL_AND_MGMT |
+                          IWM_MAC_FILTER_ACCEPT_GRP |
+                          IWM_MAC_FILTER_IN_BEACON |
+                          IWM_MAC_FILTER_IN_PROBE_REQUEST |
+                          IWM_MAC_FILTER_IN_CRC32;
+  cmd.filter_flags = htole32(filter);
   return send_cmd(IWM_MAC_CONTEXT_CMD, &cmd, sizeof(cmd), false) == 0;
 }
 
@@ -1896,8 +2092,598 @@ bool IwmDevice::start_monitor(uint8_t channel, unsigned width_mhz, const uint8_t
     return false;
   }
 
+  _mac_added = true;
+  _promisc = true;
   _log("STAGE 4 OK: Radio is LIVE and listening on Ch " + std::to_string(channel) +
        " (" + std::to_string(width_mhz) + " MHz)!");
+  return true;
+}
+
+/* ---- RX Block Ack (ADDBA) peer station pool & promiscuous control ---- */
+
+void IwmDevice::recount_ba() {
+  _ba_tids = 0;
+  _ba_station = false;
+  for (const auto &p : _peers) {
+    if (!p.used) continue;
+    _ba_station = true;
+    _ba_tids |= p.valid;
+  }
+}
+
+bool IwmDevice::peer_drop(unsigned slot, bool emit_delba) {
+  if (slot >= kPeerSlots) return false;
+  PeerBaSlot &p = _peers[slot];
+  if (!p.used) return true;
+  const uint8_t sta_id = peer_sta_id(slot);
+  if (sta_id == _agg_sta_id && (_agg_active || _agg_queue_enabled)) {
+    agg_enable(false);
+    _agg_sta_id = 0;
+  }
+  iwm_rm_sta_cmd rm{};
+  rm.sta_id = sta_id;
+  if (const int err = send_cmd(IWM_REMOVE_STA, &rm, sizeof(rm), true, nullptr)) {
+    _log("Block Ack: peer station " + std::to_string(sta_id) + " remove refused (" +
+         std::to_string(err) + ")");
+    return false;
+  }
+  for (unsigned t = 0; t < 8; t++) {
+    if (!((p.valid >> t) & 1)) continue;
+    _reorder.close(p.baid[t]);
+    if (emit_delba && _closed_rx_ba.size() < 32) {
+      ClosedRxBa c{};
+      std::memcpy(c.addr, p.addr, 6);
+      c.tid = static_cast<uint8_t>(t);
+      _closed_rx_ba.push_back(c);
+    }
+  }
+  p = PeerBaSlot{};
+  _ba_epoch++;
+  recount_ba();
+  return true;
+}
+
+int IwmDevice::peer_station(const uint8_t peer[6], bool for_tx_agg) {
+  const uint64_t t_now = now_us();
+  int free_slot = -1;
+  int oldest = -1;
+  uint64_t oldest_us = UINT64_MAX;
+  for (unsigned i = 0; i < kPeerSlots; i++) {
+    PeerBaSlot &p = _peers[i];
+    if (p.used && std::memcmp(p.addr, peer, 6) == 0) {
+      if (!p.open_us) p.open_us = t_now;
+      return static_cast<int>(i);
+    }
+    if (!p.used && free_slot < 0) free_slot = static_cast<int>(i);
+    if (p.used && !(peer_sta_id(i) == _agg_sta_id && (_agg_active || _agg_queue_enabled))) {
+      const uint64_t stamp = std::max(p.open_us, p.last_rx_us);
+      if (oldest < 0 || stamp < oldest_us) {
+        oldest = static_cast<int>(i);
+        oldest_us = stamp;
+      }
+    }
+  }
+  if (free_slot < 0) {
+    if (oldest < 0) return -1;
+    const PeerBaSlot &cand = _peers[oldest];
+    const uint64_t cand_last = std::max(cand.open_us, cand.last_rx_us);
+    if (!for_tx_agg && cand_last && t_now >= cand_last && t_now - cand_last < 10000000ull) return -1;
+    if (!peer_drop(static_cast<unsigned>(oldest), true)) return -1;
+    free_slot = oldest;
+  }
+  const uint8_t sta_id = peer_sta_id(static_cast<unsigned>(free_slot));
+  iwm_add_sta_cmd cmd{};
+  cmd.sta_id = sta_id;
+  if (_fw.has_api(IWM_UCODE_TLV_API_STA_TYPE)) cmd.station_type = IWM_STA_LINK;
+  cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+  std::memcpy(cmd.addr, peer, 6);
+  cmd.tid_disable_tx = htole16(0xFFFFu);
+  const bool wide = _width_mhz >= 80 && _channel > 14;
+  const uint8_t rx_ant = valid_rx_ant();
+  const bool mimo2 = (rx_ant & (rx_ant - 1u)) != 0;
+  const uint32_t flags = (wide ? IWM_STA_FLG_FAT_EN_80MHZ : IWM_STA_FLG_FAT_EN_20MHZ) |
+                         (mimo2 ? IWM_STA_FLG_MIMO_EN_MIMO2 : IWM_STA_FLG_MIMO_EN_SISO) |
+                         (wide ? IWM_STA_FLG_MAX_AGG_SIZE_1024K : IWM_STA_FLG_MAX_AGG_SIZE_64K);
+  cmd.station_flags = htole32(flags);
+  cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK |
+                                  IWM_STA_FLG_MAX_AGG_SIZE_MSK | IWM_STA_FLG_AGG_MPDU_DENS_MSK);
+  uint32_t st = IWM_ADD_STA_SUCCESS;
+  const int err = send_cmd_status(IWM_ADD_STA, &cmd, sizeof(cmd), &st);
+  if (err || (st & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) {
+    _log("Block Ack: peer station " + std::to_string(sta_id) + " refused (err=" +
+         std::to_string(err) + " status=" + hex32(st) + ")");
+    return -1;
+  }
+  PeerBaSlot &p = _peers[free_slot];
+  p = PeerBaSlot{};
+  p.used = true;
+  std::memcpy(p.addr, peer, 6);
+  p.open_us = t_now;
+  recount_ba();
+  return free_slot;
+}
+
+bool IwmDevice::add_rx_ba(const uint8_t peer[6], unsigned tid, uint16_t ssn, uint16_t window,
+                          uint8_t token) {
+  if (tid >= 8 || !_mac_added || !healthy()) return false;
+  const int slot = peer_station(peer);
+  if (slot < 0) return false;
+  PeerBaSlot &p = _peers[slot];
+  const uint8_t sta_id = peer_sta_id(static_cast<unsigned>(slot));
+
+  /* A new dialog token replaces an older session on this peer+TID. */
+  if (((p.valid >> tid) & 1u) && p.token[tid] != token) {
+    iwm_add_sta_cmd rm{};
+    rm.sta_id = sta_id;
+    rm.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+    rm.add_modify = IWM_STA_MODE_MODIFY;
+    rm.remove_immediate_ba_tid = static_cast<uint8_t>(tid);
+    rm.modify_mask = IWM_STA_MODIFY_REMOVE_BA_TID;
+    uint32_t rm_st = IWM_ADD_STA_SUCCESS;
+    send_cmd_status(IWM_ADD_STA, &rm, sizeof(rm), &rm_st);
+    _reorder.close(p.baid[tid]);
+    p.baid[tid] = 0xff;
+    p.valid &= static_cast<uint8_t>(~(1u << tid));
+  }
+
+  if (!((p.valid >> tid) & 1u)) {
+    iwm_add_sta_cmd cmd{};
+    cmd.sta_id = sta_id;
+    cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+    cmd.add_modify = IWM_STA_MODE_MODIFY;
+    cmd.add_immediate_ba_tid = static_cast<uint8_t>(tid);
+    cmd.add_immediate_ba_ssn = htole16(ssn);
+    cmd.rx_ba_window = htole16(window);
+    cmd.modify_mask = IWM_STA_MODIFY_ADD_BA_TID;
+    uint32_t st = IWM_ADD_STA_SUCCESS;
+    const int err = send_cmd_status(IWM_ADD_STA, &cmd, sizeof(cmd), &st);
+    if (err || (st & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS ||
+        !(st & IWM_ADD_STA_BAID_VALID_MASK)) {
+      if (p.valid == 0 && !(sta_id == _agg_sta_id && (_agg_active || _agg_queue_enabled))) {
+        peer_drop(static_cast<unsigned>(slot), false);
+      } else {
+        recount_ba();
+      }
+      _log("Block Ack: RX session refused on station " + std::to_string(sta_id) +
+           " (err=" + std::to_string(err) + " status=" + hex32(st) + ")");
+      return false;
+    }
+    const unsigned baid = (st & IWM_ADD_STA_BAID_MASK) >> IWM_ADD_STA_BAID_SHIFT;
+    if (baid >= 0x7Fu || baid >= RxReorder::kMaxBaid) {
+      iwm_add_sta_cmd rm{};
+      rm.sta_id = sta_id;
+      rm.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+      rm.add_modify = IWM_STA_MODE_MODIFY;
+      rm.remove_immediate_ba_tid = static_cast<uint8_t>(tid);
+      rm.modify_mask = IWM_STA_MODIFY_REMOVE_BA_TID;
+      uint32_t rm_st = IWM_ADD_STA_SUCCESS;
+      send_cmd_status(IWM_ADD_STA, &rm, sizeof(rm), &rm_st);
+      if (p.valid == 0 && !(sta_id == _agg_sta_id && (_agg_active || _agg_queue_enabled))) {
+        peer_drop(static_cast<unsigned>(slot), false);
+      } else {
+        recount_ba();
+      }
+      return false;
+    }
+    p.valid |= static_cast<uint8_t>(1u << tid);
+    p.token[tid] = token;
+    p.baid[tid] = static_cast<uint8_t>(baid);
+    p.open_us = now_us();
+    _reorder.open(baid, ssn, window, RxReorder::kAwdlTimeoutUs);
+    _log("Block Ack: RX session open (BAID " + std::to_string(baid) + "), station " +
+         std::to_string(sta_id) + ", peer " + mac_str(peer) + ", tid " + std::to_string(tid) +
+         ", ssn " + std::to_string(ssn) + ", window " + std::to_string(window));
+  }
+  recount_ba();
+  return true;
+}
+
+bool IwmDevice::remove_rx_ba(unsigned tid, const uint8_t *peer) {
+  if (tid >= 8 || !((_ba_tids >> tid) & 1u)) return true;
+  bool ok = true;
+  uint8_t closed[kPeerSlots]{};
+  unsigned nclosed = 0;
+  for (unsigned i = 0; i < kPeerSlots; i++) {
+    PeerBaSlot &p = _peers[i];
+    if (!p.used || !((p.valid >> tid) & 1u)) continue;
+    if (peer && std::memcmp(p.addr, peer, 6) != 0) continue;
+    const uint8_t sta_id = peer_sta_id(i);
+    iwm_add_sta_cmd cmd{};
+    cmd.sta_id = sta_id;
+    cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+    cmd.add_modify = IWM_STA_MODE_MODIFY;
+    cmd.remove_immediate_ba_tid = static_cast<uint8_t>(tid);
+    cmd.modify_mask = IWM_STA_MODIFY_REMOVE_BA_TID;
+    uint32_t st = IWM_ADD_STA_SUCCESS;
+    const int err = send_cmd_status(IWM_ADD_STA, &cmd, sizeof(cmd), &st);
+    if (err || (st & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) {
+      ok = false;
+      continue;
+    }
+    closed[nclosed++] = p.baid[tid];
+    p.baid[tid] = 0xff;
+    p.valid &= static_cast<uint8_t>(~(1u << tid));
+    if (p.valid == 0 && !(sta_id == _agg_sta_id && (_agg_active || _agg_queue_enabled))) {
+      iwm_rm_sta_cmd rm{};
+      rm.sta_id = sta_id;
+      if (send_cmd(IWM_REMOVE_STA, &rm, sizeof(rm), true, nullptr) == 0) {
+        p = PeerBaSlot{};
+      } else {
+        ok = false;
+      }
+    }
+  }
+  recount_ba();
+  for (unsigned i = 0; i < nclosed; i++) _reorder.close(closed[i]);
+  return ok;
+}
+
+void IwmDevice::clear_all_rx_ba(bool send_fw_remove) {
+  if (_agg_active || _agg_queue_enabled) {
+    if (send_fw_remove && _mac_added && healthy()) {
+      agg_enable(false);
+    } else {
+      _agg_active = false;
+      _agg_queue_enabled = false;
+      reset_tx_ring(_aggq);
+    }
+    _agg_sta_id = 0;
+  }
+  for (unsigned i = 0; i < kPeerSlots; i++) {
+    if (!_peers[i].used) continue;
+    if (send_fw_remove && _mac_added && healthy()) {
+      peer_drop(i, false);
+    } else {
+      _peers[i] = PeerBaSlot{};
+    }
+  }
+  _reorder.clear();
+  _closed_rx_ba.clear();
+  _deferred_rx.clear();
+  _ba_epoch++;
+  recount_ba();
+}
+
+/* ---- TX A-MPDU (Block Ack transmit) on DQA queue 10 + IWM_LQ_CMD ---- */
+
+bool IwmDevice::send_peer_lq_cmd(uint8_t sta_id, bool vht80, bool mimo) {
+  const uint8_t tx_ant = valid_tx_ant();
+  const bool has_2ss = mimo && ((tx_ant & (tx_ant - 1u)) != 0);
+  const uint8_t ss_ant_bits = (tx_ant & 1u) ? 1u : 2u;
+  const uint32_t ss_ant = uint32_t(ss_ant_bits) << IWM_RATE_MCS_ANT_POS;
+  const uint32_t ab_ant = IWM_RATE_MCS_ANT_AB_MSK;
+
+  iwm_lq_cmd cmd{};
+  cmd.sta_id = sta_id;
+  cmd.single_stream_ant_msk = ss_ant_bits;
+  cmd.dual_stream_ant_msk = has_2ss ? (tx_ant & 0x3u) : ss_ant_bits;
+  cmd.agg_time_limit = htole16(4000); /* 4 ms max A-MPDU air duration */
+  cmd.agg_disable_start_th = 3;
+  cmd.agg_frame_cnt_limit = 63; /* Intel 9000 Gen1 max subframes per A-MPDU */
+
+  unsigned idx = 0;
+  auto push_rate = [&](uint32_t rnf) {
+    if (idx < IWM_LQ_MAX_RETRY_NUM) cmd.rs_table[idx++] = htole32(rnf);
+  };
+
+  if (vht80 && has_2ss) {
+    const uint32_t base_2ss = (1u << IWM_RATE_VHT_MCS_NSS_POS) | IWM_RATE_MCS_VHT_MSK |
+                              IWM_RATE_MCS_LDPC_MSK | IWM_RATE_MCS_CHAN_WIDTH_80 |
+                              IWM_RATE_MCS_SGI_MSK | ab_ant;
+    for (uint32_t mcs = 9; mcs >= 4; mcs--) push_rate(mcs | base_2ss);
+    cmd.mimo_delim = static_cast<uint8_t>(idx);
+    const uint32_t base_1ss = IWM_RATE_MCS_VHT_MSK | IWM_RATE_MCS_LDPC_MSK |
+                              IWM_RATE_MCS_CHAN_WIDTH_80 | IWM_RATE_MCS_SGI_MSK | ss_ant;
+    for (uint32_t mcs = 7; mcs >= 2; mcs--) push_rate(mcs | base_1ss);
+    push_rate(0x09u | ss_ant); /* 24 Mbps OFDM */
+    push_rate(0x0Bu | ss_ant); /* 18 Mbps OFDM */
+    push_rate(0x05u | ss_ant); /* 12 Mbps OFDM */
+    push_rate(0x0Du | ss_ant); /*  6 Mbps OFDM */
+  } else if (vht80) {
+    const uint32_t base_1ss = IWM_RATE_MCS_VHT_MSK | IWM_RATE_MCS_LDPC_MSK |
+                              IWM_RATE_MCS_CHAN_WIDTH_80 | IWM_RATE_MCS_SGI_MSK | ss_ant;
+    for (int mcs = 9; mcs >= 0; mcs--) push_rate(uint32_t(mcs) | base_1ss);
+    push_rate(0x0Du | ss_ant); /* fill remaining slots with safe 6M..36M OFDM */
+    push_rate(0x09u | ss_ant);
+    push_rate(0x0Bu | ss_ant);
+    push_rate(0x05u | ss_ant);
+    push_rate(0x0Fu | ss_ant);
+    push_rate(0x0Du | ss_ant);
+  } else if (has_2ss) {
+    const uint32_t base_2ss = IWM_RATE_MCS_HT_MSK | IWM_RATE_MCS_CHAN_WIDTH_20 |
+                              IWM_RATE_MCS_SGI_MSK | ab_ant;
+    for (uint32_t mcs = 15; mcs >= 10; mcs--) push_rate(mcs | base_2ss);
+    cmd.mimo_delim = static_cast<uint8_t>(idx);
+    const uint32_t base_1ss = IWM_RATE_MCS_HT_MSK | IWM_RATE_MCS_CHAN_WIDTH_20 |
+                              IWM_RATE_MCS_SGI_MSK | ss_ant;
+    for (uint32_t mcs = 7; mcs >= 2; mcs--) push_rate(mcs | base_1ss);
+    push_rate(0x09u | ss_ant);
+    push_rate(0x0Bu | ss_ant);
+    push_rate(0x05u | ss_ant);
+    push_rate(0x0Du | ss_ant);
+  } else {
+    const uint32_t base_1ss = IWM_RATE_MCS_HT_MSK | IWM_RATE_MCS_CHAN_WIDTH_20 |
+                              IWM_RATE_MCS_SGI_MSK | ss_ant;
+    for (int mcs = 7; mcs >= 0; mcs--) push_rate(uint32_t(mcs) | base_1ss);
+    const uint8_t ofdm[8] = {0x0Cu, 0x08u, 0x0Au, 0x09u, 0x0Bu, 0x05u, 0x0Fu, 0x0Du};
+    for (uint8_t p : ofdm) push_rate(uint32_t(p) | ss_ant);
+  }
+  while (idx < IWM_LQ_MAX_RETRY_NUM) push_rate(0x0Du | ss_ant);
+
+  const int err = send_cmd(IWM_LQ_CMD, &cmd, sizeof(cmd), false);
+  if (err) {
+    _log("ERR: LQ_CMD sta=" + std::to_string(sta_id) + " err=" + std::to_string(err));
+    return false;
+  }
+  _log("aggregate: LQ_CMD sta=" + std::to_string(sta_id) +
+       " top=" + hex32(le32toh(cmd.rs_table[0])) +
+       " mimo_delim=" + std::to_string(cmd.mimo_delim) +
+       " vht80=" + (vht80 ? "1" : "0") + " 2ss=" + (has_2ss ? "1" : "0"));
+  return true;
+}
+
+bool IwmDevice::agg_setup(const uint8_t peer[6], bool vht80, bool mimo) {
+  if (!_mac_added || !healthy()) return false;
+  if (_agg_active || _agg_queue_enabled) agg_enable(false);
+
+  const int slot = peer_station(peer, true);
+  if (slot < 0) return false;
+  const uint8_t sta_id = peer_sta_id(static_cast<unsigned>(slot));
+
+  if (!send_peer_lq_cmd(sta_id, vht80, mimo)) return false;
+
+  _agg_sta_id = sta_id;
+  _agg_active = false;
+  _agg_seq = 0;
+  _agg_stats = {};
+  return true;
+}
+
+bool IwmDevice::agg_enable(bool on) {
+  if (!_mac_added || !healthy()) {
+    if (!on) {
+      _agg_active = false;
+      _agg_queue_enabled = false;
+      reset_tx_ring(_aggq);
+    }
+    return !on;
+  }
+  if (on) {
+    if (_agg_sta_id == 0) return false;
+    if (_agg_active) return true;
+
+    reset_tx_ring(_aggq);
+    if (!enable_txq(_agg_sta_id, _aggqid, IWM_TX_FIFO_BE, _agg_seq, 0, 1)) {
+      return false;
+    }
+    _agg_queue_enabled = true;
+
+    iwm_add_sta_cmd cmd{};
+    cmd.sta_id = _agg_sta_id;
+    cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+    cmd.add_modify = IWM_STA_MODE_MODIFY;
+    cmd.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
+    cmd.tfd_queue_msk = htole32(1u << _aggqid);
+    cmd.tid_disable_tx = htole16(0xFFFEu); /* enable TID 0 TX A-MPDU */
+    uint32_t st = IWM_ADD_STA_SUCCESS;
+    const int err = send_cmd_status(IWM_ADD_STA, &cmd, sizeof(cmd), &st);
+    if (err || (st & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) {
+      _log("ERR: agg_enable(on) ADD_STA sta=" + std::to_string(_agg_sta_id) +
+           " err=" + std::to_string(err) + " status=" + hex32(st));
+      disable_txq(_agg_sta_id, _aggqid, 0);
+      _agg_queue_enabled = false;
+      return false;
+    }
+    _agg_active = true;
+    return true;
+  }
+
+  /* Disable TX A-MPDU: flush FIFO first, then unbind queue & disable SCD queue 10 */
+  if (!_agg_active && !_agg_queue_enabled) return true;
+  if (_agg_queue_enabled) agg_flush();
+
+  if (_agg_sta_id != 0) {
+    /* Intel 9000 DQA asserts LMAC 0x21A0 if ADD_STA(IWM_STA_MODIFY_QUEUES) clears
+     * a queue bit while SCD still has that queue enabled (data1=0 vs data2=1<<10).
+     * Disable TID 0 TX first (without IWM_STA_MODIFY_QUEUES), then disable SCD qid 10
+     * via SCD_QUEUE_CFG(disable), matching hal_iwm/power.cpp:479-493. */
+    iwm_add_sta_cmd cmd{};
+    cmd.sta_id = _agg_sta_id;
+    cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+    cmd.add_modify = IWM_STA_MODE_MODIFY;
+    cmd.modify_mask = IWM_STA_MODIFY_TID_DISABLE_TX;
+    cmd.tid_disable_tx = htole16(0xFFFFu);
+    cmd.station_flags_msk = htole32(IWM_STA_FLG_DISABLE_TX);
+    cmd.station_flags = 0;
+    uint32_t st = IWM_ADD_STA_SUCCESS;
+    send_cmd_status(IWM_ADD_STA, &cmd, sizeof(cmd), &st);
+    if (_agg_queue_enabled) disable_txq(_agg_sta_id, _aggqid, 0);
+  }
+  _agg_active = false;
+  _agg_queue_enabled = false;
+  reset_tx_ring(_aggq);
+  return true;
+}
+
+bool IwmDevice::agg_pause(bool on) {
+  if (!_agg_active || _agg_sta_id == 0 || !healthy()) return !on;
+  iwm_add_sta_cmd cmd{};
+  cmd.sta_id = _agg_sta_id;
+  cmd.mac_id_n_color = htole32(IWM_FW_CMD_ID_AND_COLOR(0, 0));
+  cmd.add_modify = IWM_STA_MODE_MODIFY;
+  cmd.station_flags_msk = htole32(IWM_STA_FLG_DISABLE_TX);
+  cmd.station_flags = htole32(on ? IWM_STA_FLG_DISABLE_TX : 0u);
+  uint32_t st = IWM_ADD_STA_SUCCESS;
+  const int err = send_cmd_status(IWM_ADD_STA, &cmd, sizeof(cmd), &st);
+  return err == 0 && (st & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS;
+}
+
+bool IwmDevice::agg_flush() {
+  if (!_agg_queue_enabled || !healthy()) {
+    _aggq.tail = _aggq.cur;
+    _aggq.queued = 0;
+    return true;
+  }
+  iwm_tx_path_flush_cmd_v1 cmd{};
+  cmd.queues_ctl = htole32(1u << _aggqid);
+  cmd.flush_ctl = htole16(IWM_DUMP_TX_FIFO_FLUSH);
+  const int err = send_cmd(IWM_TXPATH_FLUSH, &cmd, sizeof(cmd), false);
+  while (_aggq.tail != _aggq.cur) {
+    reset_sched(_aggqid, _aggq.tail, _agg_sta_id);
+    _aggq.tail = static_cast<uint16_t>((_aggq.tail + 1u) % IWM_TX_RING_COUNT);
+  }
+  _aggq.queued = 0;
+  return err == 0;
+}
+
+bool IwmDevice::transmit_agg(const uint8_t *qos_frame, size_t len, bool kick) {
+  if (!healthy() || !_agg_active || !_agg_queue_enabled || !qos_frame || len < 26 || len > 3500) {
+    return false;
+  }
+  if (_aggq.queued >= 64) return false;
+
+  const size_t hdrlen = ieee80211_hdrlen(qos_frame, len);
+  if (hdrlen < 26 || hdrlen > len) return false;
+  const size_t body_len = len - hdrlen;
+
+  const uint16_t idx = _aggq.cur;
+  if (idx != (_agg_seq & 0xFFu)) {
+    _log("ERR: agg ring/seq desync cur=" + std::to_string(idx) +
+         " seq=" + std::to_string(_agg_seq));
+    return false;
+  }
+
+  DmaBuf cmd_buf = _aggq.cmd_buf[idx];
+  DmaBuf pay_buf = _aggq.tx_payload[idx];
+  auto *devcmd = reinterpret_cast<iwm_device_cmd *>(cmd_buf.va);
+  std::memset(devcmd, 0, sizeof(iwm_cmd_header) + sizeof(iwm_tx_cmd) + hdrlen + 4);
+
+  devcmd->hdr.code = IWM_TX_CMD;
+  devcmd->hdr.flags = 0;
+  devcmd->hdr.idx = static_cast<uint8_t>(idx);
+  devcmd->hdr.qid = _aggq.qid;
+
+  auto *tx = reinterpret_cast<iwm_tx_cmd *>(devcmd->data);
+  tx->len = htole16(static_cast<uint16_t>(len));
+  tx->sta_id = _agg_sta_id;
+  tx->initial_rate_index = 0;
+  tx->tid_tspec = 0;
+  tx->life_time = htole32(IWM_TX_CMD_LIFE_TIME_INFINITE);
+  tx->rts_retry_limit = 7;
+  tx->data_retry_limit = 15;
+
+  uint32_t flags = IWM_TX_CMD_FLG_ACK | IWM_TX_CMD_FLG_STA_RATE;
+  const uint64_t scratch_pa = cmd_buf.pa + sizeof(iwm_cmd_header) + offsetof(iwm_tx_cmd, scratch);
+  tx->dram_lsb_ptr = htole32(static_cast<uint32_t>(scratch_pa & 0xFFFFFFFFu));
+  tx->dram_msb_ptr = iwm_get_dma_hi_addr(scratch_pa);
+
+  const size_t raw_tb1 = sizeof(iwm_cmd_header) + sizeof(iwm_tx_cmd) + hdrlen - kTxTb0Size;
+  const size_t tb1_len = (raw_tb1 + 3u) & ~size_t(3u);
+  if (tb1_len != raw_tb1) {
+    flags |= IWM_TX_CMD_FLG_MH_PAD;
+    tx->offload_assist |= htole16(IWM_TX_CMD_OFFLD_PAD);
+  }
+  tx->tx_flags = htole32(flags);
+
+  uint8_t *hdr_dst = devcmd->data + sizeof(iwm_tx_cmd);
+  std::memcpy(hdr_dst, qos_frame, hdrlen);
+  const uint16_t seq_ctrl = static_cast<uint16_t>((_agg_seq & 0x0FFFu) << 4);
+  hdr_dst[22] = static_cast<uint8_t>(seq_ctrl & 0xFFu);
+  hdr_dst[23] = static_cast<uint8_t>((seq_ctrl >> 8) & 0xFFu);
+  if (body_len > 0) {
+    std::memcpy(pay_buf.va, qos_frame + hdrlen, body_len);
+  }
+
+  auto *descs = reinterpret_cast<iwm_tfd *>(_aggq.desc.va);
+  iwm_tfd &d = descs[idx];
+  std::memset(&d, 0, sizeof(d));
+  d.tbs[0].lo = htole32(static_cast<uint32_t>(cmd_buf.pa & 0xFFFFFFFFu));
+  d.tbs[0].hi_n_len = htole16(static_cast<uint16_t>(
+      iwm_get_dma_hi_addr(cmd_buf.pa) | (kTxTb0Size << 4)));
+  const uint64_t tb1_pa = cmd_buf.pa + kTxTb0Size;
+  d.tbs[1].lo = htole32(static_cast<uint32_t>(tb1_pa & 0xFFFFFFFFu));
+  d.tbs[1].hi_n_len = htole16(static_cast<uint16_t>(
+      iwm_get_dma_hi_addr(tb1_pa) | (tb1_len << 4)));
+  if (body_len > 0) {
+    d.tbs[2].lo = htole32(static_cast<uint32_t>(pay_buf.pa & 0xFFFFFFFFu));
+    d.tbs[2].hi_n_len = htole16(static_cast<uint16_t>(
+        iwm_get_dma_hi_addr(pay_buf.pa) | (body_len << 4)));
+    d.num_tbs = 3;
+  } else {
+    d.num_tbs = 2;
+  }
+  MemoryBarrier();
+
+  update_sched(_aggq.qid, idx, _agg_sta_id, static_cast<uint16_t>(len));
+  _aggq.cur = static_cast<uint16_t>((_aggq.cur + 1u) % IWM_TX_RING_COUNT);
+  _aggq.queued++;
+  _agg_seq = static_cast<uint16_t>((_agg_seq + 1u) & 0x0FFFu);
+  _agg_stats.frames++;
+
+  if (kick) kick_agg();
+  return true;
+}
+
+void IwmDevice::kick_agg() {
+  if (!_agg_queue_enabled || !healthy()) return;
+  wr(IWM_HBUS_TARG_WRPTR, (uint32_t(_aggq.qid) << 8) | _aggq.cur);
+}
+
+bool IwmDevice::set_promiscuous(bool on) {
+  if (on == _promisc) return true;
+  const bool prev = _promisc;
+  _promisc = on;
+  if (!_mac_added || !healthy()) return true;
+  const bool ok = send_mac_ctxt(IWM_FW_CTXT_ACTION_MODIFY, _mon_mac.data());
+  if (!ok) {
+    _promisc = prev;
+    _log(std::string("Block Ack: promiscuous=") + (on ? "on" : "off") + " failed");
+  }
+  return ok;
+}
+
+void IwmDevice::note_rx_data_from(const uint8_t peer[6], uint64_t t_now) {
+  for (auto &p : _peers) {
+    if (p.used && std::memcmp(p.addr, peer, 6) == 0) {
+      p.last_rx_us = t_now;
+      return;
+    }
+  }
+}
+
+bool IwmDevice::retire_idle_rx_ba(uint64_t t_now, uint64_t idle_limit_us) {
+  if (!_ba_tids) return false;
+  bool any_retired = false;
+  for (unsigned i = 0; i < kPeerSlots; i++) {
+    const PeerBaSlot &p = _peers[i];
+    if (!p.used || !p.valid) continue;
+    const uint64_t last = std::max(p.open_us, p.last_rx_us);
+    if (!last || t_now < last || t_now - last < idle_limit_us) continue;
+    uint8_t addr[6];
+    std::memcpy(addr, p.addr, 6);
+    const uint8_t mask = p.valid;
+    for (unsigned t = 0; t < 8; t++) {
+      if (!((mask >> t) & 1u)) continue;
+      if (remove_rx_ba(t, addr)) {
+        any_retired = true;
+        if (_closed_rx_ba.size() < 32) {
+          ClosedRxBa c{};
+          std::memcpy(c.addr, addr, 6);
+          c.tid = static_cast<uint8_t>(t);
+          _closed_rx_ba.push_back(c);
+        }
+      }
+    }
+  }
+  return any_retired;
+}
+
+bool IwmDevice::take_closed_rx_ba(uint8_t peer_out[6], uint8_t &tid_out) {
+  if (_closed_rx_ba.empty()) return false;
+  const ClosedRxBa c = _closed_rx_ba.front();
+  _closed_rx_ba.pop_front();
+  std::memcpy(peer_out, c.addr, 6);
+  tid_out = c.tid;
   return true;
 }
 
@@ -1910,6 +2696,8 @@ bool IwmDevice::set_channel(uint8_t channel, unsigned width_mhz) {
          std::to_string(channel) + ") skipped live");
     return false;
   }
+  clear_all_rx_ba(true);
+  if (!_promisc) set_promiscuous(true);
   const uint8_t old_ch = _channel;
   const unsigned old_w = _width_mhz;
   _channel = channel;
@@ -1925,6 +2713,8 @@ bool IwmDevice::set_channel(uint8_t channel, unsigned width_mhz) {
 
 bool IwmDevice::set_mac_address(const uint8_t mac[6]) {
   if (std::memcmp(_mon_mac.data(), mac, 6) == 0) return true;
+  clear_all_rx_ba(true);
+  _promisc = true;
   std::memcpy(_mon_mac.data(), mac, 6);
   return send_mac_ctxt(IWM_FW_CTXT_ACTION_MODIFY, mac);
 }
@@ -2081,6 +2871,9 @@ bool IwmDevice::recover(std::string &error) {
   }
   _log("=== Recovering Intel 9560 firmware in-process ===");
   _fw_error = false;
+  _mac_added = false;
+  _promisc = true;
+  clear_all_rx_ba(false);
   _tx_trace = {};
   _tx_trace_pos = 0;
   _rx_trace = {};
@@ -2154,6 +2947,9 @@ bool IwmDevice::recover(std::string &error) {
 }
 
 void IwmDevice::stop() {
+  _mac_added = false;
+  _promisc = true;
+  clear_all_rx_ba(false);
   if (_started) {
     _log("=== Stopping Intel 9560 cleanly ===");
     stop_device();

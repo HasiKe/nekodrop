@@ -250,6 +250,8 @@ constexpr unsigned IWM_DEF_CMD_PAYLOAD_SIZE      = 320;
 constexpr uint8_t  IWM_DQA_CMD_QUEUE             = 0;
 constexpr uint8_t  IWM_DQA_AUX_QUEUE             = 1;
 constexpr uint8_t  IWM_DQA_INJECT_MONITOR_QUEUE  = 2;
+constexpr uint8_t  IWM_DQA_MIN_DATA_QUEUE        = 10;
+constexpr uint8_t  IWM_FIRST_AGG_TX_QUEUE        = IWM_DQA_MIN_DATA_QUEUE;
 constexpr uint8_t  IWM_CMD_QUEUE_LEGACY          = 9;
 constexpr uint8_t  IWM_AUX_QUEUE_LEGACY          = 15;
 
@@ -331,6 +333,7 @@ constexpr uint8_t IWM_TXPATH_FLUSH                   = 0x1E;
 constexpr uint8_t IWM_MAC_CONTEXT_CMD                = 0x28;
 constexpr uint8_t IWM_BINDING_CONTEXT_CMD            = 0x2B;
 constexpr uint8_t IWM_TIME_QUOTA_CMD                 = 0x2C;
+constexpr uint8_t IWM_LQ_CMD                         = 0x4E;
 constexpr uint8_t IWM_FW_PAGING_BLOCK_CMD            = 0x4F; /* LONG_GROUP */
 constexpr uint8_t IWM_PHY_CONFIGURATION_CMD          = 0x6A;
 constexpr uint8_t IWM_CALIB_RES_NOTIF_PHY_DB         = 0x6B;
@@ -341,6 +344,9 @@ constexpr uint8_t IWM_TX_ANT_CONFIGURATION_CMD       = 0x98;
 constexpr uint8_t IWM_BT_CONFIG                      = 0x9B;
 constexpr uint8_t IWM_MAC_PM_POWER_TABLE             = 0xA9;
 constexpr uint8_t IWM_REPLY_RX_MPDU_CMD              = 0xC1;
+constexpr uint8_t IWM_BAR_FRAME_RELEASE              = 0xC2;
+constexpr uint8_t IWM_FRAME_RELEASE                  = 0xC3;
+constexpr uint8_t IWM_BA_NOTIF                       = 0xC5;
 constexpr uint8_t IWM_MCC_UPDATE_CMD                 = 0xC8;
 constexpr uint8_t IWM_MCAST_FILTER_CMD               = 0xD0;
 constexpr uint8_t IWM_REPLY_SF_CFG_CMD               = 0xD1;
@@ -423,8 +429,19 @@ constexpr uint32_t IWM_LMAC_5G_INDEX                 = 1;
 constexpr unsigned IWM_AC_NUM                        = 4;
 constexpr unsigned IWM_NUM_PHY_CTX                   = 3;
 
+constexpr uint8_t  IWM_STA_LINK                      = 0;
 constexpr uint8_t  IWM_STA_GENERAL_PURPOSE           = 1;
 constexpr uint8_t  IWM_STA_AUX_ACTIVITY              = 4;
+constexpr uint8_t  IWM_STA_MODE_MODIFY               = 1;
+constexpr uint8_t  IWM_STA_MODIFY_TID_DISABLE_TX     = 1u << 1;
+constexpr uint8_t  IWM_STA_MODIFY_ADD_BA_TID         = 1u << 3;
+constexpr uint8_t  IWM_STA_MODIFY_REMOVE_BA_TID      = 1u << 4;
+constexpr uint8_t  IWM_STA_MODIFY_QUEUES             = 1u << 7;
+constexpr uint32_t IWM_STA_FLG_DISABLE_TX            = 1u << 4;
+constexpr uint32_t IWM_STA_FLG_MAX_AGG_SIZE_64K      = 3u << 19;
+constexpr uint32_t IWM_STA_FLG_MAX_AGG_SIZE_1024K    = 7u << 19;
+constexpr uint32_t IWM_STA_FLG_MAX_AGG_SIZE_MSK      = 0xFu << 19;
+constexpr uint32_t IWM_STA_FLG_AGG_MPDU_DENS_MSK     = 7u << 23;
 constexpr uint32_t IWM_STA_FLG_FAT_EN_20MHZ          = 0u << 26;
 constexpr uint32_t IWM_STA_FLG_FAT_EN_40MHZ          = 1u << 26;
 constexpr uint32_t IWM_STA_FLG_FAT_EN_80MHZ          = 2u << 26;
@@ -434,6 +451,9 @@ constexpr uint32_t IWM_STA_FLG_MIMO_EN_MIMO2         = 1u << 28;
 constexpr uint32_t IWM_STA_FLG_MIMO_EN_MSK           = 3u << 28;
 constexpr uint32_t IWM_ADD_STA_STATUS_MASK           = 0xFFu;
 constexpr uint32_t IWM_ADD_STA_SUCCESS               = 0x01u;
+constexpr uint32_t IWM_ADD_STA_BAID_VALID_MASK       = 0x8000u;
+constexpr uint32_t IWM_ADD_STA_BAID_MASK             = 0x7F00u;
+constexpr unsigned IWM_ADD_STA_BAID_SHIFT            = 8;
 constexpr uint8_t  IWM_SCD_CFG_DISABLE_QUEUE         = 0;
 constexpr uint8_t  IWM_SCD_CFG_ENABLE_QUEUE          = 1;
 
@@ -473,15 +493,22 @@ constexpr unsigned IWM_LTR_VALID_STATES_NUM          = 4;
 constexpr uint16_t IWM_RX_MPDU_RES_STATUS_CRC_OK     = 1u << 0;
 constexpr uint16_t IWM_RX_MPDU_RES_STATUS_OVERRUN_OK = 1u << 1;
 constexpr uint8_t  IWM_RX_MPDU_MFLG2_PAD             = 0x20;
+constexpr uint8_t  IWM_RX_MPDU_MFLG2_AMSDU           = 0x40;
+constexpr uint8_t  IWM_RX_MPDU_AMSDU_LAST_SUBFRAME   = 0x80;
+constexpr uint32_t IWM_BAR_FRAME_RELEASE_NSSN_MASK   = 0x00000FFFu;
+constexpr uint32_t IWM_BAR_FRAME_RELEASE_BAID_MASK   = 0x3F000000u;
 
 /* TX flags & rate_n_flags */
 constexpr uint32_t IWM_TX_CMD_FLG_ACK                = 1u << 3;
+constexpr uint32_t IWM_TX_CMD_FLG_STA_RATE           = 1u << 4;
 constexpr uint32_t IWM_TX_CMD_FLG_SEQ_CTL            = 1u << 13;
 constexpr uint32_t IWM_TX_CMD_FLG_KEEP_SEQ_CTL       = 1u << 18;
 constexpr uint32_t IWM_TX_CMD_FLG_MH_PAD             = 1u << 20;
 constexpr uint16_t IWM_TX_CMD_OFFLD_PAD              = 1u << 13;
 constexpr uint32_t IWM_TX_CMD_LIFE_TIME_INFINITE     = 0xFFFFFFFFu;
 constexpr uint32_t IWM_TX_CMD_LIFE_TIME_PROBE_RESP   = 40000u; /* 40 ms */
+constexpr uint16_t IWM_DUMP_TX_FIFO_FLUSH            = 1u << 1;
+constexpr unsigned IWM_LQ_MAX_RETRY_NUM              = 16;
 constexpr uint32_t IWM_RATE_VHT_MCS_NSS_POS          = 4;
 constexpr uint32_t IWM_RATE_MCS_HT_MSK               = 1u << 8;
 constexpr uint32_t IWM_RATE_MCS_CCK_MSK              = 1u << 9;
@@ -956,6 +983,66 @@ struct iwm_rx_mpdu_desc {
   iwm_rx_mpdu_desc_v1 v1;
 };
 static_assert(sizeof(iwm_rx_mpdu_desc) == 48);
+
+struct iwm_rm_sta_cmd {
+  uint8_t sta_id;
+  uint8_t reserved[3];
+};
+static_assert(sizeof(iwm_rm_sta_cmd) == 4);
+
+struct iwm_frame_release {
+  uint8_t baid;
+  uint8_t reserved;
+  uint16_t nssn;
+};
+static_assert(sizeof(iwm_frame_release) == 4);
+
+struct iwm_bar_frame_release {
+  uint32_t sta_tid;
+  uint32_t ba_info;
+};
+static_assert(sizeof(iwm_bar_frame_release) == 8);
+
+struct iwm_lq_cmd {
+  uint8_t sta_id;
+  uint8_t reduced_tpc;
+  uint16_t control;
+  uint8_t flags;
+  uint8_t mimo_delim;
+  uint8_t single_stream_ant_msk;
+  uint8_t dual_stream_ant_msk;
+  uint8_t initial_rate_index[IWM_AC_NUM];
+  uint16_t agg_time_limit;
+  uint8_t agg_disable_start_th;
+  uint8_t agg_frame_cnt_limit;
+  uint32_t reserved2;
+  uint32_t rs_table[IWM_LQ_MAX_RETRY_NUM];
+  uint32_t ss_params;
+};
+static_assert(sizeof(iwm_lq_cmd) == 88);
+
+struct iwm_ba_notif {
+  uint8_t sta_addr[6];
+  uint16_t reserved;
+  uint8_t sta_id;
+  uint8_t tid;
+  uint16_t seq_ctl;
+  uint64_t bitmap;
+  uint16_t scd_flow;
+  uint16_t scd_ssn;
+  uint8_t txed;
+  uint8_t txed_2_done;
+  uint8_t reduced_txp;
+  uint8_t reserved1;
+};
+static_assert(sizeof(iwm_ba_notif) == 28);
+
+struct iwm_tx_path_flush_cmd_v1 {
+  uint32_t queues_ctl;
+  uint16_t flush_ctl;
+  uint16_t reserved;
+};
+static_assert(sizeof(iwm_tx_path_flush_cmd_v1) == 8);
 
 struct iwm_tx_cmd {
   uint16_t len;
