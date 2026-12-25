@@ -872,19 +872,6 @@
   border-bottom: 1px solid var(--nd-frame);
 }
 
-.nd-titlebar > .nd-stripe {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  display: none;
-  pointer-events: none;
-}
-
-:root[data-skin-step="true"] .nd-titlebar > .nd-stripe {
-  display: block;
-}
-
 .nd-cat-only {
   display: none !important;
 }

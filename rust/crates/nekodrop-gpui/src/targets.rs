@@ -170,7 +170,7 @@ impl Ui {
                     pick_y+36.
                 };
                 let mut menu = panel(15., top, 416., h, 6., CARD)
-                    .shadow(motion::popup_shadow(1.))
+                    .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
                     .id("nearby-targets")
                     .overflow_y_scroll()
                     .occlude()
@@ -181,7 +181,7 @@ impl Ui {
                 for (i, t) in nearby.into_iter().enumerate() {
                     let chosen = t.same(&selected);
                     let option = at(4., 4. + i as f32 * 30., 406., 30.)
-                        .rounded(px(5.))
+                        .shape(Part::Chip, 5.)
                         .when(chosen, |d| d.bg(rgb(TINT)))
                         .when(!chosen, |d| d.hover(|s| s.bg(rgb(TINT))))
                         .child(txt(7., 15., 390., t.label(), 12., if chosen { TEAL } else { INK }));

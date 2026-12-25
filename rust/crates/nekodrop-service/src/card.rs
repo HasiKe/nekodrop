@@ -856,8 +856,8 @@ mod platform {
     }
 
     /// The hardware ID a driver binds to: a USB interface function's own ID
-    /// (USB\\VID_0BDA&PID_C820&MI_02), the verified subsystem ID for WCN7850,
-    /// otherwise the profile's ID.
+    /// (USB\\VID_0BDA&PID_C820&MI_02), the card's own listed subsystem ID for
+    /// WCN7850, otherwise the profile's ID.
     fn binding_hardware_id(instance_id: &str, profile: &AdapterProfile) -> String {
         if instance_id.len() > 4 && instance_id[..4].eq_ignore_ascii_case("USB\\") {
             if let Some(pos) = instance_id[4..].find('\\') {
@@ -865,7 +865,9 @@ mod platform {
             }
         }
         if profile.chip == card_catalog::ChipKind::QcaWcn7850 {
-            return card_catalog::WCN7850_VERIFIED_SUBSYS_ID.to_string();
+            if let Some(id) = card_catalog::wcn7850_verified_subsys_id(instance_id) {
+                return id.to_string();
+            }
         }
         profile.hardware_id()
     }

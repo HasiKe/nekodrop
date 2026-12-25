@@ -90,16 +90,6 @@
       "spacing": 6,
       "radius": 1
     },
-    "Stripe": {
-      "type": "bands",
-      "stops": [
-        { "color": "#E5383B", "end": 0.28 },
-        { "color": "#F4B740", "end": 0.50 },
-        { "color": "#2F6FED", "end": 0.72 },
-        { "color": "#19A7A0", "end": 0.88 },
-        { "color": "#7B5CD6", "end": 1.0 }
-      ]
-    },
     "WarnPillBg": "@WarnBg",
     "WarnPillFg": "@Warn",
     "WarnIconBg": "@WarnBg",

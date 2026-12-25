@@ -258,8 +258,8 @@ impl Ui {
                     .absolute()
                     .size_full(),
                 )
-                .child(at(10., 14., 160., 4.).rounded_full().bg(rgb(EDGE)))
-                .child(at(10., 14., length, 4.).rounded_full().bg(rgb(TEAL)))
+                .child(at(10., 14., 160., 4.).shape(Part::Progress, parts::ROUND).bg(rgb(EDGE)))
+                .child(at(10., 14., length, 4.).shape(Part::Progress, parts::ROUND).bg(rgb(TEAL)))
                 .child(
                     radar::disc(10. + length, 16., 9., CARD)
                         .border_1()
@@ -329,7 +329,7 @@ impl Ui {
                 let active = i == chosen;
                 let c = if active { TEAL } else { SUB };
                 let item = at(start, mid - 12., width, 24.)
-                    .rounded(px(5.))
+                    .shape(Part::Chip, 5.)
                     .when(active, |d| strong(d.bg(rgb(TINT))))
                     .child(if group == 0 && i > 0 {
                         div()
@@ -379,7 +379,7 @@ impl Ui {
                     let active = edge == side || (edge.is_empty() && i == 0);
                     float.child(click(
                         at(292. + i as f32 * 56., mid - 12., 56., 24.)
-                            .rounded(px(5.))
+                            .shape(Part::Chip, 5.)
                             .when(active, |s| strong(s.bg(rgb(TINT))))
                             .child(center(
                                 28.,

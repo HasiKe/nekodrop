@@ -166,7 +166,6 @@ export function buildDefaultThemeCssVars(dark: boolean): Record<string, string> 
     '--nd-bubble-frame': accentHex,
     '--nd-glass-highlight': 'transparent',
     '--nd-halftone': 'none',
-    '--nd-stripe': 'transparent',
     // States & relay
     '--nd-accent': accentHex,
     '--nd-accent-subtle': accentSubtle,

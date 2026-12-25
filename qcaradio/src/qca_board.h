@@ -39,17 +39,25 @@ std::string format_board_name(uint16_t subven, uint16_t subdev, uint32_t chip_id
 bool select_regdb(std::span<const uint8_t> board2, uint16_t subven, uint16_t subdev,
                   uint32_t chip_id, uint32_t board_id, BoardEntry &out);
 
-/* Verified WCN7850 board: PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B (MSI MS-7E59 / NCM865).
- * Exact BDF entry in linux-firmware ath12k/WCN7850/hw2.0/board-2.bin:
- *   bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255 */
-constexpr uint16_t kVerifiedSubven = 0x105Bu;
-constexpr uint16_t kVerifiedSubdev = 0xE0F7u;
-constexpr const char *kVerifiedBdfName =
-    "bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,"
-    "qmi-chip-id=2,qmi-board-id=255";
+/* WCN7850 boards allowed for automatic takeover. Each has an exact BDF entry in
+ * linux-firmware ath12k/WCN7850/hw2.0/board-2.bin (qmi-chip-id=2,qmi-board-id=255):
+ *   105B:E0F7  PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B (MSI MS-7E59 / NCM865)
+ *   1EAC:8000  PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC (ASUS TUF GAMING B650M-E, experimental) */
+struct BoardId {
+  uint16_t subven;
+  uint16_t subdev;
+};
+constexpr BoardId kVerifiedBoards[] = {
+    {0x105Bu, 0xE0F7u},
+    {0x1EACu, 0x8000u},
+};
+constexpr const char *kVerifiedBoardList = "105B:E0F7, 1EAC:8000";
 
 constexpr bool is_verified_board(uint16_t subven, uint16_t subdev) {
-  return subven == kVerifiedSubven && subdev == kVerifiedSubdev;
+  for (const auto &b : kVerifiedBoards) {
+    if (b.subven == subven && b.subdev == subdev) return true;
+  }
+  return false;
 }
 
 /* Locate exact OEM BDF inside board-2.bin (exact name or exact + ",variant=").

@@ -6,15 +6,39 @@
 
 ---
 
-## Unreleased
+## v3.6.10 (Preview / 预览版)
 
 ### 中文
 
+- **主题几乎什么都能换**：除了颜色，现在还能换形状、边框、阴影、像素阶梯角、雷达样式、所有图标、窗口和雷达背景、中心图、头像框、字体和动画。没写的地方用默认样子，写错一项只跳过那一项。
+- **自定义素材**：在 设置 → 常规 点一项、选一张图片就能换，可以单独恢复，也可以导出成 `.nekotheme` 分享。
+- **让 AI 做主题**：AI 助手 (MCP) 可以查看、检查、应用主题，也能换回原来的主题。写法见 [主题制作指南](https://github.com/zheznanohana/nekodrop/wiki/Theme-Guide)。
+- 去掉了主题里标题栏下方的彩色条。
 - **装有 Radmin VPN 的电脑**（#753）：Radmin VPN 的虚拟网卡不再被当成有线网络，「上网和 AirDrop 同时用」模式下开机会正常自动连接 Wi-Fi。感谢 [@Shigz007](https://github.com/Shigz007)。
+- **AirDrop 通知的“打开文件夹”**（#735）：开启按类型分类后，点 AirDrop 接收通知上的按钮现在会打开收件文件夹。感谢 [@fireworks6677](https://github.com/fireworks6677)。
+- **蓝牙广播位不足的电脑**（#760）：AirDrop 的蓝牙信号排不上时，互传联盟、Quick Share 等会短暂让位，等它发出后立即恢复，iPhone 就能看到这台电脑。感谢 [@yanritian](https://github.com/yanritian)。
+- **小米互传发送大文件**（#761）：“所有人”模式下，电脑传文件时会继续回应手机的心跳，避免手机中途断开。感谢 [@yanritian](https://github.com/yanritian)。
+- **高通 WCN7850**（#743）：新增 `17CB:1107 / 80001EAC` 板卡（华硕 TUF GAMING B650M-E），实验性按需 AirDrop。其他 OEM 板卡仍由 Windows 管理。
+- **高通 WCN7850 内存占用**（#766）：修复每次启用网卡都会漏掉大量内存的问题，启动后也会把用不到的内存还给 Windows。感谢 [@linyusenzz](https://github.com/linyusenzz)。
+- **Windows 网络类别**（#757）：“上网和 AirDrop 同时用”时会沿用 Windows 对当前接入点的公用或专用设置，也能在 Wi-Fi 页面自己选。未知网络仍按公用处理。感谢 [@gavinzhangth](https://github.com/gavinzhangth)。
+- **Clash 联动**（#757）：联动进程意外退出后会自动恢复。感谢 [@gavinzhangth](https://github.com/gavinzhangth)。
+- **安装日志**（#762）：下载网卡固件失败时，会写明是哪个地址、什么原因。
 
 ### English
 
+- **Themes can change almost everything**: shapes, outlines, shadows, pixel corners, radar style, every icon, window and radar backgrounds, centre pictures, avatar frames, font and motion, as well as colours. Anything left out keeps its default look, and a wrong field is skipped on its own.
+- **Custom art**: in Settings → General, click an item and pick a picture. Reset items one by one, or export a `.nekotheme` to share.
+- **Themes with an AI assistant**: the MCP server can list, check and apply themes, and go back to the previous one. See the [theme guide](https://github.com/zheznanohana/nekodrop/wiki/Theme-Guide-en).
+- Removed the coloured strip under the title bar from themes.
 - **PCs with Radmin VPN** (#753): Its virtual adapter no longer counts as a wired connection, so Wi-Fi connects by itself at startup with Wi-Fi and AirDrop together. Thanks to [@Shigz007](https://github.com/Shigz007).
+- **"Open folder" on AirDrop notifications** (#735): With sorting by type on, the button on a received AirDrop notification now opens the receive folder. Thanks to [@fireworks6677](https://github.com/fireworks6677).
+- **PCs with little room for Bluetooth advertisements** (#760): When AirDrop's Bluetooth signal has to queue, MTA, Quick Share and others briefly step aside and resume as soon as it is on the air, so iPhones can see the PC. Thanks to [@yanritian](https://github.com/yanritian).
+- **Large files to Xiaomi phones** (#761): In Everyone mode the PC keeps answering the phone's heartbeats while a file is being sent, so the phone does not drop the connection midway. Thanks to [@yanritian](https://github.com/yanritian).
+- **Qualcomm WCN7850** (#743): Added the `17CB:1107 / 80001EAC` board (ASUS TUF GAMING B650M-E) with experimental on-demand AirDrop. Other OEM boards stay on the Windows driver.
+- **Qualcomm WCN7850 memory use** (#766): Fixed a large memory leak each time the card was started, and unused memory now goes back to Windows after startup. Thanks to [@linyusenzz](https://github.com/linyusenzz).
+- **Windows network category** (#757): With Wi-Fi and AirDrop together, the connection keeps the Public or Private setting Windows has for this access point, and you can choose it on the Wi-Fi page. Unknown networks stay Public. Thanks to [@gavinzhangth](https://github.com/gavinzhangth).
+- **Clash link** (#757): The helper restarts by itself if it exits unexpectedly. Thanks to [@gavinzhangth](https://github.com/gavinzhangth).
+- **Setup log** (#762): When the Wi-Fi firmware cannot be downloaded, the log now says which address failed and why.
 
 ---
 

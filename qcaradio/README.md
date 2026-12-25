@@ -4,12 +4,16 @@ User-mode AWDL radio daemon (`nekodrop-radio-qca.exe`) for the Qualcomm WCN7850 
 
 ## Verified Board & Exact BDF
 
-Automatic driver takeover is restricted to the hardware-verified OEM subsystem:
+Automatic driver takeover is restricted to the OEM subsystems listed here:
 
 - **Verified Hardware ID**: `PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B` (`REV_01`, MSI MS-7E59 / NCM865)
 - **Exact BDF entry** in `linux-firmware` (`ath12k/WCN7850/hw2.0/board-2.bin`):
   ```text
   bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255
+  ```
+- **Experimental Hardware ID** (takeover enabled, no AirDrop or hand-back result yet): `PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC` (`REV_01`, ASUS TUF GAMING B650M-E), with its own exact entry:
+  ```text
+  bus=pci,vendor=17cb,device=1107,subsystem-vendor=1eac,subsystem-device=8000,qmi-chip-id=2,qmi-board-id=255
   ```
 - **Firmware**: `ath12k/WCN7850/hw2.0/ncm865/{amss.bin,m3.bin}` and `ath12k/WCN7850/hw2.0/board-2.bin` (pinned in `scripts/fetch-deps.ps1`).
 

@@ -25,6 +25,12 @@ Access starts in read-only mode. Turning it off persists across restarts. Call `
 - Use `history_query` to filter transfer history by date, direction and status. Use `log_query` for classified service and worker errors since MCP activation, filtered by source, category and an inclusive since_ms / until_ms range. Both accept limit and offset. MCP retains up to 8192 classified events from the last hour and clears them when disabled. The summary counts observations in the last ten minutes. Section 01 shows coverage, truncation and omitted groups. Section 10 shows the latest 32 groups by source, event, category, code and signal. First and last observations do not imply continuous failure. Use log_query for individual events.
 - Retrieve a repository skill or agent using `workflow` or MCP Prompts: `fix-nekodrop`, `add-wifi-card`, `wifi-card-adapter`, `throughput`, `field-testing`, `report-regression`. In a checkout, clients with delegation support can hand off work to the adapter agent.
 
+## Making themes
+
+Ask for the style you want. With **Allow changes** on, the assistant applies the theme so you can see it, then keeps adjusting or goes back to the previous one.
+
+`theme_list` and `theme_get` read themes, `theme_check` checks without saving, `theme_apply` saves and switches, and `theme_select` switches or goes back. The assistant can rewrite only themes made here, never ones you installed. See the [theme guide](Theme-Guide-en), which assistants read through `workflow` as `create-theme`.
+
 ## Measuring transfers
 
 Tell the assistant which devices you have. Use `test_begin` and `test_results` on the same connection. Test one device pair at a time.

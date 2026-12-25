@@ -29,6 +29,8 @@ mod plugin_views;
 mod confirm;
 mod shop;
 mod skin;
+mod parts;
+use parts::{Part, Shaped};
 mod material;
 use skin::{ON_ACCENT, rgb};
 const BG: u32 = 0xf3f5f9;
@@ -46,16 +48,22 @@ fn at(x: f32, y: f32, w: f32, h: f32) -> Div {
 }
 fn panel(x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) -> Div {
     let surface=w>=200. && h>=40. && r>=8. && matches!(c,CARD|PANEL);
-    let d=at(x, y, w, h)
-        .bg(if surface {
-            material::surface(c)
-        } else { solid_background(rgb(c)) })
-        .rounded(px(if surface{skin::card_radius(r)}else{r}))
+    let d=slab(x, y, w, h, c)
+        // Hard copies sit under a pixel corner; a see-through fill would show them.
+        .when(surface && !parts::get(Part::Card).is_some_and(|s|s.stepped()), |d| d.bg(material::surface(c)));
+    if !surface { return d.shape(Part::Input, r); }
+    let d=d.rounded(px(skin::card_radius(r)));
+    let d=if c==CARD && r==8. { skin::card(d) } else { d };
+    if parts::get(Part::Card).is_some() { d.shape(Part::Card, skin::card_radius(r)) } else { d }
+}
+fn slab(x: f32, y: f32, w: f32, h: f32, c: u32) -> Div {
+    at(x, y, w, h)
+        .bg(solid_background(rgb(c)))
         .border_1()
-        .border_color(rgb(EDGE));
-    if c==CARD && r==8. && w>=200. { skin::card(d) } else { d }
+        .border_color(rgb(EDGE))
 }
 fn label(t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
+    let sz = sz * parts::text_scale();
     div()
         .text_size(px(sz))
         .line_height(px(sz + 5.))
@@ -76,13 +84,16 @@ fn center(x: f32, y: f32, w: f32, t: impl Into<SharedString>, sz: f32, c: u32) -
 fn icon(x: f32, y: f32, t: &'static str, sz: f32, c: u32) -> Div {
     // Keep the icon's em box and line box concentric; do not crop larger
     // animated glyphs to a fixed 20px text row.
+    if let Some(art) = parts::icon_art(t, x, y, sz, c) {
+        return art;
+    }
     let side = sz.ceil() + 6.;
     at(x - side / 2., y - side / 2., side, side)
         .flex()
         .items_center()
         .justify_center()
         .font_family(icon_face())
-        .child(label(t, sz, c).line_height(px(sz)))
+        .child(label(t, sz, c).text_size(px(sz)).line_height(px(sz)))
 }
 mod fonts;
 use fonts::{icon_face, ui_face};
@@ -96,8 +107,9 @@ fn strong(d: Div) -> Div {
     d.font_weight(FontWeight::SEMIBOLD)
 }
 fn button(x: f32, y: f32, w: f32, h: f32, t: impl Into<SharedString>, primary: bool) -> Div {
-    panel(x, y, w, h, skin::button_radius().min(h/2.), if primary { TEAL } else { skin::DIALOG })
+    slab(x, y, w, h, if primary { TEAL } else { skin::DIALOG })
         .border_color(rgb(if primary { TEAL } else { 0xd6d6d6 }))
+        .shape(Part::Button, skin::button_radius().min(h/2.))
         .flex()
         .items_center()
         .justify_center().overflow_hidden().px(px(4.)).child(label(t, 12., if primary { ON_ACCENT } else { INK }).min_w_0().truncate().when(primary, |a| a.font_weight(FontWeight::SEMIBOLD)),
@@ -200,6 +212,8 @@ struct Ui {
     race_nav:Option<bool>,
     app_fields: apps::Drafts,
     still: bool,
+    /// The theme, not the user or Windows, turned motion off.
+    theme_still: bool,
     options: Vec<bool>,
 
     page: Page,
@@ -253,6 +267,7 @@ impl Ui {
             nav:Default::default(),
             race_nav:None,app_fields:Default::default(),
             still: has("--snapshot") || !motion::enabled(),
+            theme_still: false,
             options: if demo { vec![true; 14] } else { vec![] },
             page: if has("--history") {
                 History
@@ -317,7 +332,7 @@ impl Ui {
             if let Some(theme) = args.iter().find_map(|arg|arg.strip_prefix("--theme=")) {
                 let path = std::path::Path::new(theme);
                 if path.is_file() {
-                    if let Ok(mut pack) = commands::packs::validate(path) {
+                    if let Ok(mut pack) = commands::packs::load(path) {
                         pack["_custom"] = serde_json::json!(true);
                         let id = skin::id(&pack).to_owned();
                         let mut all = skin::builtins();
@@ -552,15 +567,24 @@ impl Render for Ui {
         if self.page == Settings {
             self.bind_fields(w, cx);
         }
+        fonts::load_theme(cx);
+        if parts::motion_look().off {
+            self.theme_still |= !self.still;
+            self.still = true;
+        } else if std::mem::take(&mut self.theme_still) {
+            self.still = false;
+        }
         let _geometry=skin::radius_scope(self.prefs.general.radius.unwrap_or(self.state.card_radius));
         self.glide.tick(&self.scroll, w);
         self.peer_glide.tick(&self.peers, w);
         if self.page==Wifi {
-            let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK));
+            let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK))
+                .children(parts::window_art(f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)));
             return self.wireless(root,w,cx);
         }
         if self.page==Settings{
-            let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK));
+            let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK))
+                .children(parts::window_art(f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)));
             let view=self.settings(root,w,cx);
             let view=self.radius_capture(view,cx);
             return self.track_thumb(view,cx)
@@ -625,6 +649,7 @@ impl Render for Ui {
             .overflow_hidden()
             .text_color(rgb(INK))
             .font_family(ui_face())
+            .children(parts::window_art(width, height))
             .child(
                 at(
                     0.,
@@ -642,7 +667,7 @@ impl Render for Ui {
                 if self.page == Main {
                     div()
                 } else {
-                    radar::mark(25., 19.5, TEAL)
+                    radar::brand(25., 19.5)
                 }
             } else {
                 icon(title_x-16., 20., glyph, 14., INK)
@@ -674,7 +699,6 @@ impl Render for Ui {
                 }
             }
         }
-        let root = skin::stripe_at(root,width,if bottom_header{header_y}else{37.});
         let content = match self.page {
             Main => self.workspace(root,width,height,w,cx),
             Send => self.main_view(root, 440., height, w, cx),
@@ -724,6 +748,9 @@ fn send_args(args:&[String])->(bool,Vec<String>){
 }
 fn main() {
     let mut launch = std::env::args().skip(1).collect::<Vec<_>>();
+    if launch.first().map(String::as_str) == Some("--wifi-category") {
+        std::process::exit(if wireless::apply_category(&launch) { 0 } else { 1 });
+    }
     match commands::handle(&mut launch) {
         Ok(true) => return,
         Ok(false) => {}

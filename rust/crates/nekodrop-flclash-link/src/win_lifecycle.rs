@@ -15,7 +15,7 @@ const RUN_VALUE_NAME: &str = "nekodrop-clash-egress";
 /// Returns the per-user mutex base name matching C# `Program.cs`:
 /// `Local\NekoDrop.FlClashLink.<USER_SID>`.
 pub fn instance_name() -> String {
-    format!(r"Local\NekoDrop.FlClashLink.{}", current_user_sid())
+    nekodrop_contracts::service_protocol::clash_watcher_mutex(&current_user_sid())
 }
 
 #[cfg(windows)]

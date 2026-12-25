@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace qca {
@@ -28,6 +29,15 @@ struct AlignedPoolStats {
   size_t top_runs_pages[4] = {};
 };
 
+/* Pure helpers exposed for offline unit tests (zero SeLockMemoryPrivilege dependency). */
+void expand_large_block_pfns(const uintptr_t *bases, size_t block_count, size_t pages_per_large,
+                             std::vector<uintptr_t> &out);
+uint64_t compute_os_reserve_bytes(uint64_t avail_bytes, bool large_sweep);
+size_t compute_large_sweep_passes(uint64_t avail_bytes, uint64_t reserve_bytes,
+                                  size_t batch_blocks, size_t large_bytes);
+std::vector<std::pair<size_t, size_t>>
+collect_unused_page_runs(const std::vector<uintptr_t> &frames, const std::vector<uint8_t> &used);
+
 class AlignedDmaPool final : public IDmaHost, public IContigAllocator {
 public:
   AlignedDmaPool() = default;
@@ -36,22 +46,23 @@ public:
   AlignedDmaPool &operator=(const AlignedDmaPool &) = delete;
 
   static constexpr size_t kPageBytes = 4096u;
+  static constexpr size_t kLargeBytes = 2u * 1024u * 1024u;
+  static constexpr size_t kPagesPerLarge = kLargeBytes / kPageBytes; /* 512 */
 
   bool init(size_t max_pages, size_t min_pages, uint64_t below, std::string &error);
+  void reset();
   AlignedPoolStats stats() const;
 
   /* IDmaHost */
   bool alloc(size_t bytes, size_t align, uint64_t dma_limit, DmaRegion &out) override;
   void free(const DmaRegion &reg) override;
+  size_t trim_unused() override;
   void barrier() override;
 
   /* IContigAllocator (tracks allocations in a tentative transaction until commit) */
   bool alloc(size_t bytes, size_t align, uint64_t &pa_out) override;
   void release_all() override;
   void commit_allocations();
-
-  /* Release all unused pages back to Windows once bring-up allocations are fixed. */
-  void trim_unused();
 
 private:
   struct Span {
@@ -63,7 +74,6 @@ private:
                       DmaRegion &out);
 
   bool _is_large_blocks = false;
-  std::vector<uintptr_t> _large_pfns;
   uint8_t *_view = nullptr;
   std::vector<uintptr_t> _frames;
   std::vector<uint8_t> _used;

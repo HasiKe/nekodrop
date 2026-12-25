@@ -266,7 +266,6 @@ export class HistoryView {
         h('span.nd-dlg-pill.is-confirm', null, t('dialog.ask')),
         h('span.nd-dlg-title', null, t('hist.heading')),
         closeX,
-        h('div.nd-stripe'),
       ),
       h(
         'div.nd-dlg-body',

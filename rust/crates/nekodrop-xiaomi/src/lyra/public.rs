@@ -13,7 +13,7 @@ use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use nekodrop_transfer::atomic::{AsyncAtomicTempFile, AtomicTempFile};
 use nekodrop_transfer::names::sanitize_incoming_name;
 use p256::{ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint, PublicKey};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 use tokio::io::AsyncReadExt;
@@ -36,6 +36,8 @@ const IDLE: Duration = Duration::from_secs(120);
 const MAX_FILES: usize = 256;
 const PART: usize = 992;
 const MAX_PARTS: usize = 128;
+// Control packets kept for later while a file is on its way.
+const MAX_HELD: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -251,6 +253,13 @@ pub(super) fn starts_physical_sync(p: &[u8], fragmented: bool) -> bool {
         .and_then(|frame| frame.sync_request)
         .is_some_and(|req| matches!(req.medium(), 128 | 256))
 }
+fn physical_frame(p: &[u8]) -> Option<PhysicalFrameInner> {
+    let (kind, body) = mesh_parts(p).ok()?;
+    if kind != 9 {
+        return None;
+    }
+    PhysicalOuter::decode(&body[..]).ok()?.envelope?.frame
+}
 pub(super) fn physical(f: PhysicalFrameInner) -> Result<Vec<u8>> {
     mesh(
         9,
@@ -381,6 +390,7 @@ impl std::error::Error for RetryablePublicError {}
 
 pub struct PublicSession {
     link: Link,
+    held: VecDeque<Vec<u8>>,
     local: u32,
     remote: u32,
     full: u32,
@@ -398,6 +408,7 @@ impl PublicSession {
     fn new(link: Link, peer: Ipv4Addr, local_ip: Ipv4Addr, full: u32) -> Self {
         Self {
             link,
+            held: VecDeque::new(),
             local: LOCAL_ID,
             remote: 0,
             full,
@@ -425,6 +436,32 @@ impl PublicSession {
             self.link.send(physical(ack)?).await?;
         }
         Ok(())
+    }
+    async fn next_packet(&mut self) -> Result<Vec<u8>> {
+        match self.held.pop_front() {
+            Some(p) => Ok(p),
+            None => self.link.recv().await,
+        }
+    }
+    /// Runs file I/O while answering the phone's heartbeats. A phone that gets no
+    /// answer closes the session in the middle of a large file (#761).
+    async fn keep_alive<T>(&mut self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        tokio::pin!(work);
+        loop {
+            let packet = tokio::select! {
+                biased;
+                p = self.link.recv() => p?,
+                r = &mut work => return r,
+            };
+            match physical_frame(&packet) {
+                Some(f) => self.handle_physical(f).await?,
+                // Express events are read in order once the file is written.
+                None => {
+                    ensure(self.held.len() < MAX_HELD, "too many control packets")?;
+                    self.held.push_back(packet);
+                }
+            }
+        }
     }
     async fn read_logical(&mut self) -> Result<(LogicalFrameMsg, LogicalInner)> {
         loop {
@@ -669,14 +706,10 @@ impl PublicSession {
     async fn read_proxy(&mut self, expected: u8) -> Result<Vec<u8>> {
         let key = self.key.ok_or("missing channel key")?;
         loop {
-            let p = self.link.recv().await?;
+            let p = self.next_packet().await?;
             if p.len() >= 4 && p[0] == 9 {
-                if let Ok(body) = mesh_parts(&p).map(|(_, b)| b) {
-                    if let Ok(f) = PhysicalOuter::decode(&body[..]) {
-                        if let Some(f) = f.envelope.and_then(|e| e.frame) {
-                            self.handle_physical(f).await?;
-                        }
-                    }
+                if let Some(f) = physical_frame(&p) {
+                    self.handle_physical(f).await?;
                 }
                 continue;
             }
@@ -904,11 +937,13 @@ impl PublicSession {
                 let n = file.read(&mut buf).await?;
                 if n == 0 {
                     ensure(offset == *size, "file changed while sending")?;
-                    express::chunk(&mut lanes[lane_index], &key, stream, offset, &[]).await?;
+                    self.keep_alive(express::chunk(&mut lanes[lane_index], &key, stream, offset, &[]))
+                        .await?;
                     break;
                 }
                 ensure(offset + n as u64 <= *size, "file grew while sending")?;
-                express::chunk(&mut lanes[lane_index], &key, stream, offset, &buf[..n]).await?;
+                self.keep_alive(express::chunk(&mut lanes[lane_index], &key, stream, offset, &buf[..n]))
+                    .await?;
                 if mode == 2 {
                     lane_index = (lane_index + 1) % lanes.len();
                 }
@@ -1612,6 +1647,31 @@ mod tests {
                 assert!(lane_data(&packet, &[8u8; 32]).is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn heartbeats_are_answered_while_a_file_is_written() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let socket = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
+        let to = SocketAddrV4::new(ip, socket.local_addr().unwrap().port());
+        let mut phone = Link::connect(ip, to).await.unwrap();
+        phone.send(vec![33, 4, 0, 5, 7]).await.unwrap();
+        let link = timeout(Duration::from_secs(5), Link::accept(socket, ip)).await.unwrap().unwrap();
+        let mut session = PublicSession::new(link, ip, ip, 1);
+        let beat = msg!(PhysicalFrameInner, id: 0, kind: 4,
+            heartbeat: msg!(PhysicalHeartbeat, uptime_ms: 77));
+        phone.send(physical(beat).unwrap()).await.unwrap();
+        // The "file" is done only once the phone has its answer.
+        let done = session
+            .keep_alive(async {
+                let answer = timeout(Duration::from_secs(5), phone.recv()).await??;
+                Ok(physical_frame(&answer).and_then(|f| f.heartbeat_ack).map(|a| a.request_uptime_ms()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(done, Some(77));
+        // Anything that is not a heartbeat waits for its reader.
+        assert_eq!(session.next_packet().await.unwrap(), vec![33, 4, 0, 5, 7]);
     }
 
     #[test]

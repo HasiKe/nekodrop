@@ -11,6 +11,30 @@ pub const DECLINED: u32 = 0x1000003;
 pub const ASKING: u32 = 0x1000004;
 pub const SENDING: u32 = 0x1000005;
 pub const ON_ACCENT: u32 = 0x1000000;
+pub const FRAME: u32 = 0x1000006;
+/// Palette names a theme may write as `@Name`.
+pub fn token(name: &str) -> Option<u32> {
+    Some(match name {
+        "Accent" => TEAL,
+        "OnAccent" => ON_ACCENT,
+        "AccentSubtle" => TINT,
+        "Text" => INK,
+        "Text2" => SUB,
+        "MicaSolid" => BG,
+        "Card" => CARD,
+        "CardHover" => 0xffffff,
+        "RadarBg" => PANEL,
+        "DialogSurface" => DIALOG,
+        "Border" => EDGE,
+        "BorderStrong" => 0xd1d1d1,
+        "Frame" => FRAME,
+        "BubbleFrame" => 0x45958f,
+        "Success" => GREEN,
+        "SuccessBg" => 0xdff6dd,
+        "Error" => RED,
+        _ => return None,
+    })
+}
 pub fn system() -> (bool, u32) {
     (chrome::apps_use_dark_theme(), chrome::system_accent_rgb())
 }
@@ -31,7 +55,7 @@ pub fn title(t: &Value) -> &str {
         .or_else(|| v.as_str())
         .unwrap_or_else(|| id(t))
 }
-fn mix(a: u32, b: u32, k: f32) -> u32 {
+pub(super) fn mix(a: u32, b: u32, k: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = (((a >> shift) & 255) as f32, ((b >> shift) & 255) as f32);
         (x + (y - x) * k.clamp(0., 1.)).round() as u32
@@ -246,7 +270,6 @@ struct Palette {
     line: [f32; 4],
     radius: f32,
     button_radius: f32,
-    stripe: [(f32, u32); 8],
     accent: u32,
     on: u32,
     subtle: u32,
@@ -340,15 +363,6 @@ impl Palette {
                 }
             }
         }
-        let mut stripe = [(1., color("Stripe", accent)); 8];
-        if let Some(stops) = t["colors"]["Stripe"]["stops"].as_array() {
-            for (slot, stop) in stripe.iter_mut().zip(stops) {
-                *slot = (
-                    stop["end"].as_f64().unwrap_or(1.) as f32,
-                    hex(&stop["color"], bg).unwrap_or(accent),
-                );
-            }
-        }
         let radius = |key: &str, default: f64| {
             t["geometry"][key]
                 .as_f64()
@@ -361,7 +375,6 @@ impl Palette {
             mac: t["chrome"]["titleBar"] == "macos",
             framed,
             line,
-            stripe,
             frame: color("Frame", color("BorderStrong", ink)),
             radius: radius("cardRadius", 11.),
             button_radius: radius("buttonRadius", 7.),
@@ -420,6 +433,7 @@ impl Palette {
             0x45958f => self.bubble,
             0xffffff => self.hover,
             DIALOG => self.dialog,
+            FRAME => self.frame,
             FAILED => self.failed,
             DECLINED => self.declined,
             ASKING => self.asking,
@@ -453,6 +467,33 @@ fn appearance(s:&live::Snapshot)->(bool,u32){
         _=>s.system.0,
     };
     (dark,s.system.1)
+}
+/// WCAG contrast of the pairs people read most, light and dark.
+pub fn contrast(t: &Value) -> Value {
+    let light = |c: u32| {
+        let part = |shift: u32| {
+            let v = ((c >> shift) & 255) as f32 / 255.;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+    };
+    let ratio = |a: u32, b: u32| {
+        let (a, b) = (light(a), light(b));
+        let v = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        (f64::from(v) * 100.).round() / 100.
+    };
+    let mut out = json!({});
+    for (tone, dark) in [("light", false), ("dark", true)] {
+        let p = Palette::new(t, (dark, 0x0067c0));
+        out[tone] = json!({
+            "Text on Card":ratio(p.ink,p.card), "Text on MicaSolid":ratio(p.ink,p.bg),
+            "Text2 on Card":ratio(p.sub,p.card), "Text2 on RadarBg":ratio(p.sub,p.panel),
+            "OnAccent on Accent":ratio(p.on,p.accent), "Accent on Card":ratio(p.accent,p.card),
+            "Accent on AccentSubtle":ratio(p.accent,p.subtle), "Error on Card":ratio(p.error,p.card),
+        });
+    }
+    out["readable_from"] = json!(4.5);
+    out
 }
 pub fn native(s: &live::Snapshot) -> nekodrop_win_shell::contract::NativeThemeTokens {
     use nekodrop_win_shell::contract::{NativeThemeTokens as Tokens, RgbaColor};
@@ -511,21 +552,30 @@ pub fn native(s: &live::Snapshot) -> nekodrop_win_shell::contract::NativeThemeTo
 pub fn activate(s: &live::Snapshot) -> bool {
     let t = selected(s);
     let next = Some(Palette::with_material(t, appearance(s), s.materials));
+    let dark = next.is_some_and(|p| p.style.dark);
     let font_changed = super::fonts::activate(&s.ui_font);
-    CURRENT.replace(next) != next || font_changed
+    let palette_changed = CURRENT.replace(next) != next;
+    // `@Token` colours read the palette above, so the order matters.
+    let parts_changed = parts::activate(t, dark);
+    super::fonts::request(parts::font());
+    palette_changed || font_changed || parts_changed
 }
 pub fn style() -> material::Style {
     CURRENT.get().map(|p| p.style).unwrap_or_default()
 }
-pub fn rgb(key: u32) -> Rgba {
-    gpui::rgb(CURRENT.get().map_or_else(
+pub fn raw(key: u32) -> u32 {
+    CURRENT.get().map_or_else(
         || match key {
             FAILED | DECLINED => SUB,
             ASKING | SENDING => TEAL,
+            FRAME => INK,
             _ => key,
         },
         |p| p.map(key),
-    ))
+    )
+}
+pub fn rgb(key: u32) -> Rgba {
+    gpui::rgb(raw(key))
 }
 pub fn mac() -> bool {
     CURRENT.get().is_some_and(|p| p.mac)
@@ -543,6 +593,7 @@ impl Drop for RadiusScope {
     fn drop(&mut self){RADIUS.set(self.0);}
 }
 pub fn radius_scope(value:Option<u8>)->RadiusScope{RadiusScope(RADIUS.replace(value))}
+pub fn user_radius()->Option<f32>{RADIUS.get().map(|v|f32::from(v.min(20)))}
 pub fn default_radius()->f32{CURRENT.get().map_or(11.,|p|p.radius)}
 pub fn card_radius(default:f32)->f32{RADIUS.get().map_or(default,|v|f32::from(v.min(20)))}
 pub fn card(d: Div) -> Div {
@@ -555,21 +606,8 @@ pub fn card(d: Div) -> Div {
             .border_b(px(p.line[3]))
     })
 }
-pub fn stripe_at(mut d: Div, width: f32, y: f32) -> Div {
-    if let Some(p) = CURRENT.get().filter(|p| p.framed) {
-        let mut start = 0.;
-        for (end, color) in p.stripe {
-            let right = (end.clamp(0., 1.) * width).round();
-            if right > start {
-                d = d.child(at(start, y, right - start, 3.).bg(gpui::rgb(color)));
-                start = right;
-            }
-        }
-    }
-    d
-}
-
 fn text_width(t: &str, size: f32) -> f32 {
+    let size = size * parts::text_scale();
     t.chars()
         .map(|c| if (c as u32) >= 0x2E80 { size } else { 0.55 * size })
         .sum()
@@ -789,7 +827,87 @@ impl Ui {
                 },
             ));
         }
-        (cards,h)
+        self.art_controls(cards, h, selected, cx)
+    }
+    /// Pictures, icons and font of the current theme, each replaceable alone.
+    fn art_controls(&self, mut d: Div, top: f32, theme: Option<&Value>, cx: &mut Context<Self>) -> (Div, f32) {
+        let none = Value::Null;
+        let theme = theme.unwrap_or(&none);
+        let open = self.prefs.art_open;
+        let label = L::t("set.art");
+        let w = text_width(&label, 12.) + 40.;
+        d = d.child(click(
+            button(32., top, w, 28., "", false)
+                .child(txt(12., 13., w - 34., label, 12., INK))
+                .child(icon(w - 15., 13., if open { "\u{e70e}" } else { "\u{e70d}" }, 9., SUB)),
+            17010, cx, |s, _, _| s.prefs.art_open = !s.prefs.art_open,
+        ));
+        if theme["_custom"] == true {
+            let label = L::t("set.artExport");
+            let w = text_width(&label, 12.) + 16.;
+            d = d.child(click(button(520. - w, top, w, 28., label, false), 17011, cx,
+                |s, _, cx| s.perform("theme_export", json!({"theme":s.accent}), cx)));
+        }
+        if !open { return (d, top + 40.); }
+        let mut y = top + 48.;
+        d = d.child(txt(32., y, 488., L::t("set.artHint"), 11., SUB));
+        y += 18.;
+        let reset = L::t("set.artReset");
+        let reset_w = text_width(&reset, 11.) + 8.;
+        let slots: [(&'static str, &str, &[&str]); 9] = [
+            ("windowBackground", "art.window", &["art", "windowBackground"]),
+            ("radarBackground", "art.radar", &["art", "radarBackground"]),
+            ("hub:idle", "art.hubIdle", &["art", "hub", "idle"]),
+            ("hub:empty", "art.hubEmpty", &["art", "hub", "empty"]),
+            ("hub:transferring", "art.hubBusy", &["art", "hub", "transferring"]),
+            ("hub:done", "art.hubDone", &["art", "hub", "done"]),
+            ("avatarFrame", "art.avatar", &["art", "avatarFrame"]),
+            ("brandMark", "art.brand", &["art", "brandMark"]),
+            ("font", "art.font", &["text", "font"]),
+        ];
+        for (i, (slot, name, path)) in slots.into_iter().enumerate() {
+            let set = path.iter().fold(theme, |v, k| &v[*k]) != &Value::Null;
+            let (x, top) = (32. + (i % 2) as f32 * 248., y + (i / 2) as f32 * 36.);
+            let room = if set { 240. - reset_w - 8. } else { 240. };
+            d = d.child(click(
+                at(x, top, room, 30.).shape(Part::Chip, 6.).bg(rgb(if set { TINT } else { BG }))
+                    .child(icon(16., 15., if set { "\u{e73e}" } else { "\u{e710}" }, 10., if set { TEAL } else { SUB }))
+                    .child(txt(32., 15., room - 38., L::t(name), 12., INK)),
+                17020 + i, cx, move |_, w, cx| Self::pick_art(slot, w, cx),
+            ));
+            if set {
+                d = d.child(click(txt(x + 240. - reset_w, top + 15., reset_w, reset.clone(), 11., TEAL), 17040 + i, cx,
+                    move |s, _, cx| s.perform("theme_asset", json!({"slot":slot,"path":null,"theme":s.accent}), cx)));
+            }
+        }
+        y += 5. * 36. + 12.;
+        d = d.child(txt(32., y, 488., L::t("set.artIcons"), 11., SUB));
+        y += 16.;
+        let used = |c: char| [&theme["icons"], &theme["art"]["devices"]].into_iter()
+            .filter_map(Value::as_object).flatten().any(|(k, _)| parts::glyph(k) == Some(c));
+        for (i, (name, c)) in parts::ICONS.iter().enumerate() {
+            let set = used(*c);
+            let (x, top) = (32. + (i % 15) as f32 * 32.5, y + (i / 15) as f32 * 32.);
+            let slot = format!("icon:{name}");
+            d = d.child(click(
+                at(x, top, 28., 28.).shape(Part::Chip, 6.).bg(rgb(if set { TINT } else { BG }))
+                    .child(icon(14., 14., parts::glyph_text(i), 14., if set { TEAL } else { INK })),
+                17060 + i, cx, move |s, w, cx| if set {
+                    s.perform("theme_asset", json!({"slot":slot,"path":null,"theme":s.accent}), cx)
+                } else {
+                    Self::pick_art(&slot, w, cx)
+                },
+            ));
+        }
+        y += parts::ICONS.len().div_ceil(15) as f32 * 32. + 8.;
+        (d, y)
+    }
+    fn pick_art(slot: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let types: &[&str] = if slot == "font" { &["ttf", "otf"] } else { &["png", "jpg", "jpeg", "webp", "gif"] };
+        let slot = slot.to_owned();
+        pick_path(w, cx, rfd::AsyncFileDialog::new().add_filter("nekodrop", types), false, move |s, path, cx| {
+            s.perform("theme_asset", json!({"slot":slot,"path":path.to_string_lossy(),"theme":s.accent}), cx)
+        });
     }
 }
 

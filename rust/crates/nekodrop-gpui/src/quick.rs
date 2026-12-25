@@ -159,7 +159,7 @@ impl Ui {
         for (i, key) in mode_picture::ORDER.into_iter().enumerate() {
             let label = L::t(&format!("mode.{key}"));
             let on = key == mode;
-            let mut row = at(12., y, 238., 32.).rounded(px(6.)).child(
+            let mut row = at(12., y, 238., 32.).shape(Part::Chip, 6.).child(
                 at(8., 10., 12., 12.)
                     .rounded_full()
                     .border(px(1.5))
@@ -194,7 +194,7 @@ impl Ui {
         }));
         y+=30.;
         if self.state.airdrop_issue.is_some() && !lan_only {
-            let account = at(10., y, 240., 30.).rounded(px(6.))
+            let account = at(10., y, 240., 30.).shape(Part::Chip, 6.)
                 .hover(|s| s.bg(rgb(TINT)))
                 .child(txt(4., 15., 231., L::t("aid.checkAccount"), 12., RED));
             menu = menu.child(click(account, 71126, cx, |s, w, cx| {
@@ -251,9 +251,9 @@ impl Ui {
                 cur_h,
             )
             .bg(bg)
-            .rounded(px(12.))
             .border_1()
             .border_color(edge)
+            .shape(Part::Popup, 12.)
             .overflow_hidden()
             .shadow(motion::popup_shadow(p))
             .when(open, |d| d.occlude())

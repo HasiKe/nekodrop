@@ -198,7 +198,6 @@ export class DialogsView {
         h('span.nd-dlg-pill.is-confirm', null, t('dialog.ask')),
         h('span.nd-dlg-title', null, title),
         closeBtn,
-        h('div.nd-stripe'),
       ),
       h(
         'div.nd-dlg-body',
@@ -259,7 +258,6 @@ export class DialogsView {
         h('span.nd-dlg-pill.is-warn', null, t('dialog.warning')),
         h('span.nd-dlg-title', null, title),
         closeBtn,
-        h('div.nd-stripe'),
       ),
       h(
         'div.nd-dlg-body',

@@ -132,7 +132,7 @@ impl Ui {
             for (i, title) in L::t("mcp.duration").split('|').enumerate() {
                 let chosen = i == status.duration;
                 let item = at(2. + 83. * i as f32, 2., 83., 24.)
-                    .rounded(px(6.))
+                    .shape(Part::Chip, 6.)
                     .when(chosen, |v| {
                         v.bg(rgb(TINT)).font_weight(FontWeight::SEMIBOLD)
                     })

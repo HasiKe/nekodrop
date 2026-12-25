@@ -558,7 +558,7 @@ impl Ui {
                     .justify_end().opacity(0.)
                     .group_hover("appearance", |s| s.opacity(1.)))
             })
-            .rounded(px(7.))
+            .shape(Part::Chip, 7.)
             .hover(|v| v.bg(rgb(TINT)))
             .child(icon(16., 15., glyph, 14., SUB));
         root.child(
@@ -598,7 +598,7 @@ impl Ui {
         let right_rail = layout.rail == skin::RailPosition::Right;
         let wide = self.nav.tab.is_some();
         let menu = at(if skin::mac() { 64. } else { 10. }, header_y + 5., 32., 30.)
-            .rounded(px(7.))
+            .shape(Part::Chip, 7.)
             .hover(|d| d.bg(rgb(TINT)))
             .child(icon(16., 15., "\u{e700}", 14., SUB));
         root = root.child(press(menu, 94031, cx, |s, w, cx| {
@@ -715,7 +715,7 @@ impl Ui {
             let trailing = motion::glide_to(w, cx, "rail-tail-x", active_target, self.still, 0.28);
             let length = (trailing - ax).clamp(-12., 12.);
             let mut bar = div()
-                .child(at(ax, 6., 34., 32.).rounded(px(9.)).bg(rgb(TINT)))
+                .child(at(ax, 6., 34., 32.).shape(Part::Chip, 9.).bg(rgb(TINT)))
                 .child(
                     at(
                         ax + 9. + length.min(0.),
@@ -723,7 +723,7 @@ impl Ui {
                         16. + length.abs(),
                         3.,
                     )
-                    .rounded_full()
+                    .shape(Part::Progress, parts::ROUND)
                     .bg(rgb(TEAL)),
                 );
             for sx in seps {
@@ -747,13 +747,13 @@ impl Ui {
                     self.still,
                 );
                 let lift = if self.still { 0. } else { t };
-                let mut row = at(item_x, 6., 34., 32.).rounded(px(9.)).overflow_hidden();
+                let mut row = at(item_x, 6., 34., 32.).shape(Part::Chip, 9.).overflow_hidden();
                 let covered = (1. - (ax - item_x).abs() / 34.).clamp(0., 1.);
                 let hover_a = 0.68 * t * (1. - covered);
                 if hover_a > 0.005 {
                     row = row.child(
                         at(0., 0., 34., 32.)
-                            .rounded(px(9.))
+                            .shape(Part::Chip, 9.)
                             .bg(rgb(PANEL))
                             .opacity(hover_a),
                     )
@@ -892,7 +892,7 @@ impl Ui {
                 pill_x
             };
             let mut bar = div()
-                .child(at(pill_x, y, item_w, h).rounded(px(9.)).bg(rgb(TINT)))
+                .child(at(pill_x, y, item_w, h).shape(Part::Chip, 9.).bg(rgb(TINT)))
                 .child(
                     at(
                         accent_x,
@@ -900,7 +900,7 @@ impl Ui {
                         3.,
                         16. + length.abs(),
                     )
-                    .rounded_full()
+                    .shape(Part::Progress, parts::ROUND)
                     .bg(rgb(TEAL)),
                 );
             if gap >= 6. {
@@ -929,7 +929,7 @@ impl Ui {
                     self.still,
                 );
                 let lift = if self.still { 0. } else { t };
-                let mut row = at(pill_x, pos(i), item_w, h).rounded(px(9.)).overflow_hidden();
+                let mut row = at(pill_x, pos(i), item_w, h).shape(Part::Chip, 9.).overflow_hidden();
                 // Crossfade the hover fill out smoothly as the sliding active pill arrives
                 // instead of dropping it on the click frame before the pill gets here.
                 let covered = (1. - (y - pos(i)).abs() / h.max(1.)).clamp(0., 1.);
@@ -937,7 +937,7 @@ impl Ui {
                 if hover_a > 0.005 {
                     row = row.child(
                         at(0., 0., item_w, h)
-                            .rounded(px(9.))
+                            .shape(Part::Chip, 9.)
                             .bg(rgb(PANEL))
                             .opacity(hover_a),
                     )
@@ -1016,8 +1016,8 @@ impl Ui {
                 (inset, inset, rail - raw)
             };
             let plane = at(plane_x, rail_y, span + radius + 2., plane_h)
-                .rounded(px(radius))
-                .bg(wash);
+                .bg(wash)
+                .shape(Part::Plate, radius);
             if visible > 0. {
                 root = root.child(plane.opacity(visible)).child(
                     at(rail_x, rail_y, raw + 4., rail_span_h)

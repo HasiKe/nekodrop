@@ -402,7 +402,17 @@ pub(super) fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
                 &path,
                 r#"{"id":"sample","schemaVersion":3,"colors":{"Accent":"url(https://example.org)"}}"#,
             )?;
-            check!(packs::validate(&path).is_err());
+            // One bad colour costs only itself, and its link must not survive.
+            let cleaned = packs::validate(&path)?;
+            check!(cleaned["colors"].get("Accent").is_none());
+            check!(!cleaned.to_string().contains("example.org"));
+            fs::write(
+                &path,
+                r#"{"id":"sample","schemaVersion":3,"colors":{"Card":"@Accent:0.4","Text":"@x;}body{color:red"}}"#,
+            )?;
+            let cleaned = packs::validate(&path)?;
+            check!(cleaned["colors"]["Card"] == "@Accent:0.4");
+            check!(cleaned["colors"].get("Text").is_none());
         }
         "modules" => {
             let path = root.join("modules.json");

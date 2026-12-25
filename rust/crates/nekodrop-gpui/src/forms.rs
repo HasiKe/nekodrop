@@ -160,7 +160,7 @@ impl Group {
         let detail = height(ctx, &hint, 444.);
         let h = 40. + detail;
         let body = at(24., 0., 504., h)
-            .rounded(px(6.))
+            .shape(Part::Chip, 6.)
             .when(on, |d| d.bg(rgb(TINT)))
             .when(!on && !disabled, |d| d.hover(|s| s.bg(rgb(BG))))
             .child(icon(
@@ -201,7 +201,7 @@ impl Group {
         let extra = if more.is_empty() { 0. } else { height(ctx, &more, FULL) + 4. };
         let h = grid(main + extra + 4.);
         let body = at(24., 0., 504., h)
-            .rounded(px(6.))
+            .shape(Part::Chip, 6.)
             .when(on, |d| d.bg(rgb(TINT)))
             .when(!on, |d| d.hover(|s| s.bg(rgb(BG))))
             .child(icon(

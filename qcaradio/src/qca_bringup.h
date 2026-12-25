@@ -50,6 +50,7 @@ public:
   virtual ~IDmaHost() = default;
   virtual bool alloc(size_t bytes, size_t align, uint64_t dma_limit, DmaRegion &out) = 0;
   virtual void free(const DmaRegion & /*reg*/) {}
+  virtual size_t trim_unused() { return 0u; }
   virtual void barrier() = 0;
 };
 

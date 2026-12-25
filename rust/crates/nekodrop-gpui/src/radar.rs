@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 pub(super) fn disc(x: f32, y: f32, r: f32, c: u32) -> Div {
-    at(x - r, y - r, r * 2., r * 2.).rounded_full().bg(rgb(c))
+    at(x - r, y - r, r * 2., r * 2.).shape(Part::Dot, parts::ROUND).bg(rgb(c))
 }
 // Keep the drawing and the two caption lines in one composition. The
 // lowest avatar replaces the search copy, without moving either guide.
@@ -141,6 +141,93 @@ fn linked_caption_fits_both_edges_without_partial_protocols(){
     }
     assert_eq!(compact_routes("2/2",labels,|s|s.len()<=11),"AirDrop +1");
     assert_eq!(compact_routes("2/2",labels,|s|s.len()<=5),"2/2");
+}
+// Rings share the orbit, so a polygon only cuts inside it and no label moves.
+fn ring_radii(outer:f32,count:usize)->Vec<f32> {
+    match count {
+        1 => vec![outer],
+        2 => guide_radii(outer).to_vec(),
+        n => (1..=n).map(|i|29.+(outer-29.)*i as f32/n as f32).collect(),
+    }
+}
+fn polygon(center:Point<Pixels>,r:f32,shape:parts::Outline)->Option<Path<Pixels>> {
+    let mut path=PathBuilder::fill();
+    for i in 0..360 {
+        let a=TAU*i as f32/360.;
+        let k=r*shape.reach(a);
+        let pt=center+point(px(k*a.cos()),px(k*a.sin()));
+        if i==0 {path.move_to(pt)} else {path.line_to(pt)}
+    }
+    path.close();
+    path.build().ok()
+}
+fn ground(x:f32,y:f32,r:f32,look:parts::Radar)->Option<Div> {
+    let mut color=gpui::rgb(look.fill?);
+    color.a=look.fill_alpha;
+    Some(at(x-r,y-r,2.*r,2.*r).child(canvas(|_,_,_|(),move |b,_,win,_|{
+        if let Some(shape)=polygon(b.center(),r,look.outline) {win.paint_path(shape,color);}
+    }).size_full()))
+}
+// Squares on one fixed grid: neighbours meet exactly and never overlap.
+fn squares(win:&mut Window,center:Point<Pixels>,side:f32,color:Rgba,points:impl Iterator<Item=(f32,f32)>) {
+    let mut last=None;
+    for (x,y) in points {
+        let cell=((x/side).round() as i32,(y/side).round() as i32);
+        if last==Some(cell) {continue;}
+        last=Some(cell);
+        let corner=center+point(px((cell.0 as f32-0.5)*side),px((cell.1 as f32-0.5)*side));
+        win.paint_quad(fill(Bounds::new(corner,size(px(side),px(side))),color));
+    }
+}
+fn styled_guide(x:f32,y:f32,r:f32,look:parts::Radar,labels:&[Caption])->Div {
+    let blocked=labels.to_vec();
+    let color=look.color.map_or_else(||rgb(EDGE),gpui::rgb);
+    at(x-r,y-r,2.*r,2.*r).child(canvas(|_,_,_|(),move |b,_,win,_|{
+        let steps=(r*6.).ceil() as usize;
+        let place=|i:usize|{
+            let a=TAU*i as f32/steps as f32;
+            let k=r*look.outline.reach(a);
+            (k*a.cos(),k*a.sin())
+        };
+        let free=|p:&(f32,f32)|!blocked.iter().any(|line|line.contains(p.0,p.1));
+        let w=look.width;
+        match look.line {
+            parts::Line::None=>{}
+            parts::Line::Pixel=>squares(win,b.center(),w,color,(0..steps).map(place).filter(free)),
+            parts::Line::Dotted=>{
+                let count=((TAU*r)/(w.max(1.)*4.)).round().max(8.) as usize;
+                for i in 0..count {
+                    let p=place(i*steps/count);
+                    if !free(&p) {continue;}
+                    let side=w.max(1.)*1.6;
+                    let corner=b.center()+point(px(p.0-side/2.),px(p.1-side/2.));
+                    win.paint_quad(fill(Bounds::new(corner,size(px(side),px(side))),color).corner_radii(px(side/2.)));
+                }
+            }
+            line=>{
+                let mut path=PathBuilder::stroke(px(w));
+                let (mut pen,mut drawn)=(false,false);
+                let dash=(6.*w.max(1.)*steps as f32/(TAU*r)).max(1.) as usize;
+                for i in 0..=steps {
+                    let p=place(i);
+                    if !free(&p) || line==parts::Line::Dashed && (i/dash)%2==1 {pen=false;continue;}
+                    let pt=b.center()+point(px(p.0),px(p.1));
+                    if pen {path.line_to(pt);drawn=true;} else {path.move_to(pt);pen=true;}
+                }
+                if drawn && let Ok(shape)=path.build() {win.paint_path(shape,color);}
+            }
+        }
+    }).size_full())
+}
+#[::core::prelude::v1::test]
+fn theme_rings_stay_between_hub_and_orbit() {
+    assert!(ring_radii(117.,0).is_empty());
+    assert_eq!(ring_radii(117.,2),guide_radii(117.).to_vec());
+    for n in 1..=5 {
+        let all=ring_radii(117.,n);
+        assert_eq!(all.len(),n);
+        assert!((all[n-1]-117.).abs()<0.001 && all.iter().all(|r|*r>29.));
+    }
 }
 fn guide(x:f32,y:f32,r:f32,thickness:f32,color:u32,labels:&[Caption])->Div {
     let blocked=labels.to_vec();
@@ -400,6 +487,12 @@ pub(super) fn mark(x: f32, y: f32, c: u32) -> Div {
         .size_full(),
     )
 }
+/// The title-bar mark: the theme's picture, the cat, or the radar.
+pub(super) fn brand(x: f32, y: f32) -> Div {
+    parts::brand_art(x, y, 22.)
+        .or_else(|| parts::brand_is_cat().then(|| about::cat_mark(x, y, 22.)))
+        .unwrap_or_else(|| mark(x, y, TEAL))
+}
 pub(super) fn arc(x: f32, y: f32, r: f32, p: f32) -> Div {
     ring(x, y, r, p, 0.)
 }
@@ -409,6 +502,16 @@ pub(super) fn ring(x: f32, y: f32, r: f32, p: f32, seconds: f32) -> Div {
     } else {
         (p.clamp(0.001, 1.), 0.)
     };
+    if parts::radar_look().line == parts::Line::Pixel {
+        return at(x - r, y - r, 2. * r, 2. * r).child(canvas(|_, _, _| (), move |b, _, win, _| {
+            let place = move |i: usize| {
+                let a = TAU * (i as f32 / 240. + turn - 0.25);
+                (r * a.cos(), r * a.sin())
+            };
+            squares(win, b.center(), 3., rgb(EDGE), (0..240).map(place));
+            squares(win, b.center(), 3., rgb(TEAL), (0..=(240. * share) as usize).map(place));
+        }).size_full());
+    }
     at(x - r, y - r, 2. * r, 2. * r)
         .child(
             at(-1.5, -1.5, 2. * r + 3., 2. * r + 3.)
@@ -604,18 +707,25 @@ impl Ui {
             d = d.top(px(8. * (1. - fade))).opacity(fade);
             win.request_animation_frame();
         }
+        let look = parts::radar_look();
         if mode == 0 {
+            d = d.children(parts::radar_art(width, h));
             // Use GPUI's frame callback, not an independent 28/36 ms timer.
             if animate { win.request_animation_frame(); }
             let labels = self.radar_captions(width, r, cx);
-            let breath = clock.filter(|_| ready || transferring)
+            let breath = clock.filter(|_| look.pulse && (ready || transferring))
                 .map(|t| motion::hub_breath(t, skin::style().dark));
-            for radius in guide_radii(r) {
+            d = d.children(ground(x, y, r, look));
+            for radius in ring_radii(r, look.count) {
                 if standby && !ready {
                     d = d.child(dashed(x, y, radius, 0., false));
                     continue;
                 }
-                d = d.child(guide(x, y, radius, 1., EDGE, &labels).opacity(0.85));
+                d = d.child(if look == parts::Radar::default() {
+                    guide(x, y, radius, 1., EDGE, &labels).opacity(0.85)
+                } else {
+                    styled_guide(x, y, radius, look, &labels).opacity(look.alpha)
+                });
             }
             let age = self
                 .state
@@ -654,13 +764,28 @@ impl Ui {
                     }).size_full()
                 ));
             }
+            let picture = parts::hub_art(if done {
+                "done"
+            } else if transferring {
+                "transferring"
+            } else if empty {
+                "empty"
+            } else {
+                "idle"
+            });
+            if picture.is_none() || look.hub_disc {
+                d = d.child(parts::badge(
+                    Part::Hub, x, y, 29.,
+                    if done { 0xdff6dd } else { TINT },
+                    if done { 2.5 } else { 1.5 },
+                    TEAL,
+                    done.then_some(GREEN),
+                ));
+            }
             d = d
-                .child(
-                    disc(x, y, 29., if done { 0xdff6dd } else { TINT })
-                        .border(px(if done { 2.5 } else { 1.5 }))
-                        .border_color(rgb(color)),
-                )
-                .child(
+                .child(if let Some(art) = picture {
+                    art.centred(x, y, look.hub_size)
+                } else {
                     icon(
                         x,
                         y,
@@ -668,8 +793,8 @@ impl Ui {
                         20. * (0.5 + 0.5 * motion::ease(t / 0.32)),
                         color,
                     )
-                    .opacity((t / 0.2).min(1.)),
-                )
+                    .opacity((t / 0.2).min(1.))
+                })
                 .when(!empty, |d| d.child(center(x, y + 46., 100., L::t("radar.thisPc"), 11., SUB)));
             if starting {
                 let turn = if self.still || !win.is_window_active() {
@@ -814,7 +939,7 @@ impl Ui {
         let width=(pages::measure_text(cx,&label,12.,FontWeight::NORMAL)+42.).clamp(72.,130.);
         let opened=self.quick_popup.is_some();
         let header_y=skin::layout().header_y(height);
-        let entry=at(if skin::mac(){190.}else{138.},header_y+6.,width,28.).rounded(px(7.))
+        let entry=at(if skin::mac(){190.}else{138.},header_y+6.,width,28.).shape(Part::Chip, 7.)
             .when(opened,|d|d.bg(rgb(TINT)))
             .hover(|s|s.bg(rgb(TINT)))
             .child(disc(10.,14.,3.5,if paused{RED}else if ready{TEAL}else{SUB}))
@@ -1147,7 +1272,7 @@ impl Ui {
             let slot=views.iter().position(|&v|v==self.mode).unwrap_or(0);
             let x=motion::slide(win,cx,"view-selection",slot_w*slot as f32,self.still);
             nearby_block=nearby_block.child(panel(strip_x,stage_top/2.-15.,strip_width,30.,8.,CARD))
-                .child(at(strip_x+4.+x,stage_top/2.-12.,slot_w,24.).rounded(px(6.)).bg(rgb(TINT)));
+                .child(at(strip_x+4.+x,stage_top/2.-12.,slot_w,24.).shape(Part::Chip, 6.).bg(rgb(TINT)));
         }
         for (i, (glyph, title)) in [
             ("\u{eb44}", titles[0].clone()),
@@ -1162,7 +1287,7 @@ impl Ui {
             let c = if i == self.mode { TEAL } else { SUB };
             nearby_block = nearby_block.child(click(
                 at(strip_x + 4. + slot_w * slot as f32, stage_top/2.-12., slot_w, 24.)
-                    .rounded(px(6.))
+                    .shape(Part::Chip, 6.)
                     .when(i == self.mode, |s| {
                         s.font_weight(FontWeight::MEDIUM)
                     })
@@ -1244,7 +1369,7 @@ impl Ui {
                     }))
                     .when(self.state.files.is_empty(), |d|d.border_dashed().border_color(rgb(0xd1d1d1))),
             )
-            .child(disc(40.,files_y+30.,16.,TINT))
+            .child(parts::halo(Part::Avatar,40.,files_y+30.,16.,TINT))
             .child(icon(40.,files_y+30.,if self.state.files.is_empty(){"\u{e896}"}else{"\u{e7c3}"},15.,TEAL))
             .child(txt(68.,files_y+20.,copy_w,
                 if self.state.files.is_empty() {L::t("main.dropTitle")}else{
@@ -1304,11 +1429,11 @@ impl Ui {
                 |s, _, cx| s.open(History, cx),
             ));
         let x=motion::slide(win,cx,"recent-selection",tab_w*self.tab as f32,self.still);
-        body=body.child(at(16.+x,recent_top+4.,tab_w,24.).rounded(px(6.)).bg(rgb(TINT)));
+        body=body.child(at(16.+x,recent_top+4.,tab_w,24.).shape(Part::Chip, 6.).bg(rgb(TINT)));
         for (i, t) in tabs.into_iter().enumerate() {
             body = body.child(click(
                 at(16. + i as f32 * tab_w, recent_top+4., tab_w, 24.)
-                    .rounded(px(6.))
+                    .shape(Part::Chip, 6.)
                     .when(self.tab == i, |s| {
                         s.font_weight(FontWeight::MEDIUM)
                     })

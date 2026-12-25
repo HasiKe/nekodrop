@@ -7,6 +7,56 @@ use input::Edit;
 use serde_json::Value;
 use nekodrop_core::l10n::L;
 
+// Retry only the open, within the helper's overall deadline. Never replay a write.
+async fn open_category_pipe(path: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use windows_sys::Win32::{Foundation::ERROR_PIPE_BUSY, Storage::FileSystem::SECURITY_IDENTIFICATION};
+
+    let mut options = ClientOptions::new();
+    options.security_qos_flags(SECURITY_IDENTIFICATION);
+    loop {
+        match options.open(path) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+// One-shot UAC helper. Never accept an adapter ID, network name or command
+// line from the service. The random ticket expires with the connection.
+pub fn apply_category(args: &[String]) -> bool {
+    use nekodrop_contracts::service_protocol::{commands::WIFI_CATEGORY, CONTROL_PIPE_PATH};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use std::os::windows::io::AsRawHandle;
+    let [_, ticket, mode] = args else { return false };
+    let Ok(id) = uuid::Uuid::parse_str(ticket) else { return false };
+    if !matches!(mode.as_str(), "auto" | "public" | "private")
+        || !nekodrop_win_platform::uac::is_elevated() {
+        return false;
+    }
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return false;
+    };
+    rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            let mut client = open_category_pipe(CONTROL_PIPE_PATH).await.ok()?;
+            if !nekodrop_contracts::pipe_trust::is_trusted_pipe_server_handle(client.as_raw_handle()) {
+                return None;
+            }
+            let request = json!({"do":WIFI_CATEGORY,"ticket":id.to_string(),"mode":mode});
+            client.write_all(format!("{request}\n").as_bytes()).await.ok()?;
+            let mut lines = BufReader::new(client).lines();
+            while let Some(line) = lines.next_line().await.ok()? {
+                let reply: Value = serde_json::from_str(&line).ok()?;
+                if reply["event"] == WIFI_CATEGORY { return Some(reply["ok"] == true); }
+            }
+            None
+        }).await.ok().flatten() == Some(true)
+    })
+}
+
 // Rough per-character width, matching the truncation estimate used across the UI.
 fn char_w(c: char, size: f32) -> f32 {
     if (c as u32) >= 0x2E80 { size } else { 0.55 * size }
@@ -77,6 +127,8 @@ pub struct Form {
     error: String,
     portal_failed: bool,
     portal_copied: bool,
+    category_busy: bool,
+    category_failed: bool,
 }
 pub fn example() -> Value {
     json!({"radio":"on","mode":"concurrent","wifi":"connected","ssid":"Office-5G","networks":[
@@ -171,6 +223,10 @@ impl Form {
         self.expanded = name;
     }
     pub fn refresh(&mut self, old: &live::Snapshot, new: &live::Snapshot, cx: &mut App) {
+        if old.wifi["wifiCategory"]["ticket"] != new.wifi["wifiCategory"]["ticket"] {
+            self.category_failed = false;
+            self.category_busy = false;
+        }
         if old.wifi["portalUrl"] != new.wifi["portalUrl"] || old.wifi["ssid"] != new.wifi["ssid"] {
             self.portal_failed = false;
             self.portal_copied = false;
@@ -201,6 +257,31 @@ impl Form {
     }
 }
 impl Ui {
+    fn change_category(&mut self, ticket: String, mode: &'static str, cx: &mut Context<Self>) {
+        if self.wlan.category_busy || self.state.wifi["wifiCategory"]["ticket"] != ticket {
+            return;
+        }
+        self.wlan.category_busy = true;
+        self.wlan.category_failed = false;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let key = ticket.clone();
+            let ok = cx.background_executor().spawn(async move {
+                let Ok(exe) = std::env::current_exe() else { return false };
+                let Ok(id) = uuid::Uuid::parse_str(&key) else { return false };
+                let args = ["--wifi-category".into(), id.to_string(), mode.into()];
+                matches!(nekodrop_win_platform::uac::run_elevated(&exe, &args, true, true), Ok(Some(0)))
+            }).await;
+            let _ = weak.update(cx, |ui, cx| {
+                if ui.state.wifi["wifiCategory"]["ticket"] == ticket {
+                    ui.wlan.category_busy = false;
+                    ui.wlan.category_failed = !ok;
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     fn submit_wifi(&mut self, hidden: bool, cx: &mut Context<Self>) {
         let f = self.wlan.fields.as_ref().unwrap();
         let name = if hidden {
@@ -342,7 +423,35 @@ impl Ui {
             py += failed_lines.len() as f32 * 16.;
         }
         let address = py;
-        let card = if connected { address + 18. - 78. } else { 56. };
+        let category = &wifi["wifiCategory"];
+        let ticket = category["ticket"].as_str().filter(|_| connected);
+        let actual = category["actual"].as_str().unwrap_or("");
+        let status = match actual {
+            "public" => "wifi.categoryPublic",
+            "private" => "wifi.categoryPrivate",
+            "managed" => "wifi.categoryManaged",
+            "unavailable" => "wifi.categoryUnavailable",
+            _ => "wifi.categoryPending",
+        };
+        let hint = if self.wlan.category_failed {
+            L::t("wifi.categoryFailed")
+        } else if self.wlan.category_busy {
+            L::t("wifi.categoryPending")
+        } else {
+            let mut text = format!("Windows · {}", L::t(status));
+            if matches!(actual, "public" | "private") {
+                text.push_str("   ");
+                text.push_str(&L::t(if category["canTrust"] == true {
+                    "wifi.categoryHint"
+                } else {
+                    "wifi.categoryRestricted"
+                }));
+            }
+            text
+        };
+        let lines = wrap(cx, &hint, 490., 11.);
+        let extra = if ticket.is_some() { 46. + lines.len() as f32 * 17. } else { 0. };
+        let card = if connected { address + 18. + extra - 78. } else { 56. };
         let mut top = if connected { 78. + card + 46. } else { 180. };
         d = d
             .child(strong(txt(16., 64., 200., L::t("wifi.current"), 12., SUB)))
@@ -459,6 +568,36 @@ impl Ui {
                     11.,
                     SUB,
                 ));
+        }
+        if let Some(ticket) = ticket {
+            for (i, (mode, key)) in [
+                ("auto", "wifi.categoryAuto"),
+                ("public", "wifi.categoryPublic"),
+                ("private", "wifi.categoryPrivate"),
+            ].into_iter().enumerate() {
+                let selected = category["mode"] == mode;
+                let control = button(31. + 166. * i as f32, address + 21., 158., 28., L::t(key), selected);
+                if self.wlan.category_busy || actual == "managed"
+                    || (mode == "private" && category["canTrust"] != true)
+                {
+                    d = d.child(control.opacity(0.55));
+                } else if selected {
+                    d = d.child(control);
+                } else {
+                    let ticket = ticket.to_owned();
+                    d = d.child(click(control, 945 + i, cx, move |s, w, cx| {
+                        let ticket = ticket.clone();
+                        if mode == "public" {
+                            s.change_category(ticket, mode, cx);
+                        } else {
+                            confirm::open(cx, w, L::t("wifi.categoryConfirm"), L::t(key),
+                                move |s, cx| s.change_category(ticket, mode, cx));
+                        }
+                    }));
+                }
+            }
+            d = d.child(para(31., address + 60., 490., lines, 11.,
+                if self.wlan.category_failed || actual == "unavailable" { RED } else { SUB }));
         }
         if retained {
             return pane(d.child(click(
@@ -630,7 +769,7 @@ fn localize_wifi_error(raw: &str) -> String {
                         v.child(
                             label(L::t("wifi.savedTag"), 10., TEAL)
                                 .bg(rgb(CARD))
-                                .rounded(px(7.))
+                                .shape(Part::Chip, 7.)
                                 .px(px(6.)),
                         )
                     }),
@@ -776,6 +915,23 @@ fn localize_wifi_error(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{example, join, json, title};
+
+    #[tokio::test]
+    async fn category_pipe_retries_busy_but_not_missing() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        use tokio::time::{timeout, Duration};
+        let name = format!(r"\\.\pipe\nekodrop-rust-test-{}", uuid::Uuid::new_v4());
+        assert!(timeout(Duration::from_secs(1), super::open_category_pipe(&name)).await.unwrap().is_err());
+        let first = ServerOptions::new().create(&name).unwrap();
+        let _busy = ClientOptions::new().open(&name).unwrap();
+        first.connect().await.unwrap();
+        let opening = super::open_category_pipe(&name);
+        tokio::pin!(opening);
+        assert!(timeout(Duration::from_millis(20), &mut opening).await.is_err());
+        let _second = ServerOptions::new().create(&name).unwrap();
+        timeout(Duration::from_secs(2), opening).await.unwrap().unwrap();
+    }
+
     #[test]
     fn title_follows_connection() {
         let mut v = example();
