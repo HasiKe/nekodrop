@@ -42,10 +42,32 @@ pub const POST_SEND_HOLD: Duration = Duration::from_secs(8);
 pub const BEACON_YIELD_AFTER: Duration = Duration::from_secs(3);
 pub const BEACON_RESUME_AFTER: Duration = Duration::from_secs(5);
 const PRE_ASK_RETRY_WINDOW: Duration = Duration::from_secs(12);
+const PRE_ASK_RETRY_WAIT: Duration = Duration::from_millis(1500);
+const PRE_ASK_POST_REPULSE_GRACE: Duration = Duration::from_secs(4);
+// Covers the full 12 s PRE_ASK_RETRY_WINDOW at 1.5 s cadence plus post-repulse grace.
+const PRE_ASK_MAX_REFUSED_RETRIES: u32 = 12;
 /// A send that keeps meeting a rotating local address gives up after this.
 const ROTATION_SEND_DEADLINE: Duration = Duration::from_secs(35);
 /// Wait for the new address to settle before trying again (#440).
 pub const ROTATION_RETRY: Duration = Duration::from_millis(1800);
+
+fn pre_ask_retry_wait(pulsed: bool) -> Duration {
+    if pulsed { REPULSE_PROBE_WAIT } else { PRE_ASK_RETRY_WAIT }
+}
+
+fn extend_retry_deadline(
+    current: Instant,
+    now: Instant,
+    pulsed: bool,
+    hard_deadline: Instant,
+) -> Instant {
+    if !pulsed {
+        return current.min(hard_deadline);
+    }
+    current
+        .max(now + REPULSE_PROBE_WAIT + PRE_ASK_POST_REPULSE_GRACE)
+        .min(hard_deadline)
+}
 
 /// Errors a connect gets when the local link-local address went away under it:
 /// WSAEADDRNOTAVAIL, WSAENETUNREACH, WSAECONNABORTED, WSAEHOSTUNREACH, and the
@@ -73,6 +95,7 @@ struct Peer {
     // Opaque per-discovery handle. Never expose or persist the certificate.
     target_id: String,
     heard: Instant,
+    verified_at: Option<Instant>,
     superseded: bool,
     certificate: Option<CertificateDer<'static>>,
     probing: bool,
@@ -87,6 +110,7 @@ impl Peer {
         self.model = None;
         self.target_id = format!("airdrop:{}", uuid::Uuid::new_v4());
         self.certificate = None;
+        self.verified_at = None;
         self.superseded = false;
         self.probing = false;
         self.shy = false;
@@ -219,12 +243,31 @@ impl Inner {
             .map(|p| (p.address, p.port))
     }
 
+    /// Returns a matching receiver endpoint if it moved to a new `(address, port)`
+    /// or was freshly re-verified via `/Discover` after `since` (e.g. reopened on
+    /// the same port after a BLE repulse).
+    fn fresh_endpoint(
+        &self,
+        certificate: &CertificateDer<'_>,
+        failed: (Ipv6Addr, u16),
+        since: Instant,
+    ) -> Option<(Ipv6Addr, u16)> {
+        self.peers.values()
+            .filter(|p| {
+                !p.superseded
+                    && p.certificate.as_ref() == Some(certificate)
+                    && ((p.address, p.port) != failed || p.verified_at.is_some_and(|t| t > since))
+            })
+            .max_by_key(|p| (crate::control::confidence(p.heard.elapsed(), p.fail_count, p.shy, true), p.heard))
+            .map(|p| (p.address, p.port))
+    }
+
     // Probe completion order can differ from the order of mDNS announcements.
     // Keep the silent address as a tombstone until it expires or announces again.
     fn publish(&mut self, key: &str, identity: sender::ReceiverIdentity, events: &Events) {
         let heard = self.peers[key].heard;
         let previous = self.peers.iter()
-            .find(|(_, p)| p.certificate.as_ref() == Some(&identity.certificate))
+            .find(|(k, p)| k.as_str() != key && p.certificate.as_ref() == Some(&identity.certificate))
             .map(|(k, p)| (k.clone(), p.heard));
         if let Some((old, last)) = previous {
             if last >= heard {
@@ -235,6 +278,7 @@ impl Inner {
             p.superseded = true;
             p.name = None;
             p.certificate = None;
+            p.verified_at = None;
             events.say("peer_gone", serde_json::json!({"id": old, "superseded": true}));
         }
         let cleared_loss = !self.lost_certs.is_empty()
@@ -245,6 +289,7 @@ impl Inner {
         }
         let p = self.peers.get_mut(key).unwrap();
         p.certificate = Some(identity.certificate);
+        p.verified_at = Some(Instant::now());
         p.name = Some(identity.name);
         p.model = identity.model;
         p.route = identity.route;
@@ -911,6 +956,7 @@ fn reconcile(
                     route: sender::Route::default(),
                     target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
                     heard,
+                    verified_at: None,
                     superseded: false,
                     certificate: None,
                     probing: false,
@@ -1018,13 +1064,16 @@ async fn probe_peer(
     // iOS sharingd often drops the first /Discover right after a BLE wake and
     // answers a second TLS connection within ~100 ms (patch-engine.py: fast
     // /Discover warmup retry).
-    let gen_of = |inner: &Arc<Mutex<Inner>>| inner.lock().unwrap_or_else(|e| e.into_inner()).addr_gen;
-    let mut addr_gen = gen_of(&inner);
+    let gens_of = |inner: &Arc<Mutex<Inner>>| {
+        let g = inner.lock().unwrap_or_else(|e| e.into_inner());
+        (g.addr_gen, g.pulse_gen)
+    };
+    let (mut addr_gen, pulse_gen) = gens_of(&inner);
     let mut res = sender::receiver_identity(address, port, scope, tls.clone()).await;
     if let Err(ProbeError::Unreachable { phase, detail, .. }) = &res {
         let warmup = matches!(*phase, "tls" | "http") && detail.starts_with(sender::DROPPED);
         // The local address rotated under the probe (#440): try once more on the new one.
-        let rotated = gen_of(&inner) != addr_gen || (*phase == "tcp" && is_rotation_error(detail));
+        let rotated = gens_of(&inner).0 != addr_gen || (*phase == "tcp" && is_rotation_error(detail));
         if !*stop_rx.borrow() && (warmup || rotated) {
             let wait = if rotated { ROTATION_RETRY } else { DISCOVER_WARMUP_RETRY };
             log::info!(
@@ -1039,7 +1088,7 @@ async fn probe_peer(
             };
             let quiet = inner.lock().unwrap_or_else(|e| e.into_inner()).uploading(Instant::now());
             if !stopped && !incoming.busy() && !quiet {
-                addr_gen = gen_of(&inner);
+                addr_gen = gens_of(&inner).0;
                 res = sender::receiver_identity(address, port, scope, tls).await;
             }
         }
@@ -1079,6 +1128,7 @@ async fn probe_peer(
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = *stop_rx.borrow();
         let g_addr_gen = g.addr_gen;
+        let pulse_advanced = g.pulse_gen != pulse_gen;
         // An old probe can finish after the address has been rediscovered.
         if let Some(p) = g.peers.get_mut(&key).filter(|p| p.target_id == target_id) {
             p.probing = false;
@@ -1090,7 +1140,10 @@ async fn probe_peer(
                 p.next_probe = Instant::now();
             } else {
                 p.shy = is_shy;
-                p.next_probe = Instant::now() + probe_pause(p, found.is_some(), is_shy, pulsed);
+                // If another task fired a BLE repulse while this probe was in
+                // flight, do not clobber forget_failures() with backoff.
+                let effective_pulsed = pulsed || (found.is_none() && !is_shy && pulse_advanced);
+                p.next_probe = Instant::now() + probe_pause(p, found.is_some(), is_shy, effective_pulsed);
             }
             if let Some(identity) = found.filter(|_| g_addr_gen == addr_gen) {
                 if !stopped && p.address == address && p.port == port {
@@ -1268,8 +1321,9 @@ async fn run_send(
     let mut sent_ok = false;
 
     let sender_name = settings.lock().unwrap_or_else(|e| e.into_inner()).name.clone();
-    let retry_deadline = Instant::now() + PRE_ASK_RETRY_WINDOW;
+    let mut retry_deadline = Instant::now() + PRE_ASK_RETRY_WINDOW;
     let mut ask_drops = 0u32;
+    let mut refused_retries = 0u32;
     let mut followed_once = false;
     let hard_deadline = Instant::now() + ROTATION_SEND_DEADLINE;
     let mut rotation_retries = 0u32;
@@ -1350,14 +1404,21 @@ async fn run_send(
                 }
                 if ask_drop && !watch.was_accepted.load(Ordering::Acquire) && ask_drops < 3 && Instant::now() < retry_deadline {
                     ask_drops += 1;
-                    log::info!("receiver closed connection before /Ask response ({detail}); retrying ({ask_drops}/3)");
-                    {
+                    let pulsed = {
                         let l = looking.lock().await;
-                        l.repulse_beacon("send_refused");
-                        l.keep_alive(&peer_key, Duration::from_secs(6));
-                    }
+                        let pulsed = l.repulse_beacon("send_refused");
+                        l.keep_alive(&peer_key, Duration::from_secs(if pulsed { 10 } else { 6 }));
+                        pulsed
+                    };
+                    let now = Instant::now();
+                    retry_deadline = extend_retry_deadline(retry_deadline, now, pulsed, hard_deadline);
+                    let wait = pre_ask_retry_wait(pulsed);
+                    log::info!(
+                        "receiver closed connection before /Ask response ({detail}); retrying ({ask_drops}/3, pulsed={pulsed}, wait={} ms)",
+                        wait.as_millis()
+                    );
                     watch.reached.store(false, Ordering::Release);
-                    wait_or_cancel(&watch, Duration::from_millis(1500)).await;
+                    wait_or_cancel(&watch, wait).await;
                     if watch.cancelled.load(Ordering::Acquire) {
                         watch.state("cancelled", None, None, None);
                         break;
@@ -1367,13 +1428,22 @@ async fn run_send(
                     }
                     continue;
                 }
-                if refused && !reached && Instant::now() < retry_deadline {
-                    {
+                if refused && !reached && refused_retries < PRE_ASK_MAX_REFUSED_RETRIES && Instant::now() < retry_deadline {
+                    refused_retries += 1;
+                    let pulsed = {
                         let l = looking.lock().await;
-                        l.repulse_beacon("send_refused");
-                        l.keep_alive(&peer_key, Duration::from_secs(6));
-                    }
-                    wait_or_cancel(&watch, Duration::from_millis(1500)).await;
+                        let pulsed = l.repulse_beacon("send_refused");
+                        l.keep_alive(&peer_key, Duration::from_secs(if pulsed { 10 } else { 6 }));
+                        pulsed
+                    };
+                    let now = Instant::now();
+                    retry_deadline = extend_retry_deadline(retry_deadline, now, pulsed, hard_deadline);
+                    let wait = pre_ask_retry_wait(pulsed);
+                    log::info!(
+                        "receiver refused connection ({detail}); retrying ({refused_retries}/{PRE_ASK_MAX_REFUSED_RETRIES}, pulsed={pulsed}, wait={} ms)",
+                        wait.as_millis()
+                    );
+                    wait_or_cancel(&watch, wait).await;
                     if watch.cancelled.load(Ordering::Acquire) {
                         watch.state("cancelled", None, None, None);
                         break;
@@ -1385,6 +1455,7 @@ async fn run_send(
                 }
                 if !ask_drop && !reached && !followed_once {
                     followed_once = true;
+                    let failed_at = Instant::now();
                     let (inner, wanted) = {
                         let l = looking.lock().await;
                         (l.inner.clone(), l.wanted.clone())
@@ -1394,14 +1465,15 @@ async fn run_send(
                             watch.state("cancelled", None, None, None);
                             break;
                         }
-                        r = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION) => r,
+                        r = wait_for_peer(&inner, &wanted, &watch.receiver, target, failed_at, FOLLOW_DURATION) => r,
                     };
                     if let Some(fresh) = alternate {
-                        if fresh != target {
-                            log::info!("receiver came back on port {}; sending again", fresh.1);
-                            target = fresh;
-                            continue;
-                        }
+                        log::info!("receiver came back on port {}; sending again", fresh.1);
+                        target = fresh;
+                        retry_deadline = (Instant::now() + PRE_ASK_RETRY_WINDOW).min(hard_deadline);
+                        ask_drops = 0;
+                        refused_retries = 0;
+                        continue;
                     }
                 }
                 let reason = if reached { "broken" } else { "unreachable" };
@@ -1415,6 +1487,7 @@ async fn run_send(
                 }
                 if !was_accepted && !watch.reached.load(Ordering::Acquire) && !followed_once {
                     followed_once = true;
+                    let failed_at = Instant::now();
                     let (inner, wanted) = {
                         let l = looking.lock().await;
                         (l.inner.clone(), l.wanted.clone())
@@ -1424,14 +1497,15 @@ async fn run_send(
                             watch.state("cancelled", None, None, None);
                             break;
                         }
-                        r = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION) => r,
+                        r = wait_for_peer(&inner, &wanted, &watch.receiver, target, failed_at, FOLLOW_DURATION) => r,
                     };
                     if let Some(fresh) = alternate {
-                        if fresh != target {
-                            log::info!("receiver came back on port {}; sending again", fresh.1);
-                            target = fresh;
-                            continue;
-                        }
+                        log::info!("receiver came back on port {}; sending again", fresh.1);
+                        target = fresh;
+                        retry_deadline = (Instant::now() + PRE_ASK_RETRY_WINDOW).min(hard_deadline);
+                        ask_drops = 0;
+                        refused_retries = 0;
+                        continue;
                     }
                 }
                 let reason = if was_accepted { "stalled" } else { "no_answer" };
@@ -1465,13 +1539,14 @@ async fn wait_for_peer(
     wanted: &Arc<AtomicBool>,
     certificate: &CertificateDer<'_>,
     failed: (Ipv6Addr, u16),
+    since: Instant,
     wait: Duration,
 ) -> Option<(Ipv6Addr, u16)> {
     let deadline = Instant::now() + wait;
     loop {
         {
             let g = inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(endpoint) = g.endpoint(certificate).filter(|&e| e != failed) {
+            if let Some(endpoint) = g.fresh_endpoint(certificate, failed, since) {
                 return Some(endpoint);
             }
         }
@@ -1539,6 +1614,7 @@ mod tests {
             route: sender::Route::default(),
             target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
             heard: Instant::now(),
+            verified_at: None,
             superseded: false,
             certificate: None,
             probing: false,
@@ -1594,7 +1670,8 @@ mod tests {
         g.hold_until.insert("old".into(), new.heard);
         let inner = Arc::new(Mutex::new(g));
         let wanted = Arc::new(AtomicBool::new(true));
-        let wait = |duration| wait_for_peer(&inner, &wanted, &selected.certificate, selected.endpoint, duration);
+        let failed_at = Instant::now();
+        let wait = |duration| wait_for_peer(&inner, &wanted, &selected.certificate, selected.endpoint, failed_at, duration);
         assert!(wait(Duration::ZERO).await.is_none());
         inner.lock().unwrap().publish("new", identity(1), &events);
         assert_eq!(wait(Duration::ZERO).await, Some((new.address, new.port)));
@@ -1628,7 +1705,7 @@ mod tests {
         assert!(g.selected(&handle).is_none());
         let inner = Arc::new(Mutex::new(g));
         let wanted = Arc::new(AtomicBool::new(true));
-        assert!(wait_for_peer(&inner, &wanted, &chosen.certificate, chosen.endpoint, Duration::ZERO).await.is_none());
+        assert!(wait_for_peer(&inner, &wanted, &chosen.certificate, chosen.endpoint, Instant::now(), Duration::ZERO).await.is_none());
 
         let mut g = inner.lock().unwrap();
         g.peers.insert("b".into(), twin(3));
@@ -2064,6 +2141,7 @@ mod tests {
             route: sender::Route::default(),
             target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
             heard: Instant::now(),
+            verified_at: None,
             superseded: false,
             certificate: None,
             probing: false,
@@ -2124,5 +2202,55 @@ mod tests {
         assert!(!is_rotation_error("connection refused (os error 10061)"));
         assert!(!is_rotation_error("timed out"));
         assert!(!is_rotation_error("os error 1010)"));
+    }
+
+    #[test]
+    fn pre_ask_retry_waits_past_ble_repulse_and_extends_deadline_within_hard_cap() {
+        assert_eq!(pre_ask_retry_wait(true), REPULSE_PROBE_WAIT);
+        assert_eq!(pre_ask_retry_wait(false), PRE_ASK_RETRY_WAIT);
+
+        let t0 = Instant::now();
+        let initial = t0 + PRE_ASK_RETRY_WINDOW;
+        let hard = t0 + ROTATION_SEND_DEADLINE;
+        // Without a BLE repulse, deadline stays unchanged.
+        assert_eq!(extend_retry_deadline(initial, t0 + Duration::from_secs(10), false, hard), initial);
+        // Near expiry, a real BLE repulse extends past REPULSE_PROBE_WAIT + grace.
+        let near_end = t0 + Duration::from_secs(10);
+        let extended = extend_retry_deadline(initial, near_end, true, hard);
+        assert_eq!(extended, near_end + REPULSE_PROBE_WAIT + PRE_ASK_POST_REPULSE_GRACE);
+        // Never exceeds hard_deadline.
+        let clamped = extend_retry_deadline(initial, hard - Duration::from_secs(1), true, hard);
+        assert_eq!(clamped, hard);
+    }
+
+    #[tokio::test]
+    async fn wait_for_peer_accepts_reverified_same_endpoint_without_self_supersession() {
+        let events = Events::stdout();
+        let mut g = Inner::new();
+        g.peers.insert("same".into(), peer());
+        g.publish("same", identity(1), &events);
+        let selected = g.selected("same").unwrap();
+        let inner = Arc::new(Mutex::new(g));
+        let wanted = Arc::new(AtomicBool::new(true));
+
+        let failed_at = Instant::now();
+        // Before re-verification, the failed endpoint is not returned.
+        assert!(
+            wait_for_peer(&inner, &wanted, &selected.certificate, selected.endpoint, failed_at, Duration::ZERO)
+                .await
+                .is_none()
+        );
+
+        // Ensure Instant strictly advances before republishing the same peer key.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        {
+            let mut g = inner.lock().unwrap();
+            g.publish("same", identity(1), &events);
+            assert!(!g.peers["same"].superseded, "re-publishing the same key must not supersede itself");
+        }
+        assert_eq!(
+            wait_for_peer(&inner, &wanted, &selected.certificate, selected.endpoint, failed_at, Duration::ZERO).await,
+            Some(selected.endpoint)
+        );
     }
 }
