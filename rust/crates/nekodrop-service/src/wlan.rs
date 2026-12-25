@@ -681,23 +681,81 @@ pub fn wait_for_ipv4(id: Uuid, timeout: Duration, cancel: &dyn Fn() -> bool) -> 
     }
     false
 }
-pub fn wired_up() -> bool {
-    adapters().iter().any(|a| {
-        a.up && matches!(a.kind, 6 | 62 | 69 | 117)
-            && !station_tap_is_known_name(&a.name)
-            && !a.gateways.is_empty()
-            && ![
-                "tap-windows",
-                "wintun",
-                "wireguard",
-                "remote ndis",
-                "apple mobile device",
-                "bluetooth",
-            ]
-            .iter()
-            .any(|d| a.desc.to_ascii_lowercase().contains(d))
-    })
+// VPN adapters may expose an Ethernet interface and a default gateway without
+// providing the wired uplink that should suppress automatic Wi-Fi connection.
+fn is_wired_uplink(a: &Adapter) -> bool {
+    let desc = a.desc.to_ascii_lowercase();
+    a.up
+        && matches!(a.kind, 6 | 62 | 69 | 117)
+        && !station_tap_is_known_name(&a.name)
+        && !a.gateways.is_empty()
+        && ![
+            "tap-windows",
+            "wintun",
+            "wireguard",
+            "remote ndis",
+            "apple mobile device",
+            "bluetooth",
+            "radmin vpn",
+        ]
+        .iter()
+        .any(|d| desc.contains(d))
 }
+
+pub fn wired_up() -> bool {
+    adapters().iter().any(is_wired_uplink)
+}
+
+#[cfg(test)]
+#[test]
+fn wired_uplink_ignores_radmin_vpn() {
+    let ethernet = Adapter {
+        kind: 6,
+        up: true,
+        desc: "Realtek PCIe GbE Family Controller".into(),
+        gateways: vec![Ipv4Addr::new(192, 0, 2, 1)],
+        ..Default::default()
+    };
+    assert!(is_wired_uplink(&ethernet));
+    let radmin = Adapter {
+        desc: "Famatech Radmin VPN Ethernet Adapter".into(),
+        ..ethernet.clone()
+    };
+    assert!(!is_wired_uplink(&radmin));
+    assert!(!is_wired_uplink(&Adapter {
+        desc: "FAMATECH RADMIN VPN ETHERNET ADAPTER".into(),
+        ..radmin.clone()
+    }));
+    assert!(!is_wired_uplink(&Adapter {
+        desc: "TAP-Windows Adapter V9".into(),
+        ..ethernet.clone()
+    }));
+    assert!(!is_wired_uplink(&Adapter {
+        name: "nekodrop".into(),
+        ..ethernet.clone()
+    }));
+    assert!(!is_wired_uplink(&Adapter {
+        up: false,
+        ..ethernet.clone()
+    }));
+    assert!(!is_wired_uplink(&Adapter {
+        gateways: vec![],
+        ..ethernet.clone()
+    }));
+    assert!(!is_wired_uplink(&Adapter {
+        kind: 71,
+        ..ethernet.clone()
+    }));
+    let disconnected_ethernet = Adapter {
+        up: false,
+        ..ethernet.clone()
+    };
+    assert!(![radmin.clone(), disconnected_ethernet]
+        .iter()
+        .any(is_wired_uplink));
+    assert!([radmin, ethernet].iter().any(is_wired_uplink));
+}
+
 #[cfg_attr(test, test)]
 pub fn selftest() {
     let saved = |ssid: &str, auto_connect| SavedProfile {
