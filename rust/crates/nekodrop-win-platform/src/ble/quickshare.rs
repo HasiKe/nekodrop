@@ -6,7 +6,7 @@
 
 use crate::ble::{format_mac, parse_mac};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use nekodrop_transfer::adverts::QuickShareAdvert;
+use nekodrop_transfer::adverts::QuickShareAdverts;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -866,7 +866,7 @@ mod win {
         let handles = Arc::new(Mutex::new(RadioHandles::default()));
         let gatt_cooldowns = Arc::new(Mutex::new(HashMap::<String, Instant>::new()));
         let gatt_inflight = Arc::new(Mutex::new(HashSet::<u32>::new()));
-        let advert_gate = Arc::new(Mutex::new(QuickShareAdvert::new()));
+        let advert_gate = Arc::new(Mutex::new(QuickShareAdverts::default()));
         let gatt_sem = Arc::new(tokio::sync::Semaphore::new(2));
         let rt_handle = tokio::runtime::Handle::current();
 
@@ -1112,7 +1112,13 @@ mod win {
                                 || s == BluetoothLEAdvertisementPublisherStatus::Waiting
                         },
                     );
-                    if !active {
+                    let down = h.fast_init_pub.is_none();
+                    if gate_c.lock().unwrap().fast_init.start_now(
+                        Instant::now(),
+                        shared_air,
+                        down,
+                        !down && !active,
+                    ) {
                         h.stop_fast_init();
                         h.fast_init_pub = start_service_data_publisher(
                             0xFE2C,
@@ -1261,7 +1267,13 @@ mod win {
                                         s == BluetoothLEAdvertisementPublisherStatus::Started
                                             || s == BluetoothLEAdvertisementPublisherStatus::Waiting
                                     });
-                                if !ext_active {
+                                let down = h.ext_adv_pub.is_none();
+                                if gate_c.lock().unwrap().extended.start_now(
+                                    Instant::now(),
+                                    shared_air,
+                                    down,
+                                    !down && !ext_active,
+                                ) {
                                     if let Some(p) = h.ext_adv_pub.take() {
                                         let _ = p.Stop();
                                     }
@@ -1317,7 +1329,7 @@ mod win {
                                 let aborted = st == GattServiceProviderAdvertisementStatus::Aborted;
                                 let down = st == GattServiceProviderAdvertisementStatus::Created
                                     || st == GattServiceProviderAdvertisementStatus::Stopped;
-                                if gate_c.lock().unwrap().start_now(
+                                if gate_c.lock().unwrap().gatt.start_now(
                                     Instant::now(),
                                     shared_air,
                                     down,
