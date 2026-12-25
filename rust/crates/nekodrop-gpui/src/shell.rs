@@ -283,8 +283,10 @@ async fn drive(
          _=>open=Some(Main),
      }
  } else {
- let (send,files)=send_args(&args);
- if files.is_empty(){open=Some(if send{Send}else{Main})}else{l.send(Action::Explorer(files,send));open=Some(Send)}
+ match explorer_action(&args){
+     Some(action)=>{l.send(action);open=Some(Send)}
+     None=>open=Some(if send_args(&args).0{Send}else{Main}),
+ }
  }
  }
  // The WebView drag callbacks are only emitted by the Tauri drop hook, and the

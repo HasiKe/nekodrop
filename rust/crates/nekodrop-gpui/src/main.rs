@@ -746,6 +746,15 @@ fn send_args(args:&[String])->(bool,Vec<String>){
         .cloned().collect();
     (pos.is_some(),files)
 }
+// `--send` with files: a plain send, or a send to the device picked in the Explorer flyout.
+fn explorer_action(args:&[String])->Option<live::Action>{
+    let (send,files)=send_args(args);
+    if files.is_empty(){return None}
+    Some(match nekodrop_core::explorer_menu::send_to_arg(args){
+        Some(id) if send=>live::Action::ExplorerTo(files,id),
+        _=>live::Action::Explorer(files,send),
+    })
+}
 fn main() {
     let mut launch = std::env::args().skip(1).collect::<Vec<_>>();
     if launch.first().map(String::as_str) == Some("--wifi-category") {
@@ -792,11 +801,10 @@ fn main() {
             let _ = launch.send(nekodrop_win_shell::contract::ShellEvent::SecondInstanceArgs(args));
         });
         ui.live = Some(l.clone());
-        let (send,files)=send_args(&args[1..]);
         if from_toast {
             let _ = tx.send(nekodrop_win_shell::contract::ShellEvent::SecondInstanceArgs(args[1..].to_vec()));
-        } else if !files.is_empty() {
-            l.send(live::Action::Explorer(files,send));
+        } else if let Some(action)=explorer_action(&args[1..]) {
+            l.send(action);
             ui.page = Send
         }
         engine = Some((l, thread))

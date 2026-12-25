@@ -209,6 +209,8 @@ pub enum Action {
     Transfer(&'static str, Value),
     Stage(Vec<String>),
     Explorer(Vec<String>,bool),
+    // Files from the Explorer flyout, and the menu id of the device that was clicked.
+    ExplorerTo(Vec<String>,String),
     SendVisible(bool),
     Unstage(String),
     Skip(String),
@@ -949,6 +951,12 @@ async fn run(
     let (identity_tx,mut identity_rx)=mpsc::unbounded_channel();
     let mut send_visible=false;
     let mut dispatch=None;
+    // Device list for the Explorer flyout; only an installed client owns the Explorer entry.
+    let mut menu=nekodrop_core::explorer_menu::Publisher::new(
+        std::env::current_exe().is_ok_and(|exe|
+            exe.with_file_name("nekodrop-engine.exe").is_file()
+            || exe.with_file_name("nekodrop-service-rs.exe").is_file())
+            .then(||d.core.paths().settings.with_file_name(nekodrop_core::explorer_menu::FILE_NAME)));
     let mut settings = d.core.settings().map_err(err)?;
     L::use_lang(&settings.language);
     tr.reconcile(&d.core, &settings);
@@ -1439,6 +1447,11 @@ async fn run(
                         dispatch=(automatic && !s.finder_look && !settings.default_devices.is_empty())
                             .then(||(tr.batch,std::time::Instant::now()+Duration::from_millis(260)));
                     }
+                    Action::ExplorerTo(files,id)=>{
+                        tr.merge_batch(&mut d.staged.lock().unwrap(),files);
+                        dispatch=tr.start_menu_send(&id)
+                            .then(||(tr.batch,std::time::Instant::now()+Duration::from_millis(260)));
+                    }
                     Action::SendVisible(on)=>{
                         send_visible=on;
                         if !on {dispatch=None;tr.cancel_defaults();}
@@ -1870,6 +1883,10 @@ async fn run(
                     s.system = system;
                     dirty |= tr.sweep();
                     dirty |= beacon_room.expired(std::time::Instant::now());
+                    // With a default device or the Finder look, the plain command is what the user wants.
+                    let devices=if settings.finder_look || !settings.default_devices.is_empty() {vec![]} else {tr.menu_entries()};
+                    let unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|t|t.as_secs());
+                    menu.publish(&devices,&L::t("send.choose"),unix,std::time::Instant::now());
                     let status = d.core.status();
                     let protocols =
                         serde_json::from_value::<Vec<String>>(status["protocols"].clone())
@@ -2025,6 +2042,7 @@ async fn run(
         }
     }
     drop(radio);
+    menu.clear();
     tr.look(&d.core, false);
     if let Some(link) = d.core.service_link() {
         if mtav1_hold {
