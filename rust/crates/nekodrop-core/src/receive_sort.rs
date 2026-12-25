@@ -19,8 +19,18 @@ pub const CATEGORIES: &[&str] = &[
     "Others",
 ];
 
-pub fn should_sort_received(sort_enabled: bool, is_url: bool, relay_to: Option<&str>) -> bool {
-    sort_enabled && !is_url && relay_to.is_none()
+/// Shared web links stored as .url or .webloc files are regular received shortcuts for sorting.
+/// Keep other link representations (e.g. sharedText.txt) and relayed batches unchanged.
+pub fn should_sort_received(
+    sort_enabled: bool,
+    is_url: bool,
+    relay_to: Option<&str>,
+    path: &Path,
+) -> bool {
+    let shortcut = path.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("url") || ext.eq_ignore_ascii_case("webloc")
+    });
+    sort_enabled && (!is_url || shortcut) && relay_to.is_none()
 }
 
 /// Classifies a filename or path into one of the 7 canonical category names (`58b063a`).
@@ -497,6 +507,28 @@ mod tests {
         assert_eq!(localized_category_name("Programs", "ru"), "Программы");
         assert_eq!(localized_category_name("Pictures", "uk"), "Зображення");
         assert_eq!(localized_category_name("Pictures", "th"), "รูปภาพ");
+    }
+
+    #[test]
+    fn received_url_shortcuts_follow_sort_setting_and_relay_policy() {
+        for name in [
+            "example.url",
+            "example.URL",
+            "example.webloc",
+            "example.WEBLOC",
+        ] {
+            let path = Path::new(name);
+            assert_eq!(category_for_path(path), "Others");
+            assert!(should_sort_received(true, true, None, path));
+            assert!(!should_sort_received(false, true, None, path));
+            assert!(!should_sort_received(true, true, Some("relay"), path));
+            assert!(should_sort_received(true, false, None, path));
+        }
+        let text = Path::new("sharedText.txt");
+        assert!(!should_sort_received(true, true, None, text));
+        assert!(should_sort_received(true, false, None, text));
+        assert!(!should_sort_received(false, false, None, text));
+        assert!(!should_sort_received(true, false, Some("relay"), text));
     }
 
     #[test]
