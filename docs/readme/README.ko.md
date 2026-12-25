@@ -279,7 +279,7 @@ UI 번역(중국어 번체, 일본어, 한국어, 프랑스어, 스페인어, �
 ## 기여자
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
-  <img alt="nekodrop · GitHub 기여자" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500&amp;v=8e08cdf5" width="100%" />
+  <img alt="nekodrop · GitHub 기여자" src="https://contrib.rocks/image?repo=zheznanohana/NekoDrop&amp;columns=21&amp;max=500" width="100%" />
 </a>
 
 ## Star 추이
