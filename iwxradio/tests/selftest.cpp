@@ -328,6 +328,15 @@ int main(int argc, char **argv) {
     } else {
       std::printf("ok   mld_agg_keep_session is BE200 and BE211 only\n");
     }
+    /* Sending A-MPDUs beside a Wi-Fi station (#744). */
+    if (!be200_card.be200_shared_tx || be211_card.be200_shared_tx || late_card.be200_shared_tx ||
+        late_7740_card.be200_shared_tx || e440_gf_card.be200_shared_tx || ax203_card.be200_shared_tx ||
+        qu_card.be200_shared_tx || so_card.be200_shared_tx) {
+      std::printf("FAIL be200_shared_tx is BE200 only\n");
+      failures++;
+    } else {
+      std::printf("ok   be200_shared_tx is BE200 only\n");
+    }
 
     using iwx_listener::State;
     using iwx_listener::SuspendAction;
@@ -1361,6 +1370,21 @@ int main(int argc, char **argv) {
       CHECK(awdl::ba_tx_session_idle(false, 0, 0, 1000000, 500000, 9200000, awdl::kBzBaTxIdleEndUS),
             "BE211 ends BA 8.2 s after the last A-MPDU");
       /* BE200 keeps the session; each send on it must get a Block Ack. */
+      CHECK(awdl::ba_tx_backoff_us(false) == awdl::kBaTxFailBackoffUS, "BA backoff: a minute without a station");
+      CHECK(awdl::ba_tx_backoff_us(true) == 10000000, "BA backoff: 10 s when a station shares the radio");
+      {
+        /* The window the A-MPDU queue is held for (#744), at the BE200's 4.5 s / 0.5 s. */
+        sta_yield::Controller y;
+        y.max_pause_us = 4500000;
+        y.visit_us = y.min_back_us = 500000;
+        y.idle_us = 1500000;
+        uint64_t t = 1000000, n = 0;
+        while (y.tick(t, n += 50, true) != sta_yield::Action::Pause) t += 100000;
+        CHECK(!y.visiting(t), "BE200 A-MPDUs flow during the AWDL burst");
+        while (y.tick(t, n += 50, true) != sta_yield::Action::Resume) t += 100000;
+        CHECK(y.visiting(t) && y.visiting(t + 499999), "BE200 A-MPDUs are held for the whole visit");
+        CHECK(!y.visiting(t + 500000), "BE200 A-MPDUs resume when the visit ends");
+      }
       CHECK(awdl::ba_tx_kept_send_check(10, 0) == awdl::KeptSendCheck::Wait, "kept BA: waits for the first acks");
       CHECK(awdl::ba_tx_kept_send_check(255, 0) == awdl::KeptSendCheck::Wait, "kept BA: 255 frames unacked still waits");
       CHECK(awdl::ba_tx_kept_send_check(256, 0) == awdl::KeptSendCheck::Stalled, "kept BA: 256 frames unacked ends it");
