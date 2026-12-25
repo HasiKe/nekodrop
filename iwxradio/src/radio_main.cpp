@@ -2036,6 +2036,9 @@ int main(int argc, char **argv) {
         }
         if (agg.step == Agg::Agreed) {
           const auto &a = dev.agg_stats();
+          /* The BE200 keeps its session, so the idle end below never forgives
+           * earlier stalls: a session that gets Block Acks does (#744). */
+          if (be200_shared && a.notifs != agg.agree_notifs) agg.stalls = agg.wh_stalls = 0;
           /* Pause the peer's queue while its schedule has it away (upstream's
            * awdlCoexBaPauseStep): only while aggregate frames move or wait. */
           const bool moving = agg.peer_bulk.note(t, static_cast<uint32_t>(dev.agg_stats().frames)) || agg.bulk.bulk ||
