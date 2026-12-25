@@ -282,6 +282,15 @@ UI 번역(중국어 번체, 일본어, 한국어, 프랑스어, 스페인어, �
   <img alt="nekodrop · GitHub 기여자" src="https://contrib.rocks/image?repo=zheznanohana/NekoDrop&amp;columns=21&amp;max=500" width="100%" />
 </a>
 
+## 사용하고 참고한 프로젝트
+
+nekodrop은 다음 오픈 소스 프로젝트를 바탕으로 만들어졌습니다.
+
+- **사용·이식·포함**: [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) · [winawdl](https://github.com/raph559/winawdl) · [devourer](https://github.com/raph559/devourer) · [OWL](https://github.com/seemoo-lab/owl) · [DropBridge](https://github.com/ndpyzwy-0w0/DropBridge) · [WirDrop](https://github.com/JungyoKim/WirDrop) · [anDrop](https://github.com/TakeruF/androp) · [quickshare-cli-py](https://github.com/adityatelange/quickshare-cli-py) · [HyperClix](https://github.com/ZeroFormStudio/HyperClix) · [GPUI](https://github.com/zed-industries/zed) · [QRCoder](https://github.com/codebude/QRCoder) · [Wintun](https://www.wintun.net/) · [TAP-Windows6](https://github.com/OpenVPN/tap-windows6)
+- **참고**: [OpenDrop](https://github.com/seemoo-lab/opendrop) · [owly](https://github.com/t4t5/owly) · [MTA-rs](https://github.com/TongWei-TV/MTA-rs) · [mtapy](https://github.com/est/mtapy) · [open_share_me](https://github.com/victorlpgazolli/open_share_me) · [Argus](https://github.com/Ray-lea/Argus) · [Windows-driver-samples](https://github.com/microsoft/Windows-driver-samples) · OpenBSD `iwx(4)` · Linux `iwlwifi`
+
+[프로젝트별 용도와 라이선스](../CREDITS.md#where-the-code-comes-from)
+
 ## Star 추이
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">

@@ -282,6 +282,15 @@ Las donaciones se destinan prioritariamente a subvencionar la compra de tarjetas
   <img alt="nekodrop · Colaboradores en GitHub" src="https://contrib.rocks/image?repo=zheznanohana/NekoDrop&amp;columns=21&amp;max=500" width="100%" />
 </a>
 
+## Proyectos utilizados y consultados
+
+nekodrop se apoya en estos proyectos de código abierto.
+
+- **Código utilizado, adaptado o incluido**: [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) · [winawdl](https://github.com/raph559/winawdl) · [devourer](https://github.com/raph559/devourer) · [OWL](https://github.com/seemoo-lab/owl) · [DropBridge](https://github.com/ndpyzwy-0w0/DropBridge) · [WirDrop](https://github.com/JungyoKim/WirDrop) · [anDrop](https://github.com/TakeruF/androp) · [quickshare-cli-py](https://github.com/adityatelange/quickshare-cli-py) · [HyperClix](https://github.com/ZeroFormStudio/HyperClix) · [GPUI](https://github.com/zed-industries/zed) · [QRCoder](https://github.com/codebude/QRCoder) · [Wintun](https://www.wintun.net/) · [TAP-Windows6](https://github.com/OpenVPN/tap-windows6)
+- **Consultados como referencia**: [OpenDrop](https://github.com/seemoo-lab/opendrop) · [owly](https://github.com/t4t5/owly) · [MTA-rs](https://github.com/TongWei-TV/MTA-rs) · [mtapy](https://github.com/est/mtapy) · [open_share_me](https://github.com/victorlpgazolli/open_share_me) · [Argus](https://github.com/Ray-lea/Argus) · [Windows-driver-samples](https://github.com/microsoft/Windows-driver-samples) · OpenBSD `iwx(4)` · Linux `iwlwifi`
+
+[Uso y licencia de cada proyecto](../CREDITS.md#where-the-code-comes-from)
+
 ## Historial de estrellas
 
 <a href="https://star-history.com/#zheznanohana/nekodrop&Date">
