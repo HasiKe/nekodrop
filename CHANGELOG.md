@@ -6,6 +6,28 @@
 
 ---
 
+## v3.6.7 (Preview / 预览版)
+
+### 中文
+
+- **开机归还 Wi-Fi**（#719）：异常关机后，系统会在开机约 30 秒时检查一次。如果服务已停止，且网卡仍使用 NekoDrop 代理驱动，系统会按本版接管时保存的设备记录尝试归还原厂驱动。插有两张同型号网卡时，只处理匹配的那张。
+- **网络设置恢复**（#718、#727）：按网卡分别保存静态 IPv4、DNS 和可读取的高级属性，归还时尝试恢复。卸载时也能找到被改名的 NekoDrop TAP 网卡。改进 USB 复合设备的驱动匹配和 Code 10 恢复。
+- **AirDrop 发现与发送**（#720、#725、#726、#730）：减少苹果设备切换蓝牙地址时从列表消失的情况，改进发送重试和 AWDL 同步。虚拟网卡的 IPv6 地址暂时不可用时会退避重试，恢复后重新启动传输引擎。
+- **照片与视频分开处理**（#724）：新增混合模式，照片转为 JPEG，视频保留原格式。资源管理器右键发送大量文件时会分批提交，启动失败时显示提示（#728）。
+- **网卡支持**（#707、#710、#729）：单独识别 AX101 的 51F0 / 02448086 子型号，支持仍为实验性。Intel 9560 按需模式加入接收端 Block Ack 和发送聚合。修复部分 MediaTek 网卡收包停滞后的恢复问题，以及迟到包重复投递问题（#721–#723）。
+- **互传与共享**（#702、#713）：兼容部分荣耀手机只发送一个任务标识的请求。「共享与中继」在插件加载完成后显示空状态引导。
+
+### English
+
+- **Wi-Fi recovery at boot** (#719): About 30 seconds after startup, a one-time check attempts to return a captured adapter to its original driver if the service is stopped and the proxy driver is still active. Recovery uses the device instance recorded at handoff by this version, even when two adapters share a model.
+- **Network settings** (#718, #727): Save static IPv4, DNS and readable advanced properties per adapter for restoration at hand-back. Uninstall can identify a renamed NekoDrop TAP adapter. Improve driver matching for composite USB devices and recovery from Code 10.
+- **AirDrop discovery and sending** (#720, #725, #726, #730): Keep Apple receivers visible across Bluetooth address changes, improve send retries and AWDL synchronization, and restart the engine after transient IPv6 setup errors clear.
+- **Photos and videos** (#724): A new mixed mode converts photos to JPEG while keeping videos in their original format. Explorer now batches large selections and reports launch failures (#728).
+- **Adapters** (#707, #710, #729): Identify the AX101 51F0 / 02448086 variant as experimental. Add RX Block Ack and TX aggregation for Intel 9560 in on-demand mode. Improve MediaTek RX stall recovery and prevent duplicate delivery of late packets (#721–#723).
+- **Sharing** (#702, #713): Accept requests from Honor phones that supply only one task identifier. Show setup guidance on the Sharing & relay tab once plugins finish loading.
+
+---
+
 ## v3.6.6 (Preview / 预览版)
 
 ### 中文
