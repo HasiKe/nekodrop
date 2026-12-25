@@ -279,7 +279,7 @@ Les dons servent en priorité à subventionner l'achat de cartes Wi-Fi pour les 
 ## Contributeurs
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
-  <img alt="nekodrop · Contributeurs sur GitHub" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
+  <img alt="nekodrop · Contributeurs sur GitHub" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500&amp;v=8e08cdf5" width="100%" />
 </a>
 
 ## Historique des étoiles
