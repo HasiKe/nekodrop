@@ -23,6 +23,19 @@ impl DefaultTarget {
     pub const HUAWEI_SHARE: &'static str = "huawei";
     pub const XIAOMI_SHARE: &'static str = "xiaomi-lyra";
 
+    /// Protocols a device can be pinned (or picked from the Explorer menu) for.
+    pub fn is_pinnable(protocol: &str) -> bool {
+        matches!(
+            protocol,
+            Self::AIRDROP
+                | Self::MTA
+                | Self::LOCAL_SEND
+                | Self::QUICK_SHARE
+                | Self::HUAWEI_SHARE
+                | Self::XIAOMI_SHARE
+        )
+    }
+
     pub fn new(
         protocol: impl Into<String>,
         key: impl Into<String>,
@@ -51,15 +64,7 @@ impl DefaultTarget {
         if p.next().is_some() || key.is_empty() {
             return None;
         }
-        if !matches!(
-            proto,
-            Self::AIRDROP
-                | Self::MTA
-                | Self::LOCAL_SEND
-                | Self::QUICK_SHARE
-                | Self::HUAWEI_SHARE
-                | Self::XIAOMI_SHARE
-        ) {
+        if !Self::is_pinnable(proto) {
             return None;
         }
         Some(Self {
