@@ -241,6 +241,20 @@ $Log = Join-Path $env:ProgramData 'nekodrop-uninstall.log'
 "nekodrop uninstall $(Get-Date -Format s), target $Target" | Set-Content $Log -ErrorAction SilentlyContinue
 $failures = 0
 
+Try-Step 'Remove the one-shot Wi-Fi recovery task' {
+  $task = Get-ScheduledTask -TaskName 'NekoDrop-WiFi-Recovery' -TaskPath '\' -ErrorAction SilentlyContinue
+  if ($task) {
+    $deadline = (Get-Date).AddMinutes(5)
+    while ($task.State -eq 'Running' -and (Get-Date) -lt $deadline) {
+      Start-Sleep -Seconds 1
+      $task = Get-ScheduledTask -TaskName 'NekoDrop-WiFi-Recovery' -TaskPath '\' -ErrorAction Stop
+    }
+    if ($task.State -eq 'Running') { throw 'Wi-Fi recovery is still running' }
+    Unregister-ScheduledTask -TaskName 'NekoDrop-WiFi-Recovery' -TaskPath '\' -Confirm:$false -ErrorAction Stop
+  }
+}
+if ($failures) { throw 'Recovery is still active; keeping the driver and recovery files.' }
+
 Try-Step 'Giving the Wi-Fi card back' {
   if (Get-Service $Service -ErrorAction SilentlyContinue) {
     Stop-Service $Service -Force -ErrorAction SilentlyContinue  # the card is given back below either way
@@ -251,9 +265,10 @@ Try-Step 'Giving the Wi-Fi card back' {
   $engine = Join-Path $Target 'nekodrop-engine.exe'
   if (Test-Path -LiteralPath $engine -PathType Leaf) {
     & $engine service --give-back
+    if ($LASTEXITCODE) { throw "Wi-Fi handback failed: $LASTEXITCODE" }
   } else {
     $svc = @((Join-Path $Target 'nekodrop-service-rs.exe'), (Join-Path $Target 'NekoDropService.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($svc) { & $svc --give-back }
+    if ($svc) { & $svc --give-back; if ($LASTEXITCODE) { throw "Wi-Fi handback failed: $LASTEXITCODE" } }
     else {
       # A failed update can leave the folder without the service: restore.ps1
       # gives the card back on its own, from the same folder or this script's.
@@ -263,6 +278,7 @@ Try-Step 'Giving the Wi-Fi card back' {
   }
 }
 
+if ($failures) { throw 'Could not confirm Wi-Fi handback; keeping the vendor backup and service.' }
 Try-Step 'Service' {
   if (Get-Service $Service -ErrorAction SilentlyContinue) {
     sc.exe delete $Service | Out-Null

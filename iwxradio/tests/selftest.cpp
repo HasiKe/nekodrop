@@ -266,6 +266,11 @@ int main(int argc, char **argv) {
      * LINK_CONFIG is never answered while the listener's MAC 0 exists.
      * The E440 GF variant upstream tested does not. */
     const CardInfo so_card = cards::select(0x7AF0, 0x370, 0x0010d000);
+    const auto ax101 = cards::select(0x51F0, 0x370, 0x0010c000, 0x02448086);
+    if (!ax101.vht_1ss || ax101.tested) {
+      std::printf("FAIL AX101 HR1 must stay experimental with one stream\n");
+      failures++;
+    }
     const CardInfo be211_card = cards::select(0xE440, 0x480, 0x00113000);
     const CardInfo e440_gf_card = cards::select(0xE440, 0x480, 0x2010d000);
     if (!late_card.late_listener || !late_7740_card.late_listener || !be200_card.late_listener || !be211_card.late_listener ||

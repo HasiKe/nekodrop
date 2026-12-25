@@ -336,6 +336,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./build/common-ci/radiocommon_selftest.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'rust/crates/nekodrop-service/src/adapter_properties.ps1').Path,[ref]$null,[ref]$errors)
+          if ($errors) { throw $errors }
           foreach ($name in 'restore','install','setup-tap','uninstall') {
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File "./installer/$name.ps1" -SelfTest
             if ($LASTEXITCODE) { throw "$name checks failed" }
