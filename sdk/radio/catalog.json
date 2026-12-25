@@ -80,6 +80,7 @@
       "backend": "qcaradio",
       "family": "WCN7850 (FastConnect 7800)",
       "verifiedBoards": {
+        "80001EAC": "WCN7850 (FastConnect 7800)",
         "E0F7105B": "WCN7850 (FastConnect 7800)"
       }
     },

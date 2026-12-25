@@ -59,7 +59,7 @@ class Lab(unittest.TestCase):
         with mock.patch.object(lab, "read", side_effect=fake_read):
             data = lab.table()
         verified = data["bindings"]["PCI:17CB:1107"]["verifiedBoards"]
-        self.assertEqual(set(verified), {"E0F7105B", "ABCD105B"})
+        self.assertEqual(set(verified), {"E0F7105B", "80001EAC", "ABCD105B"})
         self.assertEqual(lab.assess(r"PCI\VEN_17CB&DEV_1107&SUBSYS_ABCD105B", data)["level"], "listed")
         self.assertEqual(lab.assess(r"PCI\VEN_17CB&DEV_1107&SUBSYS_99999999", data)["level"], "unsupported-board")
 

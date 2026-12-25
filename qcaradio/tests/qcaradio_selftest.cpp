@@ -801,7 +801,15 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
     assert(qca::select_regdb(fw.board2, 0x105Bu, 0xE0F7u, 2u, 255u, regdb));
     assert(qca::select_bdf(fw.board2, 0x105Bu, 0xE0F7u, 2u, 255u, bdf));
     assert(!bdf.used_fallback); /* exact SUBSYS_E0F7105B exists in real board-2.bin! */
-    pass("real WCN7850 firmware & board-2.bin lookup (exact SUBSYS_E0F7105B)");
+    /* Every listed board needs its own exact entry; the lookup must not borrow another's. */
+    for (const auto &b : qca::kVerifiedBoards) {
+      qca::BoardEntry board_bdf{};
+      assert(qca::select_bdf(fw.board2, b.subven, b.subdev, 2u, 255u, board_bdf));
+      assert(!board_bdf.used_fallback && board_bdf.is_elf);
+      assert(board_bdf.matched_name.rfind(
+                 qca::format_board_name(b.subven, b.subdev, 2u, 255u), 0) == 0);
+    }
+    pass("real WCN7850 firmware & board-2.bin lookup (exact BDF for every listed board)");
   } else {
     /* Minimal synthetic bundle when --fw-dir is omitted (valid QCA-ATH12K-BOARD
      * container with a bus=pci regdb and exact 105B:E0F7 BDF entry). */
@@ -880,7 +888,17 @@ void test_stage3_e2e_simulation(const std::string &fw_dir) {
   assert(!qca::is_verified_board(0x1028u, 0x1234u));
   assert(!qca::is_verified_board(0x17CBu, 0x1107u));
   assert(!qca::is_verified_board(0x0000u, 0x0000u));
-  assert(qca::format_board_name(0x105Bu, 0xE0F7u, 2u, 255u) == qca::kVerifiedBdfName);
+  /* 1EAC:8000 is listed; its siblings and mixed vendor/device pairs are not. */
+  assert(qca::is_verified_board(0x1EACu, 0x8000u));
+  assert(!qca::is_verified_board(0x1EACu, 0x8001u));
+  assert(!qca::is_verified_board(0x1EACu, 0xE0F7u));
+  assert(!qca::is_verified_board(0x105Bu, 0x8000u));
+  assert(qca::format_board_name(0x105Bu, 0xE0F7u, 2u, 255u) ==
+         "bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,"
+         "qmi-chip-id=2,qmi-board-id=255");
+  assert(qca::format_board_name(0x1EACu, 0x8000u, 2u, 255u) ==
+         "bus=pci,vendor=17cb,device=1107,subsystem-vendor=1eac,subsystem-device=8000,"
+         "qmi-chip-id=2,qmi-board-id=255");
 
   qca::FirmwareBundle fw_with_generic = fw;
   {

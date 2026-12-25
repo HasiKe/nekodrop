@@ -319,7 +319,14 @@ public static class CardCatalog
 
     const string Ax201SofHrId = @"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
     const string Ax201SofHr7A70Id = @"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
-    internal const string Wcn7850VerifiedSubsysId = @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B";
+    internal static readonly string[] Wcn7850VerifiedSubsysIds =
+    [
+        @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B",
+        @"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
+    ];
+    /// <summary>The listed WCN7850 board ID <paramref name="instanceId"/> belongs to, or null.</summary>
+    internal static string? Wcn7850VerifiedSubsysId(string instanceId) =>
+        Array.Find(Wcn7850VerifiedSubsysIds, id => MatchesPrefixId(instanceId, id));
     internal static readonly AdapterProfile Wcn7850Unverified = new("17CB", "1107", "Qualcomm",
         "WCN7850 (unsupported OEM board; keep qcwlan)", ChipKind.QcaWcn7850, QcaWcn7850Caps,
         ProxyInf, ProxyService, ProxyProvider, ["Qualcomm"], Active: false);
@@ -392,7 +399,7 @@ public static class CardCatalog
             if (MatchesPrefixId(instanceId, @"PCI\VEN_8086&DEV_E440&SUBSYS_00948086")) return Ax211Sc;
             if (bus == PciBus && vendor == "17CB" && device == "1107")
             {
-                return MatchesPrefixId(instanceId, Wcn7850VerifiedSubsysId)
+                return Wcn7850VerifiedSubsysId(instanceId) is not null
                     ? AllProfiles.First(profile => profile.Chip == ChipKind.QcaWcn7850)
                     : Wcn7850Unverified;
             }
@@ -504,7 +511,7 @@ public static class CardCatalog
         if (m is null || m.Bus != bus || m.VendorId != v || (m.Key == "mt7925" && d is not ("7925" or "0717"))) return null;
         if (m.Key == "mt7927" && d is not ("7927" or "6639" or "0738")) return null;
         if (m.Chip == ChipKind.Rtw89 && d is not ("8922" or "892B")) return null;
-        if (m.Chip == ChipKind.QcaWcn7850 && (d != "1107" || !MatchesPrefixId(instanceOrHardwareId, Wcn7850VerifiedSubsysId))) return null;
+        if (m.Chip == ChipKind.QcaWcn7850 && (d != "1107" || Wcn7850VerifiedSubsysId(instanceOrHardwareId) is null)) return null;
         // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (same daemon, --mt7925 / --mt7927).
         var chip = m.Chip == ChipKind.Mt7902 && d is "7925" or "0717" ? ChipKind.Mt7925
                  : m.Chip == ChipKind.Mt7902 && d is "7927" or "6639" or "0738" ? ChipKind.Mt7927 : m.Chip;
@@ -900,6 +907,12 @@ public static class CardCatalog
         }
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B", "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
               "manual wcn7850 verified board profile");
+        const string qca1Eac = @"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC";
+        Check(qca is not null && MatchActive(qca1Eac + @"&REV_01\4&1") == qca, "17CB:1107 board 80001EAC not taken");
+        Check(ManualProfile(qca1Eac, "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
+              "manual wcn7850 board 80001EAC profile");
+        Check(Wcn7850VerifiedSubsysId(qca1Eac + @"&REV_01\4&1") == qca1Eac, "80001EAC must keep its own binding ID");
+        Check(MatchActive(@"PCI\VEN_17CB&DEV_1107&SUBSYS_80011EAC&REV_01\4&1") is null, "sibling board 80011EAC must not be taken");
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107", "wcn7850") is null,
               "manual wcn7850 rejects bare 17CB:1107 without verified subsystem");
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028", "wcn7850") is null,

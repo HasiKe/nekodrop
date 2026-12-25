@@ -280,10 +280,10 @@ int run_hw_probe(bool full_bringup, const std::string &fw_dir, const std::string
   if (!qca::is_verified_board(proxy.subsystem_vendor(), proxy.subsystem())) {
     std::fprintf(stderr,
                  "radio: bring-up refused: unsupported WCN7850 board subsys=%04X:%04X "
-                 "(instance=%s); automatic takeover is restricted to verified SUBSYS_E0F7105B "
-                 "(exact BDF: %s)\n",
+                 "(instance=%s); automatic takeover is restricted to boards with a listed exact BDF "
+                 "(%s)\n",
                  proxy.subsystem_vendor(), proxy.subsystem(), proxy.instance_id().c_str(),
-                 qca::kVerifiedBdfName);
+                 qca::kVerifiedBoardList);
     return 1;
   }
   qca::RegProxyBus bus(proxy);

@@ -1501,7 +1501,7 @@ impl MultiQcaHardwareBackend {
         let profile = crate::card_catalog::match_active(&slot.instance_id)?;
         Some(CardInfo {
             instance_id: slot.instance_id.clone(),
-            hardware_id: crate::card_catalog::WCN7850_VERIFIED_SUBSYS_ID.into(),
+            hardware_id: crate::card_catalog::wcn7850_verified_subsys_id(&slot.instance_id)?.into(),
             service: if slot.proxy {
                 profile.proxy_service.clone()
             } else {
