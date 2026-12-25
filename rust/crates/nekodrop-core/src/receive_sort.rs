@@ -19,7 +19,7 @@ pub const CATEGORIES: &[&str] = &[
     "Others",
 ];
 
-/// Shared web links stored as .url files are regular received shortcuts for sorting.
+/// Shared web links stored as .url or .webloc files are regular received shortcuts for sorting.
 /// Keep other link representations (e.g. sharedText.txt) and relayed batches unchanged.
 pub fn should_sort_received(
     sort_enabled: bool,
@@ -27,9 +27,9 @@ pub fn should_sort_received(
     relay_to: Option<&str>,
     path: &Path,
 ) -> bool {
-    let shortcut = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("url"));
+    let shortcut = path.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("url") || ext.eq_ignore_ascii_case("webloc")
+    });
     sort_enabled && (!is_url || shortcut) && relay_to.is_none()
 }
 
@@ -511,7 +511,12 @@ mod tests {
 
     #[test]
     fn received_url_shortcuts_follow_sort_setting_and_relay_policy() {
-        for name in ["example.url", "example.URL"] {
+        for name in [
+            "example.url",
+            "example.URL",
+            "example.webloc",
+            "example.WEBLOC",
+        ] {
             let path = Path::new(name);
             assert_eq!(category_for_path(path), "Others");
             assert!(should_sort_received(true, true, None, path));

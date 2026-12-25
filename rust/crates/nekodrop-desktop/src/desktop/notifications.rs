@@ -356,6 +356,29 @@ fn asked_through_stored_persists_url_and_expires_pending_tokens() {
 #[cfg(test)]
 #[test]
 fn received_shortcut_sort_preserves_link_and_history_path() {
+    assert_received_shortcut_sort_preserves_link_and_history_path(
+        "url",
+        "[InternetShortcut]\r\nURL=https://example.com/received\r\n",
+        "[InternetShortcut]\r\nURL=https://example.org/old\r\n",
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn received_shortcut_sort_preserves_link_and_history_path_webloc() {
+    assert_received_shortcut_sort_preserves_link_and_history_path(
+        "webloc",
+        "<plist><dict><key>URL</key><string>https://example.com/received</string></dict></plist>",
+        "<plist><dict><key>URL</key><string>https://example.org/old</string></dict></plist>",
+    );
+}
+
+#[cfg(test)]
+fn assert_received_shortcut_sort_preserves_link_and_history_path(
+    ext: &str,
+    shortcut: &str,
+    existing_shortcut: &str,
+) {
     for sort in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -376,13 +399,12 @@ fn received_shortcut_sort_preserves_link_and_history_path() {
         let mut tr = Transfers::default();
         tr.set_foreground(true);
         let event = |data| json!({"protocol":"airdrop","data":data});
-        let name = "example.url";
+        let name = format!("example.{ext}");
         let url = "https://example.com/received";
-        let shortcut = format!("[InternetShortcut]\r\nURL={url}\r\n");
-        let original = folder.join(name);
-        let existing = folder.join("Others").join(name);
-        std::fs::write(&existing, "[InternetShortcut]\r\nURL=https://example.org/old\r\n").unwrap();
-        std::fs::write(&original, &shortcut).unwrap();
+        let original = folder.join(&name);
+        let existing = folder.join("Others").join(&name);
+        std::fs::write(&existing, existing_shortcut).unwrap();
+        std::fs::write(&original, shortcut).unwrap();
         tr.event(
             &core,
             &event(json!({"event":"asked","id":"rx","sender":"Phone","waits":false,"links":1})),
@@ -395,7 +417,7 @@ fn received_shortcut_sort_preserves_link_and_history_path() {
         .unwrap();
         let expected = if sort {
             assert!(!original.exists());
-            folder.join("Others").join("example (1).url")
+            folder.join("Others").join(format!("example (1).{ext}"))
         } else {
             original
         };
