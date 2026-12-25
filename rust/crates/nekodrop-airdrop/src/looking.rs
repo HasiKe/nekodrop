@@ -175,13 +175,24 @@ impl Inner {
     }
 
     fn want_beacon_held(&mut self, now: Instant, receiving_for: Option<Duration>) -> bool {
-        if receiving_for.is_some() {
+        let outbound = self.transfer_since();
+        let sending = self.hold_until.values().any(|&t| now < t);
+        let active_for = outbound
+            .map(|s| now.saturating_duration_since(s))
+            .into_iter()
+            .chain(receiving_for)
+            .max();
+        if active_for.is_some() {
             self.last_receiving = now;
         }
-        if self.beacon_held {
-            receiving_for.is_some() || now.duration_since(self.last_receiving) < BEACON_RESUME_AFTER
+        if let Some(d) = active_for {
+            self.beacon_held || d >= BEACON_YIELD_AFTER
+        } else if sending {
+            false
+        } else if self.beacon_held {
+            now.duration_since(self.last_receiving) < BEACON_RESUME_AFTER
         } else {
-            receiving_for.is_some_and(|d| d >= BEACON_YIELD_AFTER)
+            false
         }
     }
 
@@ -314,6 +325,14 @@ impl Inner {
         Some(b)
     }
 
+    fn take_pre_nrpa_repulse(&mut self, now: Instant, due: bool) -> Option<Arc<Beacon>> {
+        let active_send = self.transfers.values().any(|w| w.strong_count() > 0);
+        if !due || active_send || self.uploading(now) || self.hold_until.values().any(|&t| now < t) {
+            return None;
+        }
+        self.take_external_repulse(now)
+    }
+
     // Existing clients pass a peer id (usually an AWDL address). Callers
     // retaining a selection across events can pass the event's targetId in
     // the same field, so an expired selection fails even on older engines.
@@ -367,7 +386,7 @@ impl Inner {
         if !has_named && !lost_named {
             return;
         }
-        if has_named && self.wake_retries != 0 {
+        if self.wake_retries != 0 {
             self.wake_after_loss |= lost_named;
             return;
         }
@@ -651,9 +670,23 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
         inner.lock().unwrap_or_else(|e| e.into_inner()).beacon_held = want;
         log::info!(
             "Bluetooth beacon {}",
-            if want { "paused while receiving" } else { "resumed" }
+            if want { "paused while transferring" } else { "resumed" }
         );
     }
+}
+
+fn rotate_before_nrpa(inner: &Arc<Mutex<Inner>>) -> bool {
+    let now = Instant::now();
+    let beacon = {
+        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+        let due = g.beacon.as_ref().is_some_and(|b| b.needs_pre_nrpa_rotation(now));
+        g.take_pre_nrpa_repulse(now, due)
+    };
+    if beacon.is_some_and(|b| b.repulse()) {
+        log::info!("Bluetooth beacon rotating before NRPA expiry");
+        return true;
+    }
+    false
 }
 
 /// Retry a bounded search or a change to the peer list.
@@ -798,6 +831,10 @@ async fn run_looking(
         reconcile(&located, &incoming, scope, &stop_rx, &events, &tls, &inner);
         yield_beacon(&inner, &incoming);
         if !uploading && !incoming.busy() {
+            if rotate_before_nrpa(&inner) {
+                seen_pulse = forget_failures(&inner);
+                browser.reset_pacing();
+            }
             wake_again_unanswered(&inner);
         }
     }
@@ -1634,15 +1671,25 @@ mod tests {
     }
 
     #[test]
-    fn yield_beacon_only_pauses_for_incoming_not_outbound() {
+    fn yield_beacon_pauses_during_sustained_transfers_and_resumes_after() {
         let mut g = Inner::new();
         let watch = SendWatch::new(Events::stdout(), "a".into(), 99, CertificateDer::from(vec![1]), Box::new(|| {}));
         g.transfers.insert("a".into(), Arc::downgrade(&watch));
+        assert!(!g.want_beacon_held(Instant::now(), None)); // Pending /Ask.
         watch.accepted();
-        let now = g.transfer_since().unwrap() + Duration::from_secs(12);
-        g.hold_until.insert("a".into(), now + Duration::from_secs(30));
         let tick = Duration::from_millis(1);
+        let now = g.transfer_since().unwrap() + BEACON_YIELD_AFTER;
+        assert!(!g.want_beacon_held(now - tick, None));
+        assert!(g.want_beacon_held(now - tick, Some(BEACON_YIELD_AFTER)));
+        assert!(g.want_beacon_held(now, None));
+        g.beacon_held = true;
+        drop(watch);
+        g.hold_until.insert("a".into(), now + POST_SEND_HOLD);
+        assert!(g.want_beacon_held(now, Some(Duration::ZERO)));
         assert!(!g.want_beacon_held(now, None));
+
+        g.beacon_held = false;
+        let now = now + POST_SEND_HOLD + BEACON_YIELD_AFTER;
         assert!(!g.want_beacon_held(now, Some(BEACON_YIELD_AFTER - tick)));
         assert!(g.want_beacon_held(now + tick, Some(BEACON_YIELD_AFTER)));
         g.beacon_held = true;
@@ -1650,6 +1697,57 @@ mod tests {
         assert!(g.want_beacon_held(last, Some(Duration::ZERO)));
         assert!(g.want_beacon_held(last + BEACON_RESUME_AFTER - tick, None));
         assert!(!g.want_beacon_held(last + BEACON_RESUME_AFTER, None));
+    }
+
+    #[test]
+    fn pre_nrpa_rotation_waits_for_idle_and_cooldown() {
+        let mut g = Inner::new();
+        let mut beacon = Beacon::offline();
+        beacon.on = true;
+        g.beacon = Some(Arc::new(beacon));
+        let watch = SendWatch::new(Events::stdout(), "a".into(), 99, CertificateDer::from(vec![1]), Box::new(|| {}));
+        g.transfers.insert("a".into(), Arc::downgrade(&watch));
+        assert!(g.take_pre_nrpa_repulse(Instant::now(), true).is_none());
+        watch.accepted();
+        let now = g.transfer_since().unwrap();
+        assert!(g.take_pre_nrpa_repulse(now, true).is_none());
+        drop(watch);
+        g.last_upload = Some(now);
+        assert!(g.take_pre_nrpa_repulse(now, true).is_none());
+        let idle = now + POST_SEND_HOLD;
+        g.hold_until.insert("a".into(), idle);
+        let tick = Duration::from_millis(1);
+        assert!(g.take_pre_nrpa_repulse(idle - tick, true).is_none());
+        g.beacon_held = true;
+        assert!(g.take_pre_nrpa_repulse(idle, true).is_none());
+        g.beacon_held = false;
+        assert!(g.take_pre_nrpa_repulse(idle, false).is_none());
+        assert!(g.take_pre_nrpa_repulse(idle, true).is_some());
+        let next = idle + BEACON_REPULSE_COOLDOWN;
+        assert!(g.take_pre_nrpa_repulse(next - tick, true).is_none());
+        assert!(g.take_pre_nrpa_repulse(next, true).is_some());
+    }
+
+    #[test]
+    fn losing_last_named_peer_preserves_initial_wake_retries() {
+        let mut g = Inner::new();
+        let now = Instant::now();
+        g.last_repulse = Some(now);
+        g.expect_answer(now);
+        let mut mac = peer();
+        mac.name = Some("Mac".into());
+        g.peers.insert("mac".into(), mac);
+        g.peer_change(now + Duration::from_secs(1), false);
+        assert_eq!(g.wake_retries, 2);
+        g.peers.remove("mac");
+        g.peer_change(now + Duration::from_secs(2), true);
+        assert_eq!(g.wake_retries, 2);
+        assert!(g.wake_after_loss);
+        assert_eq!(g.wake_check_at, Some(now + WAKE_ANSWER_WAIT));
+        assert!(g.wake_unanswered(now + WAKE_ANSWER_WAIT));
+        assert_eq!(g.wake_retries, 1);
+        assert!(g.wake_unanswered(now + WAKE_ANSWER_WAIT * 3));
+        assert_eq!(g.wake_retries, 0);
     }
 
     #[test]
@@ -1693,13 +1791,14 @@ mod tests {
     }
 
     fn lose_phone(g: &mut Inner, now: Instant) {
+        let retries = g.wake_retries;
         g.peers.insert("a".into(), peer());
         g.publish("a", identity(1), &Events::stdout());
         assert!(g.remove_peer("a"));
         g.peer_change(now, true);
         assert!(g.lost_certs.contains([1u8].as_slice()));
         assert!(g.wake_after_loss);
-        assert_eq!(g.wake_retries, 1);
+        assert_eq!(g.wake_retries, retries.max(1));
     }
 
     #[test]
@@ -1852,17 +1951,12 @@ mod tests {
         assert!(empty.wake_check_at.is_none());
         assert!(!empty.wake_unanswered(cooldown_due));
 
-        for initial_retry in [false, true] {
-            let mut g = Inner::new();
-            if initial_retry {
-                g.expect_answer(now);
-            }
-            lose_phone(&mut g, now);
-            assert!(!g.wake_unanswered(first_due - Duration::from_millis(1)));
-            assert!(g.wake_unanswered(first_due));
-            assert_eq!(g.wake_retries, 0);
-            assert!(!g.wake_unanswered(first_due + Duration::from_secs(300)));
-        }
+        let mut g = Inner::new();
+        lose_phone(&mut g, now);
+        assert!(!g.wake_unanswered(first_due - Duration::from_millis(1)));
+        assert!(g.wake_unanswered(first_due));
+        assert_eq!(g.wake_retries, 0);
+        assert!(!g.wake_unanswered(first_due + Duration::from_secs(300)));
 
         // A recent repulse still enforces the full PEER_CHANGE_COOLDOWN.
         let mut g = Inner::new();

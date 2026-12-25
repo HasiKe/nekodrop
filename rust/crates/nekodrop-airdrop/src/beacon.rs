@@ -6,7 +6,7 @@
 //! One publisher serves the whole process. Users take a handle with a role:
 //! "looking" (the send window is open) or "standby" (receiving). `repulse`
 //! makes a clean 2.5 s silent gap and a fresh rising edge, which wakes iOS
-//! sharingd; `hold` pauses advertising while a file comes in, since on combo
+//! sharingd; `hold` pauses advertising during bulk transfers, since on combo
 //! cards Bluetooth takes airtime from Wi-Fi.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -39,6 +39,23 @@ struct Shared {
 }
 
 static BEACON_EPOCH: AtomicU64 = AtomicU64::new(0);
+// The publisher can start while acquire holds SHARED. Never nest these locks.
+static BEACON_STARTED_AT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+fn clear_epoch_start(slot: &mut Option<(u64, Instant)>, epoch: u64) {
+    if slot.is_some_and(|(e, _)| e == epoch) {
+        *slot = None;
+    }
+}
+
+fn set_started_at(epoch: u64, at: Instant) {
+    *BEACON_STARTED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some((epoch, at));
+}
+
+fn clear_started_at(epoch: u64) {
+    clear_epoch_start(&mut BEACON_STARTED_AT.lock().unwrap_or_else(|e| e.into_inner()), epoch);
+}
+
 static SHARED: Mutex<Shared> = Mutex::new(Shared { tx: None, refs: 0, looking_refs: 0, on: false, said: String::new(), thread: None });
 
 /// A handle on the process-wide beacon.
@@ -102,6 +119,14 @@ impl Beacon {
 
     pub fn epoch(&self) -> u64 {
         BEACON_EPOCH.load(Ordering::Acquire)
+    }
+
+    pub fn needs_pre_nrpa_rotation(&self, now: Instant) -> bool {
+        let started = BEACON_STARTED_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|(_, t)| t);
+        self.on && should_rotate_before_nrpa(started, now)
     }
 
     pub fn repulse(&self) -> bool {
@@ -238,10 +263,10 @@ mod win {
         hashes: &Option<String>,
         recent_nonces: &mut Vec<[u8; 2]>,
     ) -> Result<Box<dyn Publisher>, String> {
-        let (bytes, next_nonce) = payload_with_nonce(hashes, recent_nonces);
         let err = Arc::new(Mutex::new(String::new()));
         let mut last = String::from("Failed");
         for attempt in 1..=START_TRIES {
+            let (bytes, next_nonce) = payload_with_nonce(hashes, recent_nonces);
             let r = (|| -> windows::core::Result<Win> {
                 let data = BluetoothLEManufacturerData::new()?;
                 data.SetCompanyId(APPLE_COMPANY_ID)?;
@@ -331,24 +356,24 @@ fn pulse_needed(requested_epoch: u64, current_epoch: u64) -> bool {
     requested_epoch == current_epoch
 }
 
-fn should_rotate_before_nrpa(is_looking: bool, started_at: Option<Instant>, now: Instant) -> bool {
-    is_looking && started_at.is_some_and(|t| now.duration_since(t) >= PRE_NRPA_ROTATE)
+fn should_rotate_before_nrpa(started_at: Option<Instant>, now: Instant) -> bool {
+    started_at.is_some_and(|t| now.duration_since(t) >= PRE_NRPA_ROTATE)
 }
 
 fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, hashes: Option<String>) {
     let mut recent_nonces = Vec::new();
-    let mut publisher = match start(&hashes, &mut recent_nonces) {
+    let (mut current_epoch, mut publisher) = match start(&hashes, &mut recent_nonces) {
         Ok(p) => {
-            BEACON_EPOCH.fetch_add(1, Ordering::Release);
+            let epoch = BEACON_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+            set_started_at(epoch, Instant::now());
             let _ = ready.send("advertising".into());
-            Some(p)
+            (epoch, Some(p))
         }
         Err(e) => {
             let _ = ready.send(e);
             return;
         }
     };
-    let mut started_at = Some(Instant::now());
     let mut is_looking = looking;
     let mut held = false;
     let standby = (standby_s > 0).then(|| Duration::from_secs(standby_s.min(86400)));
@@ -377,13 +402,9 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
         if held {
             if let Some(p) = publisher.take() {
                 p.stop();
-                started_at = None;
+                clear_started_at(current_epoch);
             }
             continue;
-        }
-        if !pulse && should_rotate_before_nrpa(is_looking, started_at, Instant::now()) {
-            log::info!("Bluetooth beacon rotating before NRPA expiry");
-            pulse = true;
         }
         if !pulse && !is_looking && next_standby.is_some_and(|t| Instant::now() >= t) {
             pulse = true;
@@ -395,7 +416,7 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
             if let Some(p) = publisher.take() {
                 p.stop();
             }
-            started_at = None;
+            clear_started_at(current_epoch);
             // A genuine silent gap, so the next start is a rising edge.
             let until = Instant::now() + GAP;
             let mut stop = false;
@@ -416,9 +437,9 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
             if !held {
                 match start(&hashes, &mut recent_nonces) {
                     Ok(p) => {
-                        BEACON_EPOCH.fetch_add(1, Ordering::Release);
+                        current_epoch = BEACON_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+                        set_started_at(current_epoch, Instant::now());
                         publisher = Some(p);
-                        started_at = Some(Instant::now());
                         failures = 0;
                         retry = Instant::now();
                     }
@@ -432,6 +453,7 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
             next_standby = standby.map(|d| Instant::now() + d);
         }
     }
+    clear_started_at(current_epoch);
     if let Some(p) = publisher {
         p.stop();
     }
@@ -503,16 +525,20 @@ mod unit_tests {
     }
 
     #[test]
-    fn pre_nrpa_rotation_only_fires_when_looking_after_deadline() {
+    fn pre_nrpa_rotation_only_fires_after_deadline() {
         let start = Instant::now();
         let due = start + Duration::from_secs(14 * 60);
         let early = due - Duration::from_millis(1);
-        assert!(!should_rotate_before_nrpa(true, Some(start), early));
+        assert!(!should_rotate_before_nrpa(Some(start), early));
         for now in [due, due + TICK] {
-            assert!(should_rotate_before_nrpa(true, Some(start), now));
-            assert!(!should_rotate_before_nrpa(false, Some(start), now));
-            assert!(!should_rotate_before_nrpa(true, None, now));
+            assert!(should_rotate_before_nrpa(Some(start), now));
+            assert!(!should_rotate_before_nrpa(None, now));
         }
+        let mut slot = Some((2, start));
+        clear_epoch_start(&mut slot, 1);
+        assert_eq!(slot, Some((2, start)));
+        clear_epoch_start(&mut slot, 2);
+        assert_eq!(slot, None);
     }
 }
 
