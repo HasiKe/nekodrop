@@ -328,11 +328,13 @@ jobs:
         run: |
           ./scripts/build-awdl.ps1 -MinGW "$PWD\third_party\winlibs\mingw64\bin"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake -S radiocommon -B build/common-ci -A x64
+          . ./scripts/toolchain.ps1
+          $tools = Initialize-Toolchain
+          & $tools.CMake -S radiocommon -B build/common-ci -G Ninja "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)" "-DCMAKE_CXX_COMPILER=$($tools.Cl)" -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/common-ci --config Release --target radiocommon_selftest
+          & $tools.CMake --build build/common-ci --target radiocommon_selftest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./build/common-ci/Release/radiocommon_selftest.exe
+          ./build/common-ci/radiocommon_selftest.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($name in 'restore','install','setup-tap','uninstall') {
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File "./installer/$name.ps1" -SelfTest
