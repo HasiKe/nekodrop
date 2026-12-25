@@ -4,8 +4,16 @@
 use crate::{card, storage, wlan_backup, wlan_ipv4, wlan_wake, SERVICE_NAME};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io, os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}, process::Command,
-          thread, time::{Duration, Instant}};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
 use windows_service::{
     service::{ServiceAccess, ServiceState},
     service_manager::{ServiceManager, ServiceManagerAccess},
@@ -68,6 +76,7 @@ fn properties(dir: &Path, instance: &str, save: bool) -> io::Result<String> {
 // wlan-ipv4.json is for the current TAP; it must never select a physical NIC.
 pub fn prepare(base: &Path, c: &card::CardInfo) -> io::Result<()> {
     if card::bound_to_proxy(c) { return Ok(()); }
+    storage::check(base)?;
     let dir = folder(base, &c.instance_id);
     storage::secure_dir(&dir)?;
     let vendor = Path::new(&c.inf_path).file_name().and_then(|s| s.to_str())
@@ -120,6 +129,10 @@ pub fn complete(base: &Path, instance: &str) {
 // A handle opened without sharing dies with the process, including on power
 // loss. SCM can start between the status check and the bind: the service loop
 // must take the same lease before it can touch any device.
+#[cfg(not(windows))]
+pub fn lease(_: &Path, _: Duration) -> io::Result<()> { Ok(()) }
+
+#[cfg(windows)]
 pub fn lease(base: &Path, wait: Duration) -> io::Result<fs::File> {
     storage::secure_dir(base)?;
     let p = base.join("radio-owner.lock");
@@ -134,6 +147,10 @@ pub fn lease(base: &Path, wait: Duration) -> io::Result<fs::File> {
     }
 }
 
+#[cfg(not(windows))]
+fn stopped() -> bool { false }
+
+#[cfg(windows)]
 fn stopped() -> bool {
     ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .and_then(|m| m.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))
@@ -142,7 +159,12 @@ fn stopped() -> bool {
 }
 
 fn eligible(owner: &Owner, c: &card::CardInfo, service_stopped: bool) -> bool {
-    service_stopped && matches_owner(owner, c) && card::bound_to_our_proxy(c)
+    // WUDFRd and WinUSB are shared by unrelated drivers. A service
+    // name alone is not proof of ownership for unattended recovery.
+    service_stopped && matches_owner(owner, c)
+        && !c.provider.is_empty()
+        && c.provider.eq_ignore_ascii_case(&c.profile.proxy_provider)
+        && card::bound_to_our_proxy(c)
 }
 
 pub fn boot(base: &Path) -> io::Result<()> {
@@ -226,6 +248,7 @@ mod tests {
         c.instance_id = format!(r"{hw}\2");
         assert!(!eligible(&o, &c, true));
         c.instance_id = o.instance.to_ascii_lowercase();
+        c.service = "WUDFRd".into();
         c.provider = "Intel".into();
         assert!(!eligible(&o, &c, true));
         assert_eq!(folder(Path::new("."), &c.instance_id), folder(Path::new("."), &o.instance));
@@ -235,6 +258,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn exclusive_lease_is_released_on_close() {
         let d = storage::Scratch::new();
         let first = lease(&d.0, Duration::ZERO).unwrap();

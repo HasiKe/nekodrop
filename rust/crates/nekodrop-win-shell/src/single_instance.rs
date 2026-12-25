@@ -300,7 +300,7 @@ where
                     }
                 }
                 if pipe == INVALID_HANDLE_VALUE {
-                    thread::sleep(Duration::from_millis(125));
+                    thread::sleep(Duration::from_millis(500));
                     continue;
                 }
 

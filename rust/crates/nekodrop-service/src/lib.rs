@@ -270,7 +270,11 @@ async fn run_service_loop(
     external_stop: Option<tokio::sync::watch::Receiver<bool>>,
     mut wake: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
 ) -> std::io::Result<()> {
-    let _lease = recovery::lease(&default_data_dir(), std::time::Duration::from_secs(100))?;
+    let _lease = tokio::task::spawn_blocking(|| {
+        recovery::lease(&default_data_dir(), std::time::Duration::from_secs(100))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let cfg_path = default_config_path();
     let cfg = ServiceConfig::load(&cfg_path);
     let plugins = RadioPluginHost::load(

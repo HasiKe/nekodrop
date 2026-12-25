@@ -1747,7 +1747,8 @@ Step 'configure one-shot Wi-Fi recovery after an interrupted handoff' {
       Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
     }
   } else {
-    $action = New-ScheduledTaskAction -Execute $serviceExe -Argument ($serviceArgs.Trim() + ' --recover-orphan').Trim()
+    $arguments = ($serviceArgs.Trim() + ' --recover-orphan').Trim()
+    $action = New-ScheduledTaskAction -Execute $serviceExe -Argument $arguments
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $trigger.Delay = 'PT30S'
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
