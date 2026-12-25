@@ -155,6 +155,8 @@ struct Inner {
     last_upload: Option<Instant>,
     beacon: Option<Arc<Beacon>>,
     beacon_held: bool,
+    keep_beacon_during_transfer: bool,
+    beacon_yield_suppressed: bool,
     last_receiving: Instant,
     last_repulse: Option<Instant>,
     /// When this search began: its beacon start was itself a fresh edge.
@@ -183,6 +185,8 @@ impl Inner {
             last_upload: None,
             beacon: None,
             beacon_held: false,
+            keep_beacon_during_transfer: false,
+            beacon_yield_suppressed: false,
             last_receiving: Instant::now(),
             last_repulse: None,
             began: None,
@@ -209,15 +213,27 @@ impl Inner {
         if active_for.is_some() {
             self.last_receiving = now;
         }
-        if let Some(d) = active_for {
-            self.beacon_held || d >= BEACON_YIELD_AFTER
+        let want = if let Some(d) = active_for {
+            self.beacon_held || self.beacon_yield_suppressed || d >= BEACON_YIELD_AFTER
         } else if sending {
             false
-        } else if self.beacon_held {
+        } else if self.beacon_held || self.beacon_yield_suppressed {
             now.duration_since(self.last_receiving) < BEACON_RESUME_AFTER
         } else {
             false
+        };
+        if self.keep_beacon_during_transfer {
+            if want && !self.beacon_yield_suppressed {
+                self.beacon_yield_suppressed = true;
+                log::info!("Bluetooth beacon kept active while transferring (board coex policy)");
+            } else if !want && self.beacon_yield_suppressed {
+                self.beacon_yield_suppressed = false;
+                log::info!("Bluetooth beacon transfer quiet window ended");
+            }
+            return false;
         }
+        self.beacon_yield_suppressed = false;
+        want
     }
 
     fn transfer_since(&self) -> Option<Instant> {
@@ -362,7 +378,12 @@ impl Inner {
     }
 
     fn take_external_repulse(&mut self, now: Instant) -> Option<Arc<Beacon>> {
-        if self.beacon_held || self.last_repulse.is_some_and(|t| now.duration_since(t) < BEACON_REPULSE_COOLDOWN) {
+        if self.beacon_held
+            || self.beacon_yield_suppressed
+            || self
+                .last_repulse
+                .is_some_and(|t| now.duration_since(t) < BEACON_REPULSE_COOLDOWN)
+        {
             return None;
         }
         let b = self.beacon.clone().filter(|b| b.on)?;
@@ -451,7 +472,9 @@ impl Inner {
         if self.wake_retries == 0 || now < check {
             return false;
         }
-        let busy = self.beacon_held || self.hold_until.values().any(|&t| now < t);
+        let busy = self.beacon_held
+            || self.beacon_yield_suppressed
+            || self.hold_until.values().any(|&t| now < t);
         if busy {
             if !self.wake_after_loss {
                 self.wake_retries = 0;
@@ -529,6 +552,14 @@ impl Looking {
         let entry = g.hold_until.entry(key.to_string()).or_insert(deadline);
         if deadline > *entry {
             *entry = deadline;
+        }
+    }
+
+    pub fn set_keep_beacon_during_transfer(&self, keep: bool) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.keep_beacon_during_transfer = keep;
+        if !keep {
+            g.beacon_yield_suppressed = false;
         }
     }
 
@@ -891,6 +922,7 @@ async fn release_search_beacon(inner: &Arc<Mutex<Inner>>) {
     let (held, beacon) = {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let held = std::mem::take(&mut g.beacon_held);
+        g.beacon_yield_suppressed = false;
         g.lost_certs.clear();
         g.wake_retries = 0;
         g.wake_after_loss = false;
@@ -1774,6 +1806,64 @@ mod tests {
         assert!(g.want_beacon_held(last, Some(Duration::ZERO)));
         assert!(g.want_beacon_held(last + BEACON_RESUME_AFTER - tick, None));
         assert!(!g.want_beacon_held(last + BEACON_RESUME_AFTER, None));
+    }
+
+    #[test]
+    fn board_coex_policy_keeps_ble_beacon_active_during_sustained_transfers() {
+        let mut g = Inner::new();
+        g.keep_beacon_during_transfer = true;
+        let mut beacon = Beacon::offline();
+        beacon.on = true;
+        g.beacon = Some(Arc::new(beacon));
+
+        // Sustained outbound upload >= BEACON_YIELD_AFTER never pauses the BLE beacon,
+        // while keeping external repulses quiet during the transfer window.
+        let watch = SendWatch::new(
+            Events::stdout(),
+            "a".into(),
+            99,
+            CertificateDer::from(vec![1]),
+            Box::new(|| {}),
+        );
+        g.transfers.insert("a".into(), Arc::downgrade(&watch));
+        watch.accepted();
+        let tick = Duration::from_millis(1);
+        let now = g.transfer_since().unwrap() + BEACON_YIELD_AFTER;
+        assert!(!g.want_beacon_held(now - tick, None));
+        assert!(!g.beacon_yield_suppressed);
+        assert!(!g.want_beacon_held(now, None));
+        assert!(g.beacon_yield_suppressed);
+        assert!(g.take_external_repulse(now).is_none());
+
+        // Post-send hold clears the suppressed quiet window just like normal resume.
+        drop(watch);
+        g.hold_until.insert("a".into(), now + POST_SEND_HOLD);
+        assert!(!g.want_beacon_held(now, None));
+        assert!(!g.beacon_yield_suppressed);
+
+        // Sustained inbound receive also keeps BLE active and honors BEACON_RESUME_AFTER quiet window.
+        let recv_t = now + POST_SEND_HOLD + BEACON_YIELD_AFTER;
+        assert!(!g.want_beacon_held(recv_t, Some(BEACON_YIELD_AFTER)));
+        assert!(g.beacon_yield_suppressed);
+        assert!(g.take_external_repulse(recv_t).is_none());
+        let last = recv_t + Duration::from_secs(10);
+        assert!(!g.want_beacon_held(last, Some(Duration::ZERO)));
+        assert!(g.beacon_yield_suppressed);
+        assert!(!g.want_beacon_held(last + BEACON_RESUME_AFTER - tick, None));
+        assert!(g.beacon_yield_suppressed);
+        assert!(g.take_external_repulse(last + BEACON_RESUME_AFTER - tick).is_none());
+        assert!(!g.want_beacon_held(last + BEACON_RESUME_AFTER, None));
+        assert!(!g.beacon_yield_suppressed);
+        assert!(g.take_external_repulse(last + BEACON_RESUME_AFTER).is_some());
+
+        // If the policy flips on while the beacon is already held, want_beacon_held returns false
+        // so yield_beacon resumes it immediately; flipping back off restores default yield.
+        g.beacon_held = true;
+        assert!(!g.want_beacon_held(last + BEACON_RESUME_AFTER, Some(BEACON_YIELD_AFTER)));
+        g.beacon_held = false;
+        g.keep_beacon_during_transfer = false;
+        assert!(g.want_beacon_held(last + BEACON_RESUME_AFTER, Some(BEACON_YIELD_AFTER)));
+        assert!(!g.beacon_yield_suppressed);
     }
 
     #[test]

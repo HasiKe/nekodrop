@@ -1166,7 +1166,8 @@ fn control_contract() {
     let snapshot = s.snapshot();
     assert_eq!(snapshot["channelWidth"], 0);
     assert_eq!(snapshot["supportedWidths"], json!([20, 40, 80]));
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    assert_eq!(snapshot["keepBleBeaconDuringTransfer"], false);
     assert_eq!(
         snapshot.as_object().unwrap().len(),
         expected.split_whitespace().count()
@@ -1641,6 +1642,11 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
         assert!(st.vendor_binds.is_empty(), "unknown OEM board must keep qcwlan untouched");
         assert!(st.launches.is_empty(), "unknown OEM board must not launch qcaradio");
         assert!(!st.adapters[0].proxy);
+        assert_eq!(
+            sup.snapshot()["keepBleBeaconDuringTransfer"],
+            false,
+            "unverified WCN7850 board must keep default BLE transfer yield"
+        );
     }
 
     // 2. Two identical verified WCN7850 cards in reversed enumeration order:
@@ -1668,6 +1674,11 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
         );
         sup.boot();
         sup.tick(t);
+        assert_eq!(
+            sup.snapshot()["keepBleBeaconDuringTransfer"],
+            true,
+            "verified WCN7850 105B:E0F7 board must advertise BLE coex keep-active policy"
+        );
         sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
         sup.tick(t + sec(1));
         {

@@ -75,7 +75,7 @@ pub fn sanitize_service_state(state: &Value) -> Value {
             out.insert(key.into(), Value::String(s.into()));
         }
     }
-    for key in ["modeChanging", "deaf"] {
+    for key in ["modeChanging", "deaf", "keepBleBeaconDuringTransfer"] {
         if let Some(b) = obj.get(key).and_then(Value::as_bool) {
             out.insert(key.into(), Value::Bool(b));
         }
@@ -530,13 +530,14 @@ mod tests {
             .iter()
             .any(|l| l.contains(r#""do":"network""#) && l.contains(r#""address":"10.0.0.7""#)));
 
-        // Sanitized service_state strips SSIDs & known networks
+        // Sanitized service_state strips SSIDs & known networks while forwarding board coex flag
         engine.notify_service_state(&json!({
             "radio": "on",
             "mode": "concurrent",
             "channel": 149,
             "wifi": "connected",
             "stationTapId": "{TAP}",
+            "keepBleBeaconDuringTransfer": true,
             "ssid": "TopSecretWiFi",
             "known": ["HomeNet"],
             "networks": [{"ssid": "CorpNet"}]
@@ -547,6 +548,7 @@ mod tests {
             .find(|l| l.contains(r#""do":"service_state""#))
             .unwrap();
         assert!(st_line.contains(r#""stationTapId":"{TAP}""#));
+        assert!(st_line.contains(r#""keepBleBeaconDuringTransfer":true"#));
         assert!(!st_line.contains("TopSecretWiFi"));
         assert!(!st_line.contains("HomeNet"));
         assert!(!st_line.contains("CorpNet"));

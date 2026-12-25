@@ -385,7 +385,10 @@ impl ShareProtocol for Adapter {
         }
     }
     fn notify_service_state(&self, state: &Value) {
-        if self.plugin.is_none() && self.name == "mtav1" && state["do"] == "service_state" {
+        if self.plugin.is_none()
+            && matches!(self.name.as_str(), "mtav1" | "airdrop")
+            && state["do"] == "service_state"
+        {
             *self.session.service_state.lock().unwrap() = Some(state.clone());
             let _ = self.submit(state);
         }
@@ -561,7 +564,9 @@ async fn supervise(
                     if session.looking.load(Ordering::Acquire) {
                         child.send(&json!({"do":"look","on":true})).await;
                     }
-                    if launch.plugin.is_none() && launch.name == "mtav1" {
+                    if launch.plugin.is_none()
+                        && matches!(launch.name.as_str(), "mtav1" | "airdrop")
+                    {
                         let cached = session.service_state.lock().unwrap().clone();
                         if let Some(st) = cached {
                             child.send(&st).await;
@@ -794,10 +799,31 @@ mod tests {
             name: "mta".into(),
             plugin: None,
             session: Arc::new(Session::default()),
-            config: _cfg,
+            config: _cfg.clone(),
         };
         other.notify_service_state(&state);
         assert!(other.session.service_state.lock().unwrap().is_none());
+
+        let air_session = Arc::new(Session::default());
+        let (air_tx, mut air_rx) = mpsc::channel(4);
+        *air_session.input.lock().unwrap() = Some(air_tx);
+        let airdrop = Adapter {
+            name: "airdrop".into(),
+            plugin: None,
+            session: air_session.clone(),
+            config: _cfg,
+        };
+        let coex_state = json!({
+            "do": "service_state",
+            "radio": "on",
+            "keepBleBeaconDuringTransfer": true
+        });
+        airdrop.notify_service_state(&coex_state);
+        assert_eq!(air_rx.try_recv().unwrap(), coex_state);
+        assert_eq!(
+            air_session.service_state.lock().unwrap().as_ref(),
+            Some(&coex_state)
+        );
     }
 
     #[test]
