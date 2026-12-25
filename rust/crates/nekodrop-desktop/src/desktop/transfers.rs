@@ -166,6 +166,10 @@ pub(super) struct Transfers {
     pub batch: u64,
     last_batch: Option<Instant>,
     defaults: Option<nekodrop_core::default_target::DefaultAutoDispatch>,
+    // A send picked from the Explorer flyout; shares `batch` and `auto_status` with `defaults`.
+    menu: Option<nekodrop_core::explorer_menu::MenuSend>,
+    // Names seen in the flyout, only to word the waiting banner. Never used to pick a target.
+    menu_names: HashMap<String, String>,
     pub auto_status: Value,
 }
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -313,6 +317,7 @@ impl Transfers {
     pub fn cancel_defaults(&mut self) {
         self.batch = self.batch.wrapping_add(1);
         self.defaults = None;
+        self.menu = None;
         self.auto_status = Value::Null;
     }
     pub fn merge_batch(&mut self, staged: &mut Vec<String>, paths: Vec<String>) {
@@ -330,9 +335,79 @@ impl Transfers {
             }
         }
     }
+    /// Devices for the Explorer flyout: the ones this client can send to right now.
+    pub fn menu_entries(&mut self) -> Vec<nekodrop_core::explorer_menu::MenuEntry> {
+        use nekodrop_core::explorer_menu::{entries_from_peers, menu_id, sanitize_label};
+        let live = self.live_peers();
+        if self.menu_names.len() > 64 {
+            self.menu_names.clear();
+        }
+        for p in &live {
+            if let Some(id) = menu_id(p) {
+                self.menu_names.insert(id, sanitize_label(&p.name, 40));
+            }
+        }
+        entries_from_peers(&live)
+    }
+    fn live_peers(&self) -> Vec<PeerDevice> {
+        self.peers.iter().filter(|p| !self.stale.contains_key(&p.id)).cloned().collect()
+    }
+    /// Starts a send to the flyout device `id`. Call right after `merge_batch`.
+    /// The id is looked up in the live list by `poll_defaults`, like a default device.
+    pub fn start_menu_send(&mut self, id: &str) -> bool {
+        self.menu = nekodrop_core::explorer_menu::MenuSend::start(id, Instant::now());
+        self.menu.is_some()
+    }
+    fn poll_menu(&mut self, d: &Desktop) -> bool {
+        use nekodrop_core::explorer_menu::{sanitize_label, MenuPoll};
+        let Ok(s) = d.core.settings() else {
+            return false;
+        };
+        let files = d.staged.lock().unwrap().clone();
+        if files.is_empty() {
+            self.cancel_defaults();
+            return false;
+        }
+        let live = self.live_peers();
+        let now = Instant::now();
+        let Some(session) = self.menu.as_mut() else {
+            return false;
+        };
+        let poll = session.poll(&live, &s, now);
+        let seconds = session.remaining_seconds(now);
+        let name = self.menu_names.get(session.id()).cloned().unwrap_or_default();
+        let pending = if name.is_empty() { vec![] } else { vec![name] };
+        let blocked = |reason: String| json!({"phase":"blocked","reasons":[reason]});
+        match poll {
+            MenuPoll::Waiting => {
+                self.auto_status = json!({"phase":"waiting","pendingNames":pending,"pendingCount":1,"seconds":seconds,"dispatchedCount":0,"reasons":[]});
+                return true;
+            }
+            MenuPoll::Ready(p) => {
+                self.auto_status = Value::Null;
+                self.menu = None;
+                if let Err(e) = self.send(&d.core, files, vec![p.id]) {
+                    eprintln!("menu send: {e}");
+                }
+                return false;
+            }
+            MenuPoll::Ambiguous(n) => {
+                self.auto_status = blocked(L::f("def.ambiguous", &[&sanitize_label(&n, 40)]));
+            }
+            MenuPoll::Blocked(reason) => self.auto_status = blocked(reason),
+            MenuPoll::TimedOut => {
+                self.auto_status = json!({"phase":"timeout","pendingNames":pending,"pendingCount":1,"seconds":0,"dispatchedCount":0,"reasons":[]});
+            }
+        }
+        self.menu = None;
+        false
+    }
     pub fn poll_defaults(&mut self, d: &Desktop, batch: u64) -> bool {
         if self.batch != batch {
             return false;
+        }
+        if self.menu.is_some() {
+            return self.poll_menu(d);
         }
         let Ok(s) = d.core.settings() else {
             return false;
@@ -1481,6 +1556,27 @@ impl Transfers {
 #[cfg(test)]
 mod transfer_parity {
     use super::*;
+
+    #[test]
+    fn flyout_lists_live_devices_and_a_new_batch_cancels_the_pick() {
+        let mut tr = Transfers::default();
+        tr.peers.push(PeerDevice::new("airdrop:a", "Phone", "airdrop"));
+        tr.peers.push(PeerDevice::new("airdrop:b", "Gone", "airdrop"));
+        tr.stale.insert("airdrop:b".into(), Instant::now());
+        let entries = tr.menu_entries();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].label.starts_with("Phone"));
+        assert!(tr.start_menu_send(&entries[0].id));
+        assert!(tr.menu.is_some());
+        // A name or anything else that is not a menu id never starts a send.
+        assert!(!tr.start_menu_send("Phone"));
+        assert!(tr.menu.is_none());
+        assert!(tr.start_menu_send(&entries[0].id));
+        let batch = tr.batch;
+        tr.cancel_defaults();
+        assert!(tr.menu.is_none());
+        assert_ne!(tr.batch, batch);
+    }
 
     #[test]
     fn public_xiaomi_only_auto_accepts_in_everyone_mode() {
