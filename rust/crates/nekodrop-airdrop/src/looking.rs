@@ -822,6 +822,7 @@ async fn run_looking(
     let mut seen_beacon_epoch: Option<u64> = None;
     let mut retry_beacon = None::<Instant>;
     let mut beacon_failures = 0u32;
+    let mut beacon_queued = false;
     let mut seen_pulse = 0;
     let mut reverse_hints = incoming.reverse_hint.subscribe();
     let mut last_direct = None::<Instant>;
@@ -856,12 +857,15 @@ async fn run_looking(
                     }
                     Err(_) => (false, "beacon unavailable".to_string()),
                 };
-                events.say("looking", serde_json::json!({"on": true, "beacon": on, "why": reason}));
+                let waiting = !on && crate::beacon::waits_for_room(&reason);
+                events.say("looking", serde_json::json!({"on": true, "beacon": on, "waiting": waiting, "why": reason}));
                 if on {
                     browser.reset_pacing();
                 } else {
                     beacon_failures = (beacon_failures + 1).min(4);
-                    retry_beacon = Some(Instant::now() + Duration::from_secs(5 << beacon_failures));
+                    // The client makes room for the beacon on hearing this (#760).
+                    let pause = if waiting && beacon_failures == 1 { 3 } else { 5 << beacon_failures };
+                    retry_beacon = Some(Instant::now() + Duration::from_secs(pause));
                 }
                 continue;
             }
@@ -879,6 +883,12 @@ async fn run_looking(
         if restarted {
             seen_pulse = forget_failures(&inner);
             browser.reset_pacing();
+        }
+        let queued = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon.as_ref().is_some_and(|b| b.queued());
+        if queued != beacon_queued {
+            beacon_queued = queued;
+            events.say("looking", serde_json::json!({"on": true, "beacon": !queued, "waiting": queued,
+                "why": if queued { "waiting for a free Bluetooth advertisement" } else { "" }}));
         }
         // #431: an interface that stopped working lists nobody; its old peers
         // go away instead of being probed over a dead link.

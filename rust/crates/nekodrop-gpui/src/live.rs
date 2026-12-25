@@ -16,6 +16,7 @@ mod transfers;
 #[rustfmt::skip]
 #[path="../../nekodrop-desktop/src/desktop/accounts.rs"]
 mod accounts;
+mod beacon_room;
 mod experiments;
 pub(super) mod race;
 mod options;
@@ -1006,6 +1007,7 @@ async fn run(
         });
     }
     let mut yielded = std::collections::HashSet::<String>::new();
+    let mut beacon_room = beacon_room::BeaconRoom::default();
     let mut air_active = false;
     let mut mtav1_hold = false;
     let mut requests = tokio::task::JoinSet::new();
@@ -1622,6 +1624,7 @@ async fn run(
                         dirty=true;
                     }
                     "protocol.stopped" if v["protocol"] == "airdrop" => {
+                        beacon_room = Default::default();
                         tr.air_stopped();
                         dirty = true;
                     }
@@ -1637,6 +1640,10 @@ async fn run(
                     "protocol.event" => {
                         if v["protocol"] == "quickshare" && v["data"]["event"] == "bt_ready" {
                             radio.ready(&settings, &v["data"])
+                        }
+                        if v["protocol"] == "airdrop" && v["data"]["event"] == "looking" {
+                            beacon_room.event(&v["data"], std::time::Instant::now());
+                            dirty = true;
                         }
                         // An offer is already activity. Cancel a pending on-demand
                         // hand-back before waiting for a decision or an upload.
@@ -1837,6 +1844,7 @@ async fn run(
                     s.materials = materials;
                     s.system = system;
                     dirty |= tr.sweep();
+                    dirty |= beacon_room.expired(std::time::Instant::now());
                     let status = d.core.status();
                     let protocols =
                         serde_json::from_value::<Vec<String>>(status["protocols"].clone())
@@ -1967,10 +1975,11 @@ async fn run(
         if dirty {
             let (air, mta_busy) = tr.radio_activity();
             let mtav1_busy = tr.mtav1_busy();
-            radio.yield_ble(air);
+            let quiet = air || beacon_room.wanted();
+            radio.yield_ble(quiet);
             yielded.retain(|id| tr.yield_workers().any(|name| name == id));
             for name in tr.yield_workers() {
-                let pause = air
+                let pause = quiet
                     && !(name == "mta" && mta_busy)
                     && !(name == "mtav1" && mtav1_busy);
                 if pause != yielded.contains(name)

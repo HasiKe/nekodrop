@@ -8,7 +8,7 @@
 //! makes a clean 2.5 s silent gap and a fresh rising edge, which wakes iOS
 //! sharingd; `hold` pauses advertising during bulk transfers, since on combo
 //! cards Bluetooth takes airtime from Wi-Fi.
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -39,6 +39,14 @@ struct Shared {
 }
 
 static BEACON_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// A restart is queued behind other programs' advertisements.
+static BEACON_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// Windows keeps an advertisement in `Waiting` while the adapter has no room for
+/// another one. A policy or radio failure ends in `Aborted` instead.
+pub fn waits_for_room(said: &str) -> bool {
+    said.contains("AdvertisementPublisherStatus(1)")
+}
 // The publisher can start while acquire holds SHARED. Never nest these locks.
 static BEACON_STARTED_AT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 
@@ -115,6 +123,11 @@ impl Beacon {
             log::info!("Bluetooth beacon re-pulsed (looking_start)");
         }
         b
+    }
+
+    /// The beacon was on and cannot get its place back after a restart.
+    pub fn queued(&self) -> bool {
+        self.on && BEACON_QUEUED.load(Ordering::Acquire)
     }
 
     pub fn epoch(&self) -> u64 {
@@ -440,10 +453,12 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
                         current_epoch = BEACON_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
                         set_started_at(current_epoch, Instant::now());
                         publisher = Some(p);
+                        BEACON_QUEUED.store(false, Ordering::Release);
                         failures = 0;
                         retry = Instant::now();
                     }
                     Err(e) => {
+                        BEACON_QUEUED.store(waits_for_room(&e), Ordering::Release);
                         failures = (failures + 1).min(6);
                         retry = Instant::now() + Duration::from_secs(1 << failures);
                         log::warn!("Bluetooth restart deferred: {e}");
@@ -454,6 +469,7 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
         }
     }
     clear_started_at(current_epoch);
+    BEACON_QUEUED.store(false, Ordering::Release);
     if let Some(p) = publisher {
         p.stop();
     }
@@ -493,6 +509,14 @@ mod unit_tests {
             assert_type_five(&p);
             assert_eq!(next, None);
         }
+    }
+
+    #[test]
+    fn only_a_queued_advertisement_waits_for_room() {
+        let said = |s: &str| format!("Bluetooth did not start advertising, status BluetoothLEAdvertisementPublisherStatus({s}) after 3 tries");
+        assert!(waits_for_room(&said("1")));
+        assert!(!waits_for_room(&said("5")));
+        assert!(!waits_for_room("Failed"));
     }
 
     #[test]

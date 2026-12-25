@@ -412,9 +412,12 @@ fn resolve_action(uri: &str, history: &[TransferRecord], inbox: &std::path::Path
             else { None }
         }
         "folder" => {
-            let dir = std::path::PathBuf::from(param("path")?);
-            if dir.is_absolute() && (dir == inbox || history.iter().filter(|r| r.is_received())
-                .flat_map(|r| &r.paths).any(|p| std::path::Path::new(p).parent() == Some(dir.as_path())))
+            // AirDrop reports its folder with a \\?\ prefix, the settings do not (#735).
+            let plain = super::pages::shell_display_path;
+            let dir = plain(std::path::Path::new(&param("path")?));
+            if dir.is_absolute() && (dir == plain(inbox) || history.iter().filter(|r| r.is_received())
+                .flat_map(|r| &r.paths).filter_map(|p| std::path::Path::new(p).parent())
+                .any(|p| plain(p) == dir))
                 && dir.is_dir() { Some(ToastAction::Folder(dir)) } else { None }
         }
         _ => None,
@@ -560,5 +563,19 @@ mod activation_tests {
         let uri = format!("nekodrop:folder?path={}",folder.path().display());
         assert_eq!(resolve_action(&uri, &[], folder.path()), Some(ToastAction::Folder(folder.path().into())));
         assert_eq!(resolve_action("nekodrop:copy?id=files",std::slice::from_ref(&row),folder.path()),Some(ToastAction::Copy(row)));
+        let other = tempfile::tempdir().unwrap();
+        let uri = format!("nekodrop:folder?path={}",other.path().display());
+        assert_eq!(resolve_action(&uri, &[], folder.path()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_the_long_path_prefix_still_opens() {
+        let inbox = tempfile::tempdir().unwrap();
+        // Sorted into a subfolder, so only the inbox itself can match.
+        let row = TransferRecord { id: "photo".into(),
+            paths: vec![format!(r"\\?\{}\Pictures\1.png", inbox.path().display())], ..Default::default() };
+        let uri = format!(r"nekodrop:folder?path=%5C%5C%3F%5C{}", inbox.path().display());
+        assert_eq!(resolve_action(&uri, &[row], inbox.path()), Some(ToastAction::Folder(inbox.path().into())));
     }
 }

@@ -11,10 +11,16 @@
 ### 中文
 
 - **装有 Radmin VPN 的电脑**（#753）：Radmin VPN 的虚拟网卡不再被当成有线网络，「上网和 AirDrop 同时用」模式下开机会正常自动连接 Wi-Fi。感谢 [@Shigz007](https://github.com/Shigz007)。
+- **AirDrop 通知的“打开文件夹”**（#735）：开启按类型分类后，点 AirDrop 接收通知上的按钮现在会打开收件文件夹。感谢 [@fireworks6677](https://github.com/fireworks6677)。
+- **蓝牙广播位不足的电脑**（#760）：AirDrop 的蓝牙信号排不上时，互传联盟、Quick Share 等会短暂让位，等它发出后立即恢复，iPhone 就能看到这台电脑。感谢 [@yanritian](https://github.com/yanritian)。
+- **小米互传发送大文件**（#761）：“所有人”模式下，电脑传文件时会继续回应手机的心跳，避免手机中途断开。感谢 [@yanritian](https://github.com/yanritian)。
 
 ### English
 
 - **PCs with Radmin VPN** (#753): Its virtual adapter no longer counts as a wired connection, so Wi-Fi connects by itself at startup with Wi-Fi and AirDrop together. Thanks to [@Shigz007](https://github.com/Shigz007).
+- **"Open folder" on AirDrop notifications** (#735): With sorting by type on, the button on a received AirDrop notification now opens the receive folder. Thanks to [@fireworks6677](https://github.com/fireworks6677).
+- **PCs with little room for Bluetooth advertisements** (#760): When AirDrop's Bluetooth signal has to queue, MTA, Quick Share and others briefly step aside and resume as soon as it is on the air, so iPhones can see the PC. Thanks to [@yanritian](https://github.com/yanritian).
+- **Large files to Xiaomi phones** (#761): In Everyone mode the PC keeps answering the phone's heartbeats while a file is being sent, so the phone does not drop the connection midway. Thanks to [@yanritian](https://github.com/yanritian).
 
 ---
 
