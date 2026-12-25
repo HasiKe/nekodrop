@@ -574,6 +574,13 @@ constexpr uint64_t kBaTxAskIntervalUS = 100000;
 constexpr unsigned kBaTxAskMax = 20;
 constexpr uint64_t kBaTxAskTimeoutUS = 5000000;
 constexpr uint64_t kBaTxFailBackoffUS = 60000000;
+/* The same, where a Wi-Fi station shares the radio (BE211, BE200): the failure
+ * is often only bad timing against an access point visit, and a minute in the
+ * single-frame queue (~2-3 MB/s) is most of a large file (#558, #744). */
+constexpr uint64_t kBaTxSharedBackoffUS = 10000000;
+inline uint64_t ba_tx_backoff_us(bool shared_radio) {
+  return shared_radio ? kBaTxSharedBackoffUS : kBaTxFailBackoffUS;
+}
 
 /* A card whose firmware never reports Block Acks (#39, AX210 family) used to
  * stop asking until the radio restarted. That also punished the case where the

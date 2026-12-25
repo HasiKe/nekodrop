@@ -53,6 +53,12 @@ struct CardInfo {
    * stayed fast. A peer that stops taking A-MPDUs is still caught by the stall
    * check, which ends the session. BE200 only; the BE211 keeps its 8 s. */
   bool mld_agg_keep_session = false;
+  /* BE200: its A-MPDU sending came from On-Demand (#528), where no station
+   * shares the radio. In Concurrent mode the send path also needs what the
+   * BE211 got in #558 (hold the pause while Block Ack is negotiated, short
+   * retries, an air share for a busy access point) and must stop feeding the
+   * A-MPDU queue while the station visits its access point (#744). */
+  bool be200_shared_tx = false;
   /* BE201 FM on c107: production TX A-MPDU path (virtual BSS_STA association,
    * ADDBA probe/direct QoS fallback, per-peer HE80/VHT80 TLC). Gated by
    * --aggregate and validated against the c107 MLD command versions at open. */
@@ -207,6 +213,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.wait_for_awdl_address = true; /* association came 0.15 s before the address (#617) */
       c.mld_tx_agg = true; /* experimental: the BE211's A-MPDU send path (#477) */
       c.mld_agg_keep_session = true;
+      c.be200_shared_tx = true;
     } else {
       c.why = "unknown radio type " + std::to_string(rf) + " on a Gl MAC"; return c;
     }
