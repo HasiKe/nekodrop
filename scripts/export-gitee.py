@@ -434,6 +434,38 @@ def strip_rust(root: Path) -> None:
     t = sub_required(t, r"order\.iter\(\)\.any\(\|id\| clash\(\*id\)\)", "order.iter().any(|id| collides(*id))", str(p))
     write_text(p, t)
 
+    # nekodrop-gpui live.rs: the loop that restarts the link watcher
+    p = root / "rust/crates/nekodrop-gpui/src/live.rs"
+    t = read_text(p)
+    t = sub_required(
+        t,
+        r"^[ \t]*// Check immediately on startup, then recover an exited watcher without\r?\n.*?^[ \t]*let mut watcher_job = [^\n]*\n",
+        "",
+        str(p),
+        re.M | re.S,
+    )
+    t = sub_required(
+        t,
+        r"^[ \t]*Some\(result\)=watcher_job\.join_next\(\).*?(?=^[ \t]*_=check_receiver\.tick\(\))",
+        "",
+        str(p),
+        re.M | re.S,
+    )
+    t = sub_required(t, r"^[ \t]*watcher_job\.shutdown\(\)\.await;\r?\n", "", str(p), re.M)
+    write_text(p, t)
+
+    # nekodrop-contracts service_protocol.rs: the watcher's mutex name
+    p = root / "rust/crates/nekodrop-contracts/src/service_protocol.rs"
+    t = read_text(p)
+    t = sub_required(
+        t,
+        r"^/// Session-local, per-user instance[^\n]*\npub fn clash_watcher_mutex\(.*?^\}\r?\n\r?\n",
+        "",
+        str(p),
+        re.M | re.S,
+    )
+    write_text(p, t)
+
 
 def strip_csharp_and_locales(root: Path) -> None:
     # 19. app/NekoDrop.Contracts/StationTap.cs
@@ -815,6 +847,12 @@ def strip_docs(root: Path) -> None:
     # docs/PLUGINS.md
     p = root / "docs/PLUGINS.md"
     write_text(p, sub_optional(read_text(p), r",\s*Clash(?=,)", ""))
+
+    # docs/WIFI-NETWORK-CATEGORY.zh-CN.md
+    p = root / "docs/WIFI-NETWORK-CATEGORY.zh-CN.md"
+    t = strip_markdown_section(read_text(p), r"## Clash TUN 与接管期间的网络变化", "##")
+    t = sub_required(t, r"^5\. 保持 TUN 开启.*(?:\r?\n)?", "", str(p), re.M)
+    write_text(p, t)
 
     # docs/CREDITS.md & .zh-CN.md
     p = root / "docs/CREDITS.md"
