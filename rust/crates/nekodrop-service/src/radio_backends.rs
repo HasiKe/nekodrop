@@ -399,16 +399,31 @@ fn system_two_letter_region() -> Option<String> {
     (cc.len() == 2 && cc.is_ascii()).then(|| cc.to_ascii_uppercase())
 }
 
+#[cfg(windows)]
+use crate::wlan_user_data::signed_in_region;
+#[cfg(not(windows))]
+fn signed_in_region() -> Option<String> {
+    None
+}
+
+/// The country in the settings, else the signed-in user's region, else the
+/// service's own: nobody may be signed in yet when the PC starts.
+fn choose_region(
+    country: Option<&str>,
+    user: impl FnOnce() -> Option<String>,
+    own: impl FnOnce() -> Option<String>,
+) -> String {
+    country
+        .and_then(firmware_country_str)
+        .map(str::to_owned)
+        .or_else(user)
+        .or_else(own)
+        .unwrap_or_default()
+}
+
 pub(crate) fn default_5ghz_social_channel(country: Option<&str>) -> i32 {
-    let owned_fallback;
-    let cc = match country.and_then(firmware_country_str) {
-        Some(c) => c,
-        None => {
-            owned_fallback = system_two_letter_region().unwrap_or_default();
-            owned_fallback.as_str()
-        }
-    };
-    if UNII3_REGIONS.iter().any(|r| r.eq_ignore_ascii_case(cc)) {
+    let cc = choose_region(country, signed_in_region, system_two_letter_region);
+    if UNII3_REGIONS.iter().any(|r| r.eq_ignore_ascii_case(&cc)) {
         149
     } else {
         44
@@ -927,6 +942,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_signed_in_users_region_beats_the_services_own() {
+        let (user, own) = (|| Some("JP".to_owned()), || Some("CN".to_owned()));
+        assert_eq!(choose_region(None, user, own), "JP");
+        assert_eq!(choose_region(Some("ZZ"), user, own), "JP");
+        assert_eq!(choose_region(Some("US"), user, own), "US");
+        assert_eq!(choose_region(None, || None, own), "CN");
+        assert_eq!(choose_region(None, || None, || None), "");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree, HANDLE},
     Security::{Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenUser, TOKEN_USER},
+    Globalization::{GetGeoInfoW, GEO_ISO2},
     System::Registry::*,
 };
 pub fn is_enterprise_profile(xml: &str) -> bool {
@@ -155,17 +156,23 @@ impl Store for Key {
         unsafe { RegDeleteKeyW(self.0, wide(&id.braced().to_string()).as_ptr()) == 0 }
     }
 }
-unsafe fn migrate(token: HANDLE, from: Uuid, to: Uuid) -> bool {
+unsafe fn sid_of(token: HANDLE) -> Option<String> {
     let mut buf = [0u64; 128];
     if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), 1024, &mut 0) == 0 {
-        return false;
+        return None;
     }
     let mut p = null_mut();
     if ConvertSidToStringSidW((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut p) == 0 {
-        return false;
+        return None;
     }
     let sid = string(p);
     LocalFree(p.cast());
+    Some(sid)
+}
+unsafe fn migrate(token: HANDLE, from: Uuid, to: Uuid) -> bool {
+    let Some(sid) = sid_of(token) else {
+        return false;
+    };
     // HKU is user writable. Never follow keys there with SYSTEM privileges.
     if ImpersonateLoggedOnUser(token) == 0 {
         return false;
@@ -195,6 +202,94 @@ pub fn move_user_data(from: Uuid, to: Uuid) -> usize {
         }
         WTSFreeMemory(p);
         moved
+    }
+}
+fn text(k: &Key, name: &str) -> Option<String> {
+    let mut data = [0u16; 32];
+    let mut len = std::mem::size_of_val(&data) as u32;
+    let mut kind = 0;
+    let found = unsafe {
+        RegQueryValueExW(k.0, wide(name).as_ptr(), null(), &mut kind, data.as_mut_ptr().cast(), &mut len)
+    };
+    if found != 0 || kind != REG_SZ {
+        return None;
+    }
+    let used = data.get(..len as usize / 2)?;
+    let end = used.iter().position(|c| *c == 0).unwrap_or(used.len());
+    Some(String::from_utf16_lossy(&used[..end]))
+}
+fn region_code(s: &str) -> Option<String> {
+    let s = s.trim();
+    (s.len() == 2 && s.bytes().all(|c| c.is_ascii_alphabetic())).then(|| s.to_ascii_uppercase())
+}
+/// "Country or region" in Windows Settings, below one user's registry root.
+fn region_below(root: HKEY, prefix: &str) -> Option<String> {
+    let k = open(root, &format!(r"{prefix}Control Panel\International\Geo"), KEY_READ)?;
+    if let Some(code) = text(&k, "Name").as_deref().and_then(region_code) {
+        return Some(code);
+    }
+    // Older profiles only have the numeric location.
+    let nation: i32 = text(&k, "Nation")?.trim().parse().ok()?;
+    let mut buf = [0u16; 8];
+    let len = unsafe { GetGeoInfoW(nation, GEO_ISO2, buf.as_mut_ptr(), buf.len() as i32, 0) };
+    let used = buf.get(..usize::try_from(len).ok()?.checked_sub(1)?)?;
+    region_code(&String::from_utf16_lossy(used))
+}
+unsafe fn region_of(token: HANDLE) -> Option<String> {
+    let sid = sid_of(token)?;
+    // HKU is user writable, so it is read with the user's own rights.
+    if ImpersonateLoggedOnUser(token) == 0 {
+        return None;
+    }
+    let _guard = Impersonation;
+    region_below(HKEY_USERS, &format!(r"{sid}\"))
+}
+/// The region of the user at the screen. The service runs as LocalSystem,
+/// whose own profile can name another country.
+pub fn signed_in_region() -> Option<String> {
+    const ACTIVE: i32 = 0;
+    unsafe {
+        let mut p = null_mut();
+        let mut n = 0;
+        if WTSEnumerateSessionsW(0, 0, 1, &mut p, &mut n) == 0 {
+            return None;
+        }
+        let mut found = None;
+        for i in 0..n {
+            let session = &*p.add(i as usize);
+            let mut token = null_mut();
+            if session.state == ACTIVE && WTSQueryUserToken(session.id, &mut token) != 0 {
+                found = region_of(token);
+                CloseHandle(token);
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        WTSFreeMemory(p);
+        found
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn region_codes_are_two_letters() {
+        assert_eq!(region_code(" jp ").as_deref(), Some("JP"));
+        for bad in ["", "J", "JPN", "001", "0x", "日"] {
+            assert_eq!(region_code(bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn registry_region_matches_windows() {
+        use windows_sys::Win32::Globalization::GetUserDefaultGeoName;
+        let mut buf = [0u16; 16];
+        let len = unsafe { GetUserDefaultGeoName(buf.as_mut_ptr(), 16) };
+        let windows = usize::try_from(len).ok().and_then(|n| n.checked_sub(1))
+            .and_then(|n| region_code(&String::from_utf16_lossy(&buf[..n])));
+        if let Some(found) = region_below(HKEY_CURRENT_USER, "") {
+            assert_eq!(Some(found), windows);
+        }
     }
 }
 #[cfg_attr(test, test)]

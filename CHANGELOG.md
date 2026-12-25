@@ -6,6 +6,18 @@
 
 ---
 
+## Unreleased
+
+### 中文
+
+- **自动选信道**（#758）：高通 WCN7850 和联发科 MT7902、MT7921、MT7922、MT7925、MT7927 现在按登录用户的国家或地区选择 AirDrop 起始信道，避免选错后搜不到 iPhone。手动设置的信道不受影响。感谢 [@chn-mx](https://github.com/chn-mx)。
+
+### English
+
+- **Automatic channel** (#758): Qualcomm WCN7850 and MediaTek MT7902, MT7921, MT7922, MT7925 and MT7927 now pick the AirDrop starting channel from the signed-in user's country or region, so a wrong pick no longer hides iPhones. A channel you set yourself is unchanged. Thanks to [@chn-mx](https://github.com/chn-mx).
+
+---
+
 ## v3.6.10 (Preview / 预览版)
 
 ### 中文
