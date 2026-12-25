@@ -6,6 +6,18 @@
 
 ---
 
+## Unreleased
+
+### 中文
+
+- **装有 Radmin VPN 的电脑**（#753）：Radmin VPN 的虚拟网卡不再被当成有线网络，「上网和 AirDrop 同时用」模式下开机会正常自动连接 Wi-Fi。感谢 [@Shigz007](https://github.com/Shigz007)。
+
+### English
+
+- **PCs with Radmin VPN** (#753): Its virtual adapter no longer counts as a wired connection, so Wi-Fi connects by itself at startup with Wi-Fi and AirDrop together. Thanks to [@Shigz007](https://github.com/Shigz007).
+
+---
+
 ## v3.6.9 (Preview / 预览版)
 
 ### 中文
