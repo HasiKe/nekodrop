@@ -81,7 +81,7 @@ If you prefer macOS's AirDrop window, enable **Finder-style window** in **Settin
 
 ## Differences in On-demand mode
 
-If you use **Take the card when sharing** (or your card is On-Demand only):
+If you use **AirDrop only when sharing** (or your card is On-Demand only):
 
 - The radar shows *On standby: the card is taken briefly when you send*.
 - Opening the main panel or expanding the floating drop window also takes the card to scan for devices.

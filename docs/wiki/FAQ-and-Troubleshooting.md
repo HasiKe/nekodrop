@@ -41,7 +41,7 @@
 
 ### 电脑睡眠唤醒后，iPhone 找不到电脑
 
-v2.6.5 修复了这个问题（[#263](https://github.com/zheznanohana/nekodrop/issues/263)），请升级。仍然出现的话，在托盘的 **联网方式** 里先选「暂停 AirDrop」，再切回原来的模式，然后提交诊断报告。
+v2.6.5 修复了这个问题（[#263](https://github.com/zheznanohana/nekodrop/issues/263)），请升级。仍然出现的话，在托盘的 **联网方式** 里先选「关闭 AirDrop」，再切回原来的模式，然后提交诊断报告。
 
 ### 能看到 iPhone，但看不到 Mac
 
@@ -94,7 +94,7 @@ Intel 网卡在 v2.7.10 之前，接收大文件可能掉到几十 KB/s。升级
 
 ### 同时模式下上网比原来慢
 
-正常现象：网卡要在路由器和 AirDrop 之间分时。需要全速上网时可以切到「传文件时临时接管网卡」。Intel 网卡还有两个默认关闭的实验开关：「实验性 Wi-Fi 6 上网」和「实验性数据面加速」，有问题就关掉。
+正常现象：网卡要在路由器和 AirDrop 之间分时。需要全速上网时可以切到「传文件时才开 AirDrop」。Intel 网卡还有两个默认关闭的实验开关：「实验性 Wi-Fi 6 上网」和「实验性数据面加速」，有问题就关掉。
 
 ---
 
@@ -102,7 +102,7 @@ Intel 网卡在 v2.7.10 之前，接收大文件可能掉到几十 KB/s。升级
 
 ### Windows 的 Wi-Fi 图标没了 / 设置里的 WLAN 不见了
 
-同时模式下是**正常的**：网卡归 nekodrop 管，Windows 看不到无线网卡，上网走名叫 nekodrop 的“有线”网卡。换 Wi-Fi 请用托盘 → **Wi-Fi…**。想要 Windows 自己的 Wi-Fi，切到「传文件时临时接管网卡」或「暂停 AirDrop」。原理见 [两种模式](Modes-Concurrent-vs-On-Demand)。
+同时模式下是**正常的**：网卡归 nekodrop 管，Windows 看不到无线网卡，上网走名叫 nekodrop 的“有线”网卡。换 Wi-Fi 请用托盘 → **Wi-Fi…**。想要 Windows 自己的 Wi-Fi，切到「传文件时才开 AirDrop」或「关闭 AirDrop」。原理见 [两种模式](Modes-Concurrent-vs-On-Demand)。
 
 ### 开机后要等 nekodrop 启动才能上网
 
@@ -110,7 +110,7 @@ Intel 网卡在 v2.7.10 之前，接收大文件可能掉到几十 KB/s。升级
 
 ### 开不了移动热点
 
-nekodrop 接管网卡时没法开热点，也暂时不会支持热点模式。需要热点时切到按需或暂停 AirDrop（[#156](https://github.com/zheznanohana/nekodrop/issues/156)）。
+nekodrop 接管网卡时没法开热点，也暂时不会支持热点模式。需要热点时切到按需或关闭 AirDrop（[#156](https://github.com/zheznanohana/nekodrop/issues/156)）。
 
 ### 某些软件或游戏登录不了、不显示二维码
 

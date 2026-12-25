@@ -41,7 +41,7 @@ If no phone can see this PC, Windows Firewall may have a Block rule for nekodrop
 
 ### After the PC wakes from sleep, the iPhone can't find it
 
-Fixed in v2.6.5 ([#263](https://github.com/zheznanohana/nekodrop/issues/263)); please update. If it still happens, choose **Pause AirDrop** under **Wi-Fi and AirDrop** in the tray menu, switch back to your usual mode, and send a diagnostic report.
+Fixed in v2.6.5 ([#263](https://github.com/zheznanohana/nekodrop/issues/263)); please update. If it still happens, choose **AirDrop off** under **Wi-Fi and AirDrop** in the tray menu, switch back to your usual mode, and send a diagnostic report.
 
 ### The PC sees the iPhone but not the Mac
 
@@ -94,7 +94,7 @@ Before v2.7.10, receiving large files on Intel cards could drop to tens of KB/s.
 
 ### Internet is slower in Concurrent mode
 
-Expected: the card time-shares between your router and AirDrop. For full-speed internet, switch to **Take the card when sharing**. Intel cards also have two experimental switches, off by default: "Experimental Wi-Fi 6 internet" and "Experimental data-plane acceleration". Turn them off if anything misbehaves.
+Expected: the card time-shares between your router and AirDrop. For full-speed internet, switch to **AirDrop only when sharing**. Intel cards also have two experimental switches, off by default: "Experimental Wi-Fi 6 internet" and "Experimental data-plane acceleration". Turn them off if anything misbehaves.
 
 ---
 
@@ -102,7 +102,7 @@ Expected: the card time-shares between your router and AirDrop. For full-speed i
 
 ### The Windows Wi-Fi icon is gone / WLAN is missing from Settings
 
-**Expected in Concurrent mode**: nekodrop holds the card, Windows doesn't see a Wi-Fi card, and internet goes through the "wired" adapter named nekodrop. Change networks with tray → **Wi-Fi…**. For Windows' own Wi-Fi, switch to **Take the card when sharing** or **Pause AirDrop**. See [Modes](Modes-Concurrent-vs-On-Demand-en).
+**Expected in Concurrent mode**: nekodrop holds the card, Windows doesn't see a Wi-Fi card, and internet goes through the "wired" adapter named nekodrop. Change networks with tray → **Wi-Fi…**. For Windows' own Wi-Fi, switch to **AirDrop only when sharing** or **AirDrop off**. See [Modes](Modes-Concurrent-vs-On-Demand-en).
 
 ### After boot I'm offline until nekodrop starts
 
@@ -110,7 +110,7 @@ In Concurrent mode the card belongs to nekodrop from boot on, so Windows can't c
 
 ### Mobile hotspot won't start
 
-You can't run a hotspot while nekodrop holds the card, and hotspot mode isn't planned for now. Switch to On demand or Pause AirDrop when you need one ([#156](https://github.com/zheznanohana/nekodrop/issues/156)).
+You can't run a hotspot while nekodrop holds the card, and hotspot mode isn't planned for now. Switch to **AirDrop only when sharing** or **AirDrop off** when you need one ([#156](https://github.com/zheznanohana/nekodrop/issues/156)).
 
 ### Some apps or games can't sign in or don't show a QR code
 

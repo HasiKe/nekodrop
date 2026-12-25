@@ -12,7 +12,7 @@ pub fn grid(n: f32) -> f32 {
 }
 // GPUI treats each CJK punctuation mark as a possible line start. Move a
 // short preceding phrase with it and measure the same text that we paint.
-const CLOSING: &str = "，。、：；！？）》」』】〕”’";
+const CLOSING: &str = "，。、：；！？）》」』】〕”’»";
 fn adjust_break(line: &str, boundary: usize) -> usize {
     let Some((before, after)) = line.split_at_checked(boundary) else { return boundary };
     // If only one or two characters of the next sentence fit, move the
@@ -177,6 +177,49 @@ impl Group {
         } else {
             self.append(h + 4., press(body, id, ctx, select));
         }
+    }
+    /// A choice with a picture beside its text. `more` spans the full row and
+    /// is meant for the selected choice only.
+    pub fn picture_choice(
+        &mut self,
+        title: String,
+        hint: String,
+        more: String,
+        on: bool,
+        mode: &str,
+        id: usize,
+        ctx: &mut Context<Ui>,
+        select: impl Fn(&mut Ui, &mut Window, &mut Context<Ui>) + 'static,
+    ) {
+        const TEXT: f32 = 218.;
+        const FULL: f32 = 448.;
+        let hint = wrap_hint(ctx, hint, TEXT);
+        let detail = height(ctx, &hint, TEXT);
+        let picture = mode_picture::height(mode);
+        let main = (36. + detail).max(picture + 12.);
+        let more = wrap_hint(ctx, more, FULL);
+        let extra = if more.is_empty() { 0. } else { height(ctx, &more, FULL) + 4. };
+        let h = grid(main + extra + 4.);
+        let body = at(24., 0., 504., h)
+            .rounded(px(6.))
+            .when(on, |d| d.bg(rgb(TINT)))
+            .when(!on, |d| d.hover(|s| s.bg(rgb(BG))))
+            .child(icon(
+                20.,
+                18.,
+                if on { "\u{eccb}" } else { "\u{ecca}" },
+                16.,
+                if on { TEAL } else { SUB },
+            ))
+            .child(txt(40., 18., TEXT, title, 13., INK).when(on, strong))
+            .child(note(40., 30., TEXT, detail, hint))
+            .child(mode_picture::picture(
+                504. - 12. - mode_picture::WIDTH,
+                (main - picture) / 2.,
+                mode,
+            ))
+            .when(extra > 0., |d| d.child(note(40., main, FULL, extra, more)));
+        self.append(h + 4., press(body, id, ctx, select));
     }
     pub fn place(self, root: Div, top: &mut f32) -> Div {
         let y = *top;

@@ -826,6 +826,7 @@ mod finder;
 mod input;
 mod live;
 mod mcp;
+mod mode_picture;
 mod apps;
 mod race;
 mod motion;

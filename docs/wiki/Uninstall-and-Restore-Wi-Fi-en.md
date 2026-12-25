@@ -6,13 +6,13 @@ There are three levels of giving the card back to Windows, from lightest to heav
 
 | What you want | How | Is nekodrop still there? |
 |---|---|---|
-| Use Windows' Wi-Fi for a while | Tray or Settings → **Networking mode** → **Pause AirDrop** (or **Take the card when sharing**) | Yes; switch back any time |
+| Use Windows' Wi-Fi for a while | Tray or Settings → **Networking mode** → **AirDrop off** (or **AirDrop only when sharing**) | Yes; switch back any time |
 | Something's wrong; force the card back to Windows | Start menu → **nekodrop - restore Windows Wi-Fi** | Yes, but its service is turned off |
 | Remove nekodrop completely | Windows Settings → Apps → nekodrop → Uninstall | No |
 
-## Pause AirDrop (lightest)
+## AirDrop off (lightest)
 
-Tray or Settings → **Networking mode** → **Pause AirDrop**. The card goes back to the vendor driver (an MT7925 already online through nekodrop keeps its Wi-Fi connection), Windows reconnects to Wi-Fi itself, and devices nearby can't see you. Switch back whenever you want AirDrop again.
+Tray or Settings → **Networking mode** → **AirDrop off**. The card goes back to the vendor driver (an MT7925 already online through nekodrop keeps its Wi-Fi connection), Windows reconnects to Wi-Fi itself, and devices nearby can't see you. Switch back whenever you want AirDrop again.
 
 ## One-click restore: nekodrop - restore Windows Wi-Fi
 

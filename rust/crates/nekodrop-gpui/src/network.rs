@@ -3,7 +3,7 @@ use super::*;
 use nekodrop_core::l10n::L;
 use serde_json::{Value, json};
 
-const MODES: [&str; 4] = ["concurrent", "dedicated", "ondemand", "off"];
+const MODES: [&str; 4] = mode_picture::ORDER;
 const ACCEPT: [&str; 3] = ["off", "contacts", "everyone"];
 const IDLE: [u64; 4] = [15, 30, 60, 90];
 
@@ -133,11 +133,23 @@ impl Ui {
         let mut modes = forms::Group::new().title(L::t("set.network"));
         for (i, mode) in MODES.into_iter().enumerate() {
             let key = format!("mode.{mode}");
-            modes.choice(
+            let on = i == selected;
+            let mut hint = L::t(&format!("{key}.hint"));
+            if mode == "concurrent" {
+                hint = format!("{} · {hint}", L::t("mode.recommended"));
+            }
+            let more = match mode {
+                _ if !on => String::new(),
+                "concurrent" => L::t(mode_picture::fallback(frame).unwrap_or("mode.concurrent.more")),
+                "ondemand" => L::t("mode.ondemand.more"),
+                _ => String::new(),
+            };
+            modes.picture_choice(
                 L::t(&key),
-                L::t(&format!("{key}.hint")),
-                i == selected,
-                false,
+                hint,
+                more,
+                on,
+                mode,
                 83100 + i,
                 cx,
                 move |s, _, _| s.prefs.network.mode = Some(i),
@@ -151,8 +163,8 @@ impl Ui {
                 .position(|v| *v >= frame["idleSeconds"].as_u64().unwrap_or(90))
                 .unwrap_or(3)
         });
-        match selected {
-            0 => {
+        match MODES[selected] {
+            "concurrent" => {
                 let y = modes.row(
                     cx,
                     L::t("set.keepMac"),
@@ -167,7 +179,7 @@ impl Ui {
                     move |s, _, _| s.prefs.network.keep = Some(!keep),
                 ));
             }
-            2 => {
+            "ondemand" => {
                 let y = modes.row(
                     cx,
                     L::t("set.quickRelease"),
@@ -414,7 +426,7 @@ impl Ui {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Preferences, json};
+    use super::{MODES, Preferences, json};
     #[test]
     fn split_media_roundtrip() {
         let mut s = crate::live::Snapshot::default();
@@ -440,7 +452,7 @@ mod tests {
         n.collect(&s, &mut patch, &mut cmds);
         assert!(cmds.is_empty());
         assert_eq!(patch, json!({}));
-        n.mode = Some(2);
+        n.mode = MODES.iter().position(|m| *m == "ondemand");
         n.idle = Some(2);
         n.keep = Some(false);
         n.quick = Some(true);
@@ -449,7 +461,7 @@ mod tests {
         n.added.push("Recent|Phone".into());
         n.collect(&s, &mut patch, &mut cmds);
         assert_eq!(cmds,json!([{"do":"mode","mode":"ondemand"},{"do":"keep-windows-mac","on":false},{"do":"quick-release-ondemand","on":true},{"do":"idle-seconds","seconds":60}]).as_array().unwrap().clone());
-        n.mode = Some(1);
+        n.mode = MODES.iter().position(|m| *m == "dedicated");
         let mut dedicated_cmds = vec![];
         let mut dedicated_patch = json!({});
         n.collect(&s, &mut dedicated_patch, &mut dedicated_cmds);

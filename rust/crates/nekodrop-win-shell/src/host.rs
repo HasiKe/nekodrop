@@ -259,7 +259,7 @@ impl Popup {
         ];
         let rows = match kind {
             Panel::Menu => vec![],
-            Panel::Modes => ["concurrent", "dedicated", "ondemand", "off"]
+            Panel::Modes => ["concurrent", "ondemand", "dedicated", "off"]
                 .iter()
                 .map(|mode| {
                     format!(
@@ -1185,7 +1185,7 @@ fn run(
                                 }
                                 (Panel::Modes, Some(i)) if i < 4 => {
                                     emit(ShellEvent::TraySelectMode(
-                                        ["concurrent", "dedicated", "ondemand", "off"][i].into(),
+                                        ["concurrent", "ondemand", "dedicated", "off"][i].into(),
                                     ))
                                 }
                                 (Panel::Staged, Some(22)) => {
@@ -1550,8 +1550,8 @@ impl<'a> TrayMenu<'a> {
             }
             for (id, mode, title) in [
                 (4, "concurrent", &t.mode_concurrent_short),
-                (11, "dedicated", &t.mode_dedicated_short),
                 (5, "ondemand", &t.mode_ondemand_short),
+                (11, "dedicated", &t.mode_dedicated_short),
                 (6, "off", &t.mode_off_short),
             ] {
                 append(sub, id, title, check(snapshot.mode == mode))?;
@@ -1633,7 +1633,7 @@ mod menu_tests {
             let sub = GetSubMenu(menu.handle, 4);
             assert!(!sub.is_invalid());
             assert_eq!(GetMenuItemCount(sub), 4);
-            for (pos, id) in [4,11,5,6].into_iter().enumerate() {
+            for (pos, id) in [4,5,11,6].into_iter().enumerate() {
                 assert_eq!(GetMenuItemID(sub, pos as i32), id);
                 let flags = GetMenuState(sub, id, MF_BYCOMMAND);
                 assert_eq!(flags & MF_CHECKED.0 != 0, id == 5);

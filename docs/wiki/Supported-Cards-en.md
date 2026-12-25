@@ -74,7 +74,7 @@ TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples 
 
 ## What the table terms mean
 
-**"On demand only"** — this card's radio driver can do AirDrop but can't also stay connected to your router. If you pick "Wi-Fi and AirDrop together" in Settings, nekodrop still runs it as "Take the card when sharing". That's not a fault.
+**"On demand only"** — this card's radio driver can do AirDrop but can't also stay connected to your router. If you pick "Wi-Fi and AirDrop together" in Settings, nekodrop still runs it as "AirDrop only when sharing". That's not a fault.
 
 **"5 GHz only"** — under nekodrop's driver, these MediaTek cards can't get frames that need an acknowledgement out on 2.4 GHz, and every frame to a router needs one. So in Concurrent mode they can only join a router's 5 GHz band.
 

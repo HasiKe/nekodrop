@@ -156,15 +156,8 @@ impl Ui {
         let mode = wifi["mode"]
             .as_str()
             .unwrap_or(if self.demo { "concurrent" } else { "off" });
-        for (i, (key, label)) in [
-            ("concurrent", L::t("mode.concurrent")),
-            ("dedicated", L::t("mode.dedicated")),
-            ("ondemand", L::t("mode.ondemand")),
-            ("off", L::t("mode.off")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, key) in mode_picture::ORDER.into_iter().enumerate() {
+            let label = L::t(&format!("mode.{key}"));
             let on = key == mode;
             let mut row = at(12., y, 238., 32.).rounded(px(6.)).child(
                 at(8., 10., 12., 12.)
@@ -172,13 +165,14 @@ impl Ui {
                     .border(px(1.5))
                     .border_color(rgb(if on { TEAL } else { SUB })),
             );
-            let text = txt(28., 16., 208., label, 12., if on { TEAL } else { INK });
+            let text = txt(28., 16., 172., label, 12., if on { TEAL } else { INK });
             row = if on {
                 row.child(radar::disc(14., 16., 3., TEAL))
                     .child(strong(text))
             } else {
                 row.child(text)
-            };
+            }
+            .child(mode_picture::badges(202., 16., key));
             menu = menu.child(press(row.hover(|s|s.bg(rgb(TINT))), 71110 + i, cx, move |s, _, _| {
                 if s.demo {
                     s.state.wifi["mode"] = json!(key)
@@ -188,6 +182,12 @@ impl Ui {
             }));
             y += 32.;
         }
+        let tip = mode_picture::fallback(wifi)
+            .map_or_else(|| L::t(&format!("mode.{mode}.hint")), L::t);
+        let tip = forms::wrap_hint(cx, tip, 206.);
+        let tip_h = forms::height(cx, &tip, 206.);
+        menu = menu.child(forms::note(40., y + 4., 206., tip_h, tip));
+        y += tip_h + 8.;
         }
         menu=menu.child(click(at(10.,y,240.,30.).child(txt(4.,15.,231.,L::t("link.manage"),12.,INK)),71125,cx,|s,_,_|{
             s.quick_popup=None;s.links_ui.home()

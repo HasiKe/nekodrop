@@ -47,8 +47,8 @@ nekodrop 检测到 Clash（mihomo 内核）的 TUN 网卡时，会自动打开 *
 | nekodrop 模式 | 代理出站网卡 |
 |---|---|
 | 同时上网和传文件 | 有已连接的 station TAP 时，绑定该 TAP。 |
-| 传文件时临时接管网卡 | Wi-Fi 交还给 Windows 后，恢复先前的设置。 |
-| 暂停 AirDrop | TAP 保持在线时沿用该出口。TAP 下线后恢复先前的设置。 |
+| 传文件时才开 AirDrop | Wi-Fi 交还给 Windows 后，恢复先前的设置。 |
+| 关闭 AirDrop | TAP 保持在线时沿用该出口。TAP 下线后恢复先前的设置。 |
 
 不提供 station TAP 的网卡会沿用代理原来的设置。出站调整作用于新连接。涉及驱动交接时，Windows 原生 Wi-Fi 仍需重新联网。
 

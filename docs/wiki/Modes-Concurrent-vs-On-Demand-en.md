@@ -16,9 +16,9 @@ Switch them in the tray menu → **Wi-Fi and AirDrop**, or in the unified window
 
 | Option (as shown in the app) | Usually called | Who holds the card day to day | Internet | AirDrop |
 |---|---|---|---|---|
-| **Wi-Fi and AirDrop together (recommended)** | Concurrent | nekodrop, all the time | Through nekodrop's own Wi-Fi connection, via the virtual adapter named **nekodrop** | Always available |
-| **Take the card when sharing** | On demand | The vendor's Windows driver | Normal; **drops while the card is taken** | Only while in use |
-| **Pause AirDrop** | Off | The vendor's Windows driver | Normal | Off; not visible to devices nearby |
+| **Wi-Fi and AirDrop together** | Concurrent | nekodrop, all the time | Through nekodrop's own Wi-Fi connection, via the virtual adapter named **nekodrop** | Always available |
+| **AirDrop only when sharing** | On demand | The vendor's Windows driver | Normal; **drops while the card is taken** | Only while in use |
+| **AirDrop off** | Off | The vendor's Windows driver | Normal | Off; not visible to devices nearby |
 
 ## Concurrent mode (recommended)
 
@@ -89,10 +89,10 @@ While the card is borrowed, **Windows loses Wi-Fi** and the taskbar Wi-Fi icon d
 | Your situation | Suggestion |
 |---|---|
 | Card supports Concurrent, you mostly use Wi-Fi, you AirDrop often | **Wi-Fi and AirDrop together** |
-| You need a hotspot, enterprise / campus 802.1X, or an app that wants a wireless adapter | **Take the card when sharing** |
-| You rarely AirDrop and want the vendor driver's full Wi-Fi speed | **Take the card when sharing** |
+| You need a hotspot, enterprise / campus 802.1X, or an app that wants a wireless adapter | **AirDrop only when sharing** |
+| You rarely AirDrop and want the vendor driver's full Wi-Fi speed | **AirDrop only when sharing** |
 | Card is MT7921, MT7927 or Realtek (PCIe or USB) | On demand only; either choice runs the same |
 | PC is on Ethernet | Concurrent is fine; Ethernet isn't affected. You can also disconnect nekodrop's Wi-Fi in the bottom-left **Wi-Fi** view for faster AirDrop |
-| You don't want to be visible for now | **Pause AirDrop** |
+| You don't want to be visible for now | **AirDrop off** |
 
 Switching modes restarts AirDrop for a few seconds and briefly interrupts your connection. Choosing the mode you're already in doesn't restart anything.
