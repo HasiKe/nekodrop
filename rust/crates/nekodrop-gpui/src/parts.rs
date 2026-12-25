@@ -364,7 +364,7 @@ pub const ICONS: [(&str, char); 53] = [
     ("tools", '\u{e90f}'),
     ("speed", '\u{e7c1}'),
     ("file", '\u{e7c3}'),
-    ("upload", '\u{e896}'),
+    ("download", '\u{e896}'),
     ("link", '\u{e71b}'),
     ("copy", '\u{e8c8}'),
     ("add", '\u{e710}'),

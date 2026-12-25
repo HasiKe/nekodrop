@@ -75,6 +75,8 @@ Parts: `card`, `plate` (selected navigation item), `button`, `input`, `popup`, `
 
 `"corner": "step"` makes pixel stairs: `step` is the size of one stair, `steps` how many. A `blur` of 0 gives a hard shadow. A card corner the user set in Settings wins over the theme. Stairs look cleanest on opaque colours, because a translucent fill shows the layers under it.
 
+Stairs are drawn outside the control and take up `step × steps` more pixels, so they already form an outline. Cards are about 13 pixels apart and buttons about 8: keep outline plus shadow below that or neighbours will touch. A good start for cards is `step` 2, `steps` 1, `border` 2.
+
 ## Radar: `radar`
 
 `shape`: `circle` `square` `diamond` `hexagon` `octagon`. `line`: `solid` `dashed` `dotted` `pixel` `none`. Also `rings` (0–5), `width`, `opacity`, `color`, `fill`, `fillOpacity`, `pulse` (breathing on or off), `hubSize` (16–96) and `hubDisc` (a disc behind the centre picture).
@@ -106,9 +108,9 @@ Each character in `rows` is one pixel and `palette` gives its colour, up to 96×
 
 Map a name to a picture: `"icons": { "settings": "gear" }`. `iconScale` (0.5–2) resizes them all. Names:
 
-`home` `settings` `network` `account` `share` `plugins` `store` `info` `assistant` `desktop` `laptop` `tablet` `phone` `history` `wifi` `wifiGood` `wifiFair` `wifiWeak` `send` `close` `cancel` `check` `star` `starOutline` `warning` `down` `up` `menu` `moon` `sun` `folder` `note` `chart` `cloud` `tools` `speed` `file` `upload` `link` `copy` `add` `radar` `list` `grid` `lock` `open` `package` `log` `library` `feedback` `document` `radioOn` `radioOff`
+`home` `settings` `network` `account` `share` `plugins` `store` `info` `assistant` `desktop` `laptop` `tablet` `phone` `history` `wifi` `wifiGood` `wifiFair` `wifiWeak` `send` `close` `cancel` `check` `star` `starOutline` `warning` `down` `up` `menu` `moon` `sun` `folder` `note` `chart` `cloud` `tools` `speed` `file` `download` `link` `copy` `add` `radar` `list` `grid` `lock` `open` `package` `log` `library` `feedback` `document` `radioOn` `radioOff`
 
-Any other icon can be named by its four-digit code in Segoe Fluent Icons, such as `"e713"`.
+Draw icons on a 10×10 grid for an even size: they are shown at exactly twice that. Any other icon can be named by its four-digit code in Segoe Fluent Icons, such as `"e713"`.
 
 ## Text and motion
 

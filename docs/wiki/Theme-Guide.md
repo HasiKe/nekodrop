@@ -64,6 +64,8 @@
 
 `"corner": "step"` 是像素阶梯角，`step` 是每一级的大小，`steps` 是级数。`blur` 为 0 就是硬阴影。用户在设置里调过卡片圆角时，以用户的为准。阶梯角配半透明底色会透出底下的层，用不透明的颜色更干净。
 
+阶梯画在控件外面，会往外多占 `step × steps` 像素，它本身就是描边。卡片之间约 13 像素，按钮之间约 8 像素，描边和阴影加起来别超过这个间距，否则会连成一片。卡片建议 `step` 2、`steps` 1、`border` 2。
+
 ## 雷达 `radar`
 
 `shape`：`circle` `square` `diamond` `hexagon` `octagon`。`line`：`solid` `dashed` `dotted` `pixel` `none`。另有 `rings`（0–5 圈）、`width`、`opacity`、`color`、`fill`、`fillOpacity`、`pulse`（是否呼吸）、`hubSize`（16–96）、`hubDisc`（中心是否有底盘）。
@@ -95,9 +97,9 @@
 
 名字对应一张图：`"icons": { "settings": "gear" }`。`iconScale`（0.5–2）统一调大小。可用的名字：
 
-`home` `settings` `network` `account` `share` `plugins` `store` `info` `assistant` `desktop` `laptop` `tablet` `phone` `history` `wifi` `wifiGood` `wifiFair` `wifiWeak` `send` `close` `cancel` `check` `star` `starOutline` `warning` `down` `up` `menu` `moon` `sun` `folder` `note` `chart` `cloud` `tools` `speed` `file` `upload` `link` `copy` `add` `radar` `list` `grid` `lock` `open` `package` `log` `library` `feedback` `document` `radioOn` `radioOff`
+`home` `settings` `network` `account` `share` `plugins` `store` `info` `assistant` `desktop` `laptop` `tablet` `phone` `history` `wifi` `wifiGood` `wifiFair` `wifiWeak` `send` `close` `cancel` `check` `star` `starOutline` `warning` `down` `up` `menu` `moon` `sun` `folder` `note` `chart` `cloud` `tools` `speed` `file` `download` `link` `copy` `add` `radar` `list` `grid` `lock` `open` `package` `log` `library` `feedback` `document` `radioOn` `radioOff`
 
-其他图标可以用它在 Segoe Fluent Icons 里的四位编码，例如 `"e713"`。
+图标画成 10×10 时大小最统一，正好放大两倍。其他图标可以用它在 Segoe Fluent Icons 里的四位编码，例如 `"e713"`。
 
 ## 文字和动画
 
