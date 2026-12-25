@@ -161,6 +161,21 @@ int run_probe_dma() {
   std::printf("probe-dma: AllocateUserPhysicalPages2=%s\n", alloc2 ? "present" : "missing");
   if (!alloc2) return 2;
 
+  auto free_large_blocks = [](const std::vector<ULONG_PTR> &bases, size_t count) {
+    if (count == 0u) return;
+    std::vector<uintptr_t> expanded;
+    qca::expand_large_block_pfns(reinterpret_cast<const uintptr_t *>(bases.data()), count,
+                                 qca::AlignedDmaPool::kPagesPerLarge, expanded);
+    size_t off = 0u;
+    while (off < expanded.size()) {
+      const size_t chunk = (std::min)(expanded.size() - off, size_t{65536u});
+      ULONG_PTR n = chunk;
+      FreeUserPhysicalPages(GetCurrentProcess(), &n,
+                            reinterpret_cast<PULONG_PTR>(expanded.data() + off));
+      off += chunk;
+    }
+  };
+
   /* Test 1: NONPAGED_LARGE + AddressRequirements (< 4 GiB). */
   {
     MEM_ADDRESS_REQUIREMENTS req{};
@@ -184,11 +199,11 @@ int run_probe_dma() {
                     static_cast<unsigned long long>(pfns[i]),
                     static_cast<unsigned long long>(pfns[i]) << 12);
       }
-      FreeUserPhysicalPages(GetCurrentProcess(), &got, pfns.data());
+      free_large_blocks(pfns, static_cast<size_t>(got));
     }
   }
 
-  /* Test 2: NONPAGED_LARGE alone (devourer style) — ask 1 block first to check unit, then scan. */
+  /* Test 2: NONPAGED_LARGE alone — ask 1 block first to check unit, then scan. */
   {
     MEM_EXTENDED_PARAMETER p{};
     p.Type = MemExtendedParameterAttributeFlags;
@@ -201,20 +216,29 @@ int run_probe_dma() {
                 static_cast<unsigned long>(ok1 ? 0 : GetLastError()),
                 static_cast<unsigned long long>(one[0]),
                 static_cast<unsigned long long>(one[0]) << 12);
-    if (ok1 && got1 > 0) FreeUserPhysicalPages(GetCurrentProcess(), &got1, one.data());
+    if (ok1 && got1 > 0) free_large_blocks(one, static_cast<size_t>(got1));
 
-    /* Sweep up to 16 GiB of 2 MiB blocks (8192 blocks) stopping once >= 16 low blocks found. */
+    /* Sweep 2 MiB blocks stopping once >= 32 low blocks found. */
     constexpr size_t kLimitPfn = (1ULL << 32) / 4096u;
     constexpr size_t kBatch = 512; /* 1 GiB in 2 MiB blocks */
+    const uint64_t avail0 = DmaPool::available_bytes();
+    const uint64_t reserve = qca::compute_os_reserve_bytes(avail0, true);
+    const size_t max_passes =
+        qca::compute_large_sweep_passes(avail0, reserve, kBatch, qca::AlignedDmaPool::kLargeBytes);
     std::vector<ULONG_PTR> low, high, batch(kBatch, 0);
-    int passes = 0;
-    while (low.size() < 32 && high.size() < 12288 && passes < 40) {
+    size_t passes = 0;
+    while (low.size() < 32 && passes < max_passes) {
       ++passes;
       const uint64_t avail = DmaPool::available_bytes();
-      if (avail != 0 && avail < (512ULL << 20)) break;
+      if (avail != 0 && avail <= reserve) break;
       ULONG_PTR ask = kBatch;
+      if (avail != 0) {
+        const size_t budget = static_cast<size_t>((avail - reserve) / qca::AlignedDmaPool::kLargeBytes);
+        if (budget == 0) break;
+        ask = (std::min)(ask, static_cast<ULONG_PTR>(budget));
+      }
       if (!alloc2(GetCurrentProcess(), &ask, batch.data(), &p, 1) || ask == 0) {
-        std::printf("probe-dma: [LARGE batch] stop pass=%d gle=%lu\n", passes,
+        std::printf("probe-dma: [LARGE batch] stop pass=%zu gle=%lu\n", passes,
                     static_cast<unsigned long>(GetLastError()));
         break;
       }
@@ -224,17 +248,15 @@ int run_probe_dma() {
       }
       if (ask < kBatch) break;
     }
-    std::printf("probe-dma: [LARGE sweep] passes=%d low_2m=%zu (%zu MiB) high_2m=%zu (%zu MiB)\n",
+    std::printf("probe-dma: [LARGE sweep] passes=%zu low_2m=%zu (%zu MiB) high_2m=%zu (%zu MiB)\n",
                 passes, low.size(), low.size() * 2u, high.size(), high.size() * 2u);
     for (size_t i = 0; i < low.size() && i < 12; ++i) {
       std::printf("  low[%zu]: pa=0x%llX (2M_aligned=%s)\n", i,
                   static_cast<unsigned long long>(low[i]) << 12,
                   (((static_cast<uint64_t>(low[i]) << 12) & 0x1FFFFFu) == 0u) ? "yes" : "no");
     }
-    if (!high.empty()) {
-      ULONG_PTR n = high.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, high.data());
-    }
+    free_large_blocks(high, high.size());
+    high.clear();
     if (!low.empty()) {
       /* Test mapping 1st low 2 MiB block with MEM_LARGE_PAGES vs 512 4K PFNs. */
       const size_t blk_bytes = 2u * 1024u * 1024u;
@@ -259,9 +281,11 @@ int run_probe_dma() {
         if (m2) MapUserPhysicalPages(v2, 512, nullptr);
         VirtualFree(v2, 0, MEM_RELEASE);
       }
-      ULONG_PTR n = low.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, low.data());
+      free_large_blocks(low, low.size());
+      low.clear();
     }
+    std::printf("probe-dma: free_ram_after=%llu MiB\n",
+                static_cast<unsigned long long>(DmaPool::available_bytes() >> 20));
   }
   return 0;
 }
@@ -314,8 +338,10 @@ int run_hw_probe(bool full_bringup, const std::string &fw_dir, const std::string
 
   qca::AlignedDmaPool pool;
   /* Collect lockable pages strictly below 4 GiB with exact PFN alignment matching
-   * (zero +60 KiB padding waste) so all 512 KiB 64 KiB-aligned runs are usable. */
-  if (!pool.init(524288u, 4096u, qca::kDma32Limit, err)) {
+   * (zero +60 KiB padding waste) so all 512 KiB 64 KiB-aligned runs are usable.
+   * 2M-large path caps itself to 64 MiB; 4K fallback caps to 512 MiB and
+   * run_pipe_daemon trims all unused pages down to ~30 MiB once bring-up finishes. */
+  if (!pool.init(131072u, 4096u, qca::kDma32Limit, err)) {
     std::fprintf(stderr, "radio: bring-up failed: AlignedDmaPool init: %s\n", err.c_str());
     return 5;
   }

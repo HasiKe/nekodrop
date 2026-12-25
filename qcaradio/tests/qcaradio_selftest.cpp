@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Offline unit tests for qcaradio (Qualcomm WCN7850 user-mode radio prototype).
  * Zero hardware access, zero admin privilege required. */
+#include "qca_aligned_dma.h"
 #include "qca_awdl.h"
 #include "qca_board.h"
 #include "qca_bringup.h"
@@ -2373,6 +2374,46 @@ void test_serve_and_dptx_robustness() {
   pass("Serve & DP TX robustness (cooldown fault retention, unexpected PEER_UNMAP, RX ADDBA, tri-state queue, bounded wait, rebuild/MAC-switch & CE3/WMI atomicity)");
 }
 
+void test_aligned_dma_large_page_free_and_trim_helpers() {
+  /* 1. Every 2 MiB base PFN must expand to all 512 consecutive 4 KiB PFNs for
+   *    FreeUserPhysicalPages (skipping zero placeholders). */
+  const uintptr_t bases[3] = {0x100200u, 0u, 0xC29400u};
+  std::vector<uintptr_t> expanded;
+  qca::expand_large_block_pfns(bases, 3u, qca::AlignedDmaPool::kPagesPerLarge, expanded);
+  assert(expanded.size() == 2u * 512u);
+  assert(expanded.front() == 0x100200u);
+  assert(expanded[511u] == 0x100200u + 511u);
+  assert(expanded[512u] == 0xC29400u);
+  assert(expanded.back() == 0xC29400u + 511u);
+
+  /* 2. Large-RAM hosts (>= 48 GiB fresh boot) must sweep past 40 GiB to reach < 4 GiB
+   *    while keeping a >= 1 GiB OS reserve. */
+  const uint64_t reserve_48g = qca::compute_os_reserve_bytes(44ULL << 30, true);
+  assert(reserve_48g == (1024ULL << 20));
+  const size_t passes_48g = qca::compute_large_sweep_passes(44ULL << 30, reserve_48g, 512u,
+                                                            qca::AlignedDmaPool::kLargeBytes);
+  assert(passes_48g >= 45u && passes_48g <= 256u);
+  const size_t passes_128g = qca::compute_large_sweep_passes(120ULL << 30, reserve_48g, 512u,
+                                                             qca::AlignedDmaPool::kLargeBytes);
+  assert(passes_128g >= 120u && passes_128g <= 256u);
+  const uint64_t reserve_4g_4k = qca::compute_os_reserve_bytes(8ULL << 30, false);
+  assert(reserve_4g_4k == (512ULL << 20));
+  const uint64_t reserve_small = qca::compute_os_reserve_bytes(1500ULL << 20, true);
+  assert(reserve_small == (256ULL << 20));
+
+  /* 3. Contiguous unused-page run extraction for trim_unused() skips used and zeroed frames. */
+  const std::vector<uintptr_t> frames = {10, 11, 12, 13, 0, 20, 21, 22, 23};
+  const std::vector<uint8_t> used = {0, 1, 0, 0, 0, 0, 0, 1, 0};
+  const auto runs = qca::collect_unused_page_runs(frames, used);
+  assert(runs.size() == 4u);
+  assert(runs[0].first == 0u && runs[0].second == 1u);
+  assert(runs[1].first == 2u && runs[1].second == 2u);
+  assert(runs[2].first == 5u && runs[2].second == 2u);
+  assert(runs[3].first == 8u && runs[3].second == 1u);
+
+  pass("AlignedDmaPool large-page 512-PFN expansion, large-RAM sweep sizing, and trim runs");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -2389,6 +2430,7 @@ int main(int argc, char **argv) {
   test_dptx_wire_helpers();
   test_dptx_multipeer_session();
   test_serve_and_dptx_robustness();
+  test_aligned_dma_large_page_free_and_trim_helpers();
   test_stage3_e2e_simulation(fw_dir);
   std::printf("qcaradio_selftest: %d suites passed\n", g_passed);
   return 0;

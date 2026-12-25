@@ -17,73 +17,172 @@
 
 namespace qca {
 
-AlignedDmaPool::~AlignedDmaPool() {
-  if (_view) {
-    MapUserPhysicalPages(_view, _frames.size(), nullptr);
-    VirtualFree(_view, 0, MEM_RELEASE);
-  }
-  if (_is_large_blocks) {
-    std::vector<ULONG_PTR> held;
-    held.reserve(_large_pfns.size());
-    for (uintptr_t f : _large_pfns) {
-      if (f) held.push_back(f);
+namespace {
+
+static_assert(sizeof(uintptr_t) == sizeof(ULONG_PTR), "PFN width mismatch");
+
+bool free_4k_pfns(const ULONG_PTR *pfns, size_t count) {
+  bool all_ok = true;
+  size_t off = 0;
+  while (off < count) {
+    const size_t chunk = (std::min)(count - off, size_t{65536u});
+    ULONG_PTR n = chunk;
+    if (!FreeUserPhysicalPages(GetCurrentProcess(), &n,
+                               const_cast<ULONG_PTR *>(pfns + off)) ||
+        n != chunk) {
+      all_ok = false;
     }
-    if (!held.empty()) {
-      ULONG_PTR n = held.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, held.data());
+    off += chunk;
+  }
+  return all_ok;
+}
+
+/* Windows 11 AllocateUserPhysicalPages2(..., MEM_EXTENDED_PARAMETER_NONPAGED_LARGE)
+ * returns one base PFN per 2 MiB block, while FreeUserPhysicalPages ALWAYS frees
+ * individual 4 KiB PFNs: passing the raw base PFN array returns TRUE/n_out==n_in
+ * while freeing only base+0 (4 KiB) and silently leaking 511/512 pages (2044 KiB)
+ * per block until process exit. Expand every block into all 512 4 KiB PFNs in
+ * bounded chunks before freeing. */
+bool free_large_block_pfns(const ULONG_PTR *bases, size_t block_count) {
+  constexpr size_t kChunkBlocks = 128u; /* 128 * 512 = 65536 PFNs = 512 KiB scratch */
+  std::vector<uintptr_t> expanded;
+  expanded.reserve((std::min)(block_count, kChunkBlocks) * AlignedDmaPool::kPagesPerLarge);
+  bool all_ok = true;
+  size_t off = 0;
+  while (off < block_count) {
+    const size_t take = (std::min)(block_count - off, kChunkBlocks);
+    expanded.clear();
+    expand_large_block_pfns(reinterpret_cast<const uintptr_t *>(bases + off), take,
+                            AlignedDmaPool::kPagesPerLarge, expanded);
+    if (!expanded.empty() &&
+        !free_4k_pfns(reinterpret_cast<const ULONG_PTR *>(expanded.data()), expanded.size())) {
+      all_ok = false;
     }
-    return;
+    off += take;
   }
-  std::vector<ULONG_PTR> held;
-  held.reserve(_frames.size());
-  for (uintptr_t f : _frames) {
-    if (f) held.push_back(f);
-  }
-  if (!held.empty()) {
-    ULONG_PTR n = held.size();
-    FreeUserPhysicalPages(GetCurrentProcess(), &n, held.data());
+  return all_ok;
+}
+
+} // namespace
+
+void expand_large_block_pfns(const uintptr_t *bases, size_t block_count, size_t pages_per_large,
+                             std::vector<uintptr_t> &out) {
+  if (!bases || block_count == 0u || pages_per_large == 0u) return;
+  out.reserve(out.size() + block_count * pages_per_large);
+  for (size_t i = 0; i < block_count; ++i) {
+    const uintptr_t base = bases[i];
+    if (!base) continue;
+    for (size_t k = 0; k < pages_per_large; ++k) {
+      out.push_back(base + k);
+    }
   }
 }
 
+uint64_t compute_os_reserve_bytes(uint64_t avail_bytes, bool large_sweep) {
+  if (large_sweep) {
+    if (avail_bytes > (8ULL << 30)) return 1024ULL << 20; /* 1 GiB reserve on large-RAM hosts */
+    if (avail_bytes > (2ULL << 30)) return 512ULL << 20;
+    return 256ULL << 20;
+  }
+  if (avail_bytes > (4ULL << 30)) return 512ULL << 20;
+  return 256ULL << 20;
+}
+
+size_t compute_large_sweep_passes(uint64_t avail_bytes, uint64_t reserve_bytes,
+                                  size_t batch_blocks, size_t large_bytes) {
+  const uint64_t batch_bytes =
+      static_cast<uint64_t>(batch_blocks) * static_cast<uint64_t>(large_bytes);
+  if (batch_bytes == 0u || avail_bytes <= reserve_bytes) return 40u;
+  const uint64_t needed = ((avail_bytes - reserve_bytes) + batch_bytes - 1u) / batch_bytes + 4u;
+  return static_cast<size_t>((std::min)((std::max)(needed, uint64_t{40u}), uint64_t{256u}));
+}
+
+std::vector<std::pair<size_t, size_t>>
+collect_unused_page_runs(const std::vector<uintptr_t> &frames, const std::vector<uint8_t> &used) {
+  std::vector<std::pair<size_t, size_t>> runs;
+  const size_t n = (std::min)(frames.size(), used.size());
+  size_t i = 0;
+  while (i < n) {
+    if (used[i] || !frames[i]) {
+      ++i;
+      continue;
+    }
+    size_t j = i + 1u;
+    while (j < n && !used[j] && frames[j]) ++j;
+    runs.emplace_back(i, j - i);
+    i = j;
+  }
+  return runs;
+}
+
+AlignedDmaPool::~AlignedDmaPool() { reset(); }
+
+void AlignedDmaPool::reset() {
+  if (_view) {
+    if (!_frames.empty()) {
+      MapUserPhysicalPages(_view, _frames.size(), nullptr);
+    }
+    VirtualFree(_view, 0, MEM_RELEASE);
+    _view = nullptr;
+  }
+  /* `_frames` always holds expanded individual 4 KiB PFNs (for both 2M-large and 4K-scan
+   * modes), so freeing every non-zero entry releases 100% of locked physical memory. */
+  std::vector<ULONG_PTR> held;
+  held.reserve(_frames.size());
+  for (uintptr_t f : _frames) {
+    if (f) held.push_back(static_cast<ULONG_PTR>(f));
+  }
+  if (!held.empty()) {
+    free_4k_pfns(held.data(), held.size());
+  }
+  _frames.clear();
+  _used.clear();
+  _tentative.clear();
+  _is_large_blocks = false;
+}
+
 bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, std::string &error) {
+  reset();
   if (!enable_lock_memory_privilege()) {
     error = "SeLockMemoryPrivilege is not available: run as SYSTEM, or elevated with "
             "'Lock pages in memory' granted";
     return false;
   }
 
-  constexpr size_t kLargeBytes = 2u * 1024u * 1024u;
-  constexpr size_t kPagesPerLarge = kLargeBytes / kPageBytes; /* 512 */
-  constexpr uint64_t kLargeReserveBytes = 512ULL << 20;
   const ULONG_PTR limit_pfn = below ? static_cast<ULONG_PTR>(below / kPageBytes) : UINTPTR_MAX;
+  const uint64_t avail0 = DmaPool::available_bytes();
 
   /* Preferred Windows 11 path: AllocateUserPhysicalPages2 with MEM_EXTENDED_PARAMETER_NONPAGED_LARGE
    * returns physically contiguous, 2 MiB-aligned blocks even when 4 KiB PFN lists are heavily
-   * fragmented. Each 2 MiB block expands to 512 consecutive 4 KiB PFNs for MapUserPhysicalPages,
-   * while FreeUserPhysicalPages frees by the original 2 MiB base PFN array. */
+   * fragmented. Each 2 MiB block expands to 512 consecutive 4 KiB PFNs for BOTH
+   * MapUserPhysicalPages and FreeUserPhysicalPages. */
   using Alloc2Fn = BOOL(WINAPI *)(HANDLE, PULONG_PTR, PULONG_PTR, PMEM_EXTENDED_PARAMETER, ULONG);
   auto alloc2 = reinterpret_cast<Alloc2Fn>(
       GetModuleHandleW(L"kernelbase.dll")
           ? GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "AllocateUserPhysicalPages2")
           : nullptr);
   if (alloc2 && GetLargePageMinimum() == kLargeBytes && max_pages >= kPagesPerLarge) {
-    const size_t want_blocks = (std::min)(size_t{64}, max_pages / kPagesPerLarge);
-    const size_t min_blocks = (std::max)(size_t{12}, (min_pages + kPagesPerLarge - 1u) / kPagesPerLarge);
+    const size_t want_blocks = (std::min)(size_t{32}, max_pages / kPagesPerLarge);
+    const size_t min_blocks =
+        (std::max)(size_t{12}, (min_pages + kPagesPerLarge - 1u) / kPagesPerLarge);
     constexpr size_t kBatchBlocks = 512u; /* 1 GiB per call */
+    const uint64_t reserve_bytes = compute_os_reserve_bytes(avail0, true);
+    const size_t max_passes =
+        compute_large_sweep_passes(avail0, reserve_bytes, kBatchBlocks, kLargeBytes);
     MEM_EXTENDED_PARAMETER param{};
     param.Type = MemExtendedParameterAttributeFlags;
     param.ULong64 = MEM_EXTENDED_PARAMETER_NONPAGED_LARGE;
 
     std::vector<ULONG_PTR> low_blk, high_blk, batch_blk(kBatchBlocks, 0);
     low_blk.reserve(want_blocks);
-    for (int pass = 0; pass < 40 && low_blk.size() < want_blocks; ++pass) {
+    for (size_t pass = 0; pass < max_passes && low_blk.size() < want_blocks; ++pass) {
       const uint64_t avail = DmaPool::available_bytes();
-      if (avail != 0 && avail <= kLargeReserveBytes) break;
+      if (avail != 0 && avail <= reserve_bytes) break;
       ULONG_PTR ask = kBatchBlocks;
       if (avail != 0) {
-        const size_t budget = static_cast<size_t>((avail - kLargeReserveBytes) / kLargeBytes);
+        const size_t budget = static_cast<size_t>((avail - reserve_bytes) / kLargeBytes);
         if (budget == 0) break;
-        ask = (std::min)(ask, budget);
+        ask = (std::min)(ask, static_cast<ULONG_PTR>(budget));
       }
       if (!alloc2(GetCurrentProcess(), &ask, batch_blk.data(), &param, 1) || ask == 0) break;
       for (ULONG_PTR j = 0; j < ask; ++j) {
@@ -96,42 +195,41 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
       }
     }
     if (!high_blk.empty()) {
-      ULONG_PTR n = high_blk.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, high_blk.data());
+      free_large_block_pfns(high_blk.data(), high_blk.size());
       high_blk.clear();
     }
-    if (low_blk.size() >= min_blocks || (low_blk.size() * kPagesPerLarge >= min_pages && !low_blk.empty() && low_blk.size() >= 12u)) {
+    if (low_blk.size() >= min_blocks ||
+        (low_blk.size() * kPagesPerLarge >= min_pages && !low_blk.empty() && low_blk.size() >= 12u)) {
       std::sort(low_blk.begin(), low_blk.end());
-      _large_pfns.assign(low_blk.begin(), low_blk.end());
       _is_large_blocks = true;
-      _frames.reserve(_large_pfns.size() * kPagesPerLarge);
-      for (uintptr_t base : _large_pfns) {
-        for (size_t k = 0; k < kPagesPerLarge; ++k) _frames.push_back(base + k);
-      }
+      expand_large_block_pfns(reinterpret_cast<const uintptr_t *>(low_blk.data()), low_blk.size(),
+                              kPagesPerLarge, _frames);
       _used.assign(_frames.size(), 0u);
       _view = static_cast<uint8_t *>(
           VirtualAlloc(nullptr, _frames.size() * kPageBytes, MEM_RESERVE | MEM_PHYSICAL,
                        PAGE_READWRITE));
-      if (!_view || !MapUserPhysicalPages(_view, _frames.size(), _frames.data())) {
-        error = "mapping 2 MiB-backed AlignedDmaPool failed (" + std::to_string(GetLastError()) + ")";
+      if (!_view || !MapUserPhysicalPages(_view, _frames.size(),
+                                          reinterpret_cast<PULONG_PTR>(_frames.data()))) {
+        const DWORD gle = GetLastError();
+        reset();
+        error = "mapping 2 MiB-backed AlignedDmaPool failed (" + std::to_string(gle) + ")";
         return false;
       }
       return true;
     }
     if (!low_blk.empty()) {
-      ULONG_PTR n = low_blk.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, low_blk.data());
+      free_large_block_pfns(low_blk.data(), low_blk.size());
       low_blk.clear();
     }
   }
 
   constexpr size_t kMaxBatch = 65536u; /* 256 MiB */
   constexpr size_t kMinBatch = 1024u;  /* 4 MiB */
-  constexpr uint64_t kOsReserveBytes = 256ULL << 20;
+  const uint64_t reserve_bytes = compute_os_reserve_bytes(DmaPool::available_bytes(), false);
 
   std::vector<ULONG_PTR> low;
   std::vector<ULONG_PTR> high;
-  low.reserve((std::min)(max_pages, size_t{524288u}));
+  low.reserve((std::min)(max_pages, size_t{131072u}));
 
   std::vector<ULONG_PTR> batch(kMaxBatch);
   for (int attempt = 0; attempt < 3 && low.size() < min_pages; ++attempt) {
@@ -139,11 +237,11 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
     size_t ask = kMaxBatch;
     while (low.size() < max_pages) {
       const uint64_t avail = DmaPool::available_bytes();
-      if (avail != 0 && avail <= kOsReserveBytes) break;
+      if (avail != 0 && avail <= reserve_bytes) break;
       if (avail != 0) {
-        const size_t budget = static_cast<size_t>((avail - kOsReserveBytes) / kPageBytes);
+        const size_t budget = static_cast<size_t>((avail - reserve_bytes) / kPageBytes);
         if (budget == 0) break;
-        if (ask > budget) ask = (std::max)(kMinBatch, budget);
+        if (ask > budget) ask = budget;
       }
       ULONG_PTR got = ask;
       if (!AllocateUserPhysicalPages(GetCurrentProcess(), &got, batch.data()) || !got) {
@@ -162,8 +260,7 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
       }
     }
     if (!high.empty()) {
-      ULONG_PTR n = high.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, high.data());
+      free_4k_pfns(high.data(), high.size());
       high.clear();
     }
   }
@@ -172,8 +269,7 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
     error = "only " + std::to_string(low.size()) + " lockable 4 KiB pages below limit (" +
             std::to_string(min_pages) + " needed)";
     if (!low.empty()) {
-      ULONG_PTR n = low.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, low.data());
+      free_4k_pfns(low.data(), low.size());
     }
     return false;
   }
@@ -183,8 +279,11 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
   _used.assign(_frames.size(), 0u);
   _view = static_cast<uint8_t *>(
       VirtualAlloc(nullptr, _frames.size() * kPageBytes, MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE));
-  if (!_view || !MapUserPhysicalPages(_view, _frames.size(), _frames.data())) {
-    error = "mapping AlignedDmaPool failed (" + std::to_string(GetLastError()) + ")";
+  if (!_view ||
+      !MapUserPhysicalPages(_view, _frames.size(), reinterpret_cast<PULONG_PTR>(_frames.data()))) {
+    const DWORD gle = GetLastError();
+    reset();
+    error = "mapping AlignedDmaPool failed (" + std::to_string(gle) + ")";
     return false;
   }
   return true;
@@ -193,7 +292,9 @@ bool AlignedDmaPool::init(size_t max_pages, size_t min_pages, uint64_t below, st
 AlignedPoolStats AlignedDmaPool::stats() const {
   AlignedPoolStats s;
   s.backed_by_large_pages = _is_large_blocks;
-  s.pages_locked = _frames.size();
+  for (uintptr_t f : _frames) {
+    if (f) ++s.pages_locked;
+  }
   size_t i = 0;
   while (i < _frames.size()) {
     if (_used[i] || !_frames[i]) {
@@ -330,43 +431,25 @@ void AlignedDmaPool::release_all() {
 
 void AlignedDmaPool::commit_allocations() { _tentative.clear(); }
 
-void AlignedDmaPool::trim_unused() {
-  if (_is_large_blocks) {
-    constexpr size_t kPagesPerLarge = 512u;
-    std::vector<ULONG_PTR> unused_blk;
-    for (size_t b = 0; b < _large_pfns.size(); ++b) {
-      if (!_large_pfns[b]) continue;
-      const size_t base = b * kPagesPerLarge;
-      bool any_used = false;
-      for (size_t k = 0; k < kPagesPerLarge; ++k) {
-        if (_used[base + k]) {
-          any_used = true;
-          break;
-        }
-      }
-      if (any_used) continue;
-      MapUserPhysicalPages(_view + base * kPageBytes, kPagesPerLarge, nullptr);
-      for (size_t k = 0; k < kPagesPerLarge; ++k) _frames[base + k] = 0;
-      unused_blk.push_back(_large_pfns[b]);
-      _large_pfns[b] = 0;
-    }
-    if (!unused_blk.empty()) {
-      ULONG_PTR n = unused_blk.size();
-      FreeUserPhysicalPages(GetCurrentProcess(), &n, unused_blk.data());
-    }
-    return;
-  }
+size_t AlignedDmaPool::trim_unused() {
+  if (!_view || _frames.empty()) return 0u;
+  const auto runs = collect_unused_page_runs(_frames, _used);
+  if (runs.empty()) return 0u;
+  size_t total = 0u;
+  for (const auto &r : runs) total += r.second;
   std::vector<ULONG_PTR> unused;
-  for (size_t i = 0; i < _frames.size(); ++i) {
-    if (_used[i] || !_frames[i]) continue;
-    MapUserPhysicalPages(_view + i * kPageBytes, 1, nullptr);
-    unused.push_back(_frames[i]);
-    _frames[i] = 0;
+  unused.reserve(total);
+  for (const auto &[start, count] : runs) {
+    MapUserPhysicalPages(_view + start * kPageBytes, count, nullptr);
+    for (size_t k = 0; k < count; ++k) {
+      unused.push_back(static_cast<ULONG_PTR>(_frames[start + k]));
+      _frames[start + k] = 0;
+    }
   }
   if (!unused.empty()) {
-    ULONG_PTR n = unused.size();
-    FreeUserPhysicalPages(GetCurrentProcess(), &n, unused.data());
+    free_4k_pfns(unused.data(), unused.size());
   }
+  return unused.size();
 }
 
 } // namespace qca
