@@ -277,6 +277,16 @@ jobs:
             }
           }
           Write-Output "PASS: --dump-radio-launches parity ($($rsOut.Count) lines identical)"
+  # The Explorer menu DLL is otherwise only built by the installer job, which
+  # does not run for pull requests. Same flags, plus its offline checks.
+  shellext:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Explorer menu DLL and run its offline checks
+        shell: pwsh
+        run: .\scripts\test-shellext.ps1
   rtw89:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025
