@@ -1,7 +1,7 @@
 /* .nekotheme v3 skin for the framed manga themes ("ink", "comic"), the
    WebView2 counterpart of SkinManga.xaml: crisp ink outlines (SkinLine), a
-   solid ink step under raised surfaces with no blurred shadows, a 3 px colour
-   stripe, halftone corners, a 3 px bar under the chosen tab and an
+   solid ink step under raised surfaces with no blurred shadows,
+   halftone corners, a 3 px bar under the chosen tab and an
    ink-filled segment. Sandbox rules: only .nd-* classes, :root and --nd-*
    tokens; no imports and no external resources. Steps follow data-skin-step so framed packs
    that turn skinStep off keep flat outlines. */
@@ -48,23 +48,7 @@
   box-shadow: none;
 }
 
-/* ------------------------------------------------------------------ colour stripe & halftone */
-
-.nd-stripe {
-  height: 3px;
-  background: var(--nd-stripe);
-  border-bottom: var(--nd-skin-line, 1.5px) solid var(--nd-frame);
-}
-
-/* Dialogs carry the stripe along their top edge instead of the accent bar. */
-.nd-dialog::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  z-index: 1;
-  height: 3px;
-  background: var(--nd-stripe);
-}
+/* ------------------------------------------------------------------ halftone */
 
 .nd-halftone {
   background: var(--nd-halftone);

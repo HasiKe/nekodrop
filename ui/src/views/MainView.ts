@@ -238,7 +238,6 @@ export class MainView {
         h('span.nd-title-sep.nd-win-caption'),
         this.closeButton,
       ),
-      h('div.nd-stripe'),
     );
 
     // ---- update bar + plugin bars

@@ -103,7 +103,6 @@ pub struct NativeThemeTokens {
     pub tray_open_bg: RgbaColor,
     pub float_pill_bg: RgbaColor,
     pub float_card_bg: RgbaColor,
-    pub stripe: RgbaColor,
 
     // Geometry
     pub popup_radius: f32,
@@ -249,7 +248,6 @@ impl NativeThemeTokens {
             tray_open_bg: card,
             float_pill_bg: dialog_surface,
             float_card_bg: window,
-            stripe: RgbaColor::rgba(0, 0, 0, 0),
             popup_radius: 10.0,
             menu_item_radius: 5.0,
             card_radius: 8.0,
@@ -346,7 +344,6 @@ impl NativeThemeTokens {
         t.tray_open_bg = t.accent_subtle;
         t.float_pill_bg = t.mica_solid;
         t.float_card_bg = t.window;
-        t.stripe = RgbaColor::from_argb(0xFF111111);
         t.popup_radius = 10.0;
         t.menu_item_radius = 6.0;
         t.card_radius = 10.0;

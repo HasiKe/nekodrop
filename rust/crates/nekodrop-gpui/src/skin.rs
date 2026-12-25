@@ -246,7 +246,6 @@ struct Palette {
     line: [f32; 4],
     radius: f32,
     button_radius: f32,
-    stripe: [(f32, u32); 8],
     accent: u32,
     on: u32,
     subtle: u32,
@@ -340,15 +339,6 @@ impl Palette {
                 }
             }
         }
-        let mut stripe = [(1., color("Stripe", accent)); 8];
-        if let Some(stops) = t["colors"]["Stripe"]["stops"].as_array() {
-            for (slot, stop) in stripe.iter_mut().zip(stops) {
-                *slot = (
-                    stop["end"].as_f64().unwrap_or(1.) as f32,
-                    hex(&stop["color"], bg).unwrap_or(accent),
-                );
-            }
-        }
         let radius = |key: &str, default: f64| {
             t["geometry"][key]
                 .as_f64()
@@ -361,7 +351,6 @@ impl Palette {
             mac: t["chrome"]["titleBar"] == "macos",
             framed,
             line,
-            stripe,
             frame: color("Frame", color("BorderStrong", ink)),
             radius: radius("cardRadius", 11.),
             button_radius: radius("buttonRadius", 7.),
@@ -555,20 +544,6 @@ pub fn card(d: Div) -> Div {
             .border_b(px(p.line[3]))
     })
 }
-pub fn stripe_at(mut d: Div, width: f32, y: f32) -> Div {
-    if let Some(p) = CURRENT.get().filter(|p| p.framed) {
-        let mut start = 0.;
-        for (end, color) in p.stripe {
-            let right = (end.clamp(0., 1.) * width).round();
-            if right > start {
-                d = d.child(at(start, y, right - start, 3.).bg(gpui::rgb(color)));
-                start = right;
-            }
-        }
-    }
-    d
-}
-
 fn text_width(t: &str, size: f32) -> f32 {
     t.chars()
         .map(|c| if (c as u32) >= 0x2E80 { size } else { 0.55 * size })

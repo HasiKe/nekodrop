@@ -76,7 +76,6 @@
       "spacing": 6,
       "radius": 1
     },
-    "Stripe": "#111111",
     "WarnPillBg": "@WarnBg",
     "WarnPillFg": "@Warn",
     "WarnIconBg": "@WarnBg",

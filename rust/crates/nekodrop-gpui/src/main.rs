@@ -674,7 +674,6 @@ impl Render for Ui {
                 }
             }
         }
-        let root = skin::stripe_at(root,width,if bottom_header{header_y}else{37.});
         let content = match self.page {
             Main => self.workspace(root,width,height,w,cx),
             Send => self.main_view(root, 440., height, w, cx),
