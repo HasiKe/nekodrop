@@ -5,13 +5,13 @@
 
 //! Windows WinRT BLE Active Scan worker for MTA v1 discovery and v2 deduplication.
 
-use crate::advert_health::AdvertHealth;
+use nekodrop_transfer::adverts::AdvertHealth;
 use crate::ble_peripheral::BlePeripheral;
 use crate::crypto::{
     generate_random_psk, generate_random_ssid, sender_id, BleSecurity, DeviceInfo, P2pInfo,
     CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
 };
-use crate::offer_resend::{OfferResend, Step};
+use crate::offer_resend::{deliver, OfferResend};
 use crate::protocol::{
     is_v2_adv_service_data, parse_service_data_16, MtaV1Accumulator, MtaV1Sighting, RawBleFrame,
     UUID_CHAR_9896_U128, UUID_CHAR_9897_U128, UUID_CHAR_9954_U128, UUID_SVC_9955_U128,
@@ -1246,29 +1246,17 @@ fn run_send_job(
     send_event(&id, "asking", json!({"total": total_size}));
     // A phone may only remember our id on first contact. Offer the same group
     // again until it joins, then let go of Bluetooth.
-    let mut resend = OfferResend::new(Instant::now());
-    let mut gatt_session = Some(gatt_session);
     let joined = Arc::new(AtomicBool::new(false));
-    let outcome = server.wait_outcome_with(&cancel, Duration::from_secs(120), || {
-        if ap.phone_joined() || server.contacted() {
-            joined.store(true, Ordering::Release);
-        }
-        match resend.next(Instant::now(), joined.load(Ordering::Acquire)) {
-            Step::Wait => {}
-            Step::Resend(attempt) => {
-                if let Some(gatt) = &gatt_session {
-                    gatt.offer_again(offer.clone(), attempt, &joined);
-                }
-            }
-            Step::Release => drop(gatt_session.take()),
-        }
-    });
-    // Nothing may be written once the group is gone.
-    let reached = joined.swap(true, Ordering::AcqRel);
-    if !reached && matches!(outcome, SendOutcome::Failed(_)) {
-        eprintln!("mtav1: the phone never joined the Wi-Fi Direct group");
-    }
-    outcome
+    deliver(
+        &server,
+        &cancel,
+        Duration::from_secs(120),
+        OfferResend::new(Instant::now()),
+        &joined,
+        || ap.phone_joined(),
+        gatt_session,
+        |gatt, attempt| gatt.offer_again(offer.clone(), attempt, &joined),
+    )
 }
 
 fn emit_peer(
@@ -1785,3 +1773,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "fake_phone.rs"]
+mod fake_phone;

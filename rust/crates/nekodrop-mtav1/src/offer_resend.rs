@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! When to hand the group credentials to the phone again.
 
+use crate::transfer::{SendOutcome, SenderServer};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(8);
@@ -18,6 +20,7 @@ pub enum Step {
 /// Runs from the first credential write until the phone joins the group.
 /// A phone that knows this PC joins within two seconds, before any resend.
 pub struct OfferResend {
+    interval: Duration,
     last: Instant,
     sent: u8,
     released: bool,
@@ -25,14 +28,18 @@ pub struct OfferResend {
 
 impl OfferResend {
     pub fn new(first_write: Instant) -> Self {
-        Self { last: first_write, sent: 0, released: false }
+        Self::every(INTERVAL, first_write)
+    }
+
+    pub fn every(interval: Duration, first_write: Instant) -> Self {
+        Self { interval, last: first_write, sent: 0, released: false }
     }
 
     pub fn next(&mut self, now: Instant, joined: bool) -> Step {
         if self.released {
             return Step::Wait;
         }
-        let due = now.saturating_duration_since(self.last) >= INTERVAL;
+        let due = now.saturating_duration_since(self.last) >= self.interval;
         if joined || (due && self.sent >= MAX_RESENDS) {
             self.released = true;
             return Step::Release;
@@ -44,6 +51,42 @@ impl OfferResend {
         self.sent += 1;
         Step::Resend(self.sent)
     }
+}
+
+/// Wait for the transfer. Until the phone joins, `offer_again` writes the
+/// credentials over `link`, which is dropped as soon as it is not needed.
+#[allow(clippy::too_many_arguments)]
+pub fn deliver<L>(
+    server: &SenderServer,
+    cancel: &AtomicBool,
+    idle_timeout: Duration,
+    mut resend: OfferResend,
+    joined: &AtomicBool,
+    phone_joined: impl Fn() -> bool,
+    link: L,
+    offer_again: impl Fn(&L, u8),
+) -> SendOutcome {
+    let mut link = Some(link);
+    let outcome = server.wait_outcome_with(cancel, idle_timeout, || {
+        if phone_joined() || server.contacted() {
+            joined.store(true, Ordering::Release);
+        }
+        match resend.next(Instant::now(), joined.load(Ordering::Acquire)) {
+            Step::Wait => {}
+            Step::Resend(attempt) => {
+                if let Some(link) = &link {
+                    offer_again(link, attempt);
+                }
+            }
+            Step::Release => drop(link.take()),
+        }
+    });
+    // Nothing may be written once the group is gone.
+    let reached = joined.swap(true, Ordering::AcqRel);
+    if !reached && matches!(outcome, SendOutcome::Failed(_)) {
+        eprintln!("mtav1: the phone never joined the Wi-Fi Direct group");
+    }
+    outcome
 }
 
 #[cfg(test)]

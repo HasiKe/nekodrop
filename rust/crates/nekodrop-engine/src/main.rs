@@ -142,4 +142,32 @@ mod tests {
         );
         assert_eq!(applet_from_argv0(Some("nekodrop-engine.exe")), None);
     }
+
+    /// All selftests at the same moment, in one process. LocalSend, Quick Share
+    /// and both MTA versions send real files to a second peer on this machine;
+    /// AirDrop checks its TLS channel and Xiaomi its keys. No radio is involved.
+    #[test]
+    fn all_protocols_pass_their_selftests_at_the_same_time() {
+        const APPLETS: [&str; 6] = ["airdrop", "localsend", "quickshare", "mta", "mtav1", "xiaomi"];
+        for round in 0..3 {
+            let start = std::sync::Barrier::new(APPLETS.len());
+            let failed: Vec<&str> = std::thread::scope(|scope| {
+                APPLETS
+                    .map(|applet| {
+                        let start = &start;
+                        let run = scope.spawn(move || {
+                            start.wait();
+                            dispatch(applet, vec!["--selftest".into()])
+                        });
+                        (applet, run)
+                    })
+                    .into_iter()
+                    .filter_map(|(applet, run)| {
+                        (run.join().ok().flatten() != Some(ExitCode::SUCCESS)).then_some(applet)
+                    })
+                    .collect()
+            });
+            assert!(failed.is_empty(), "round {round}: {failed:?}");
+        }
+    }
 }

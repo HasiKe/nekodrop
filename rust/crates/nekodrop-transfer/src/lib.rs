@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Shared transfer primitives for NekoDrop protocols.
+pub mod adverts;
 pub mod atomic;
 pub mod disk;
 pub mod media;

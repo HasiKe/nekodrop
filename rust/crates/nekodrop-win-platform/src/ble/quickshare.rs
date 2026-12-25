@@ -6,7 +6,7 @@
 
 use crate::ble::{format_mac, parse_mac};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use nekodrop_transfer::restart_gate::RestartGate;
+use nekodrop_transfer::adverts::QuickShareAdvert;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -420,23 +420,6 @@ impl Drop for QuickShareBleHandle {
         self.stop();
         let _ = &self.rt_handle;
     }
-}
-
-/// Whether to start the `0xFEF3` GATT advert now. `down`: it was never started
-/// or was stopped, which is not a contest with anyone.
-fn start_gatt_advert(
-    gate: &mut RestartGate,
-    now: Instant,
-    shared_air: bool,
-    down: bool,
-    aborted: bool,
-) -> bool {
-    let paced = gate.observe(now, aborted);
-    down || (aborted && (paced || !shared_air))
-}
-
-fn gatt_advert_gate() -> RestartGate {
-    RestartGate::new(Duration::ZERO, Duration::from_secs(10), Duration::from_secs(60))
 }
 
 /// Starts the Quick Share BLE/GATT/RFCOMM + `127.0.0.1` loopback proxy subsystem.
@@ -883,7 +866,7 @@ mod win {
         let handles = Arc::new(Mutex::new(RadioHandles::default()));
         let gatt_cooldowns = Arc::new(Mutex::new(HashMap::<String, Instant>::new()));
         let gatt_inflight = Arc::new(Mutex::new(HashSet::<u32>::new()));
-        let advert_gate = Arc::new(Mutex::new(gatt_advert_gate()));
+        let advert_gate = Arc::new(Mutex::new(QuickShareAdvert::new()));
         let gatt_sem = Arc::new(tokio::sync::Semaphore::new(2));
         let rt_handle = tokio::runtime::Handle::current();
 
@@ -1334,8 +1317,7 @@ mod win {
                                 let aborted = st == GattServiceProviderAdvertisementStatus::Aborted;
                                 let down = st == GattServiceProviderAdvertisementStatus::Created
                                     || st == GattServiceProviderAdvertisementStatus::Stopped;
-                                if start_gatt_advert(
-                                    &mut gate_c.lock().unwrap(),
+                                if gate_c.lock().unwrap().start_now(
                                     Instant::now(),
                                     shared_air,
                                     down,
@@ -1531,31 +1513,6 @@ mod tests {
         assert!(!should_fetch_gatt_slots(true, true));
         assert!(should_fetch_gatt_slots(true, false));
         assert!(should_fetch_gatt_slots(false, true));
-    }
-
-    #[test]
-    fn an_aborted_advert_backs_off_only_next_to_mta() {
-        let starts = |shared| {
-            let mut gate = gatt_advert_gate();
-            let t0 = Instant::now();
-            (0..24)
-                .map(|tick| tick * 5)
-                .filter(|s| {
-                    let now = t0 + Duration::from_secs(*s);
-                    start_gatt_advert(&mut gate, now, shared, false, true)
-                })
-                .collect::<Vec<u64>>()
-        };
-        // MTA off: every 5 s tick, as before.
-        assert_eq!(starts(false), (0..24).map(|t| t * 5).collect::<Vec<u64>>());
-        assert_eq!(starts(true), [0, 10, 30, 70]);
-
-        // A first start is never delayed, and a running advert is left alone.
-        let (mut gate, now) = (gatt_advert_gate(), Instant::now());
-        for shared in [false, true] {
-            assert!(start_gatt_advert(&mut gate, now, shared, true, false));
-            assert!(!start_gatt_advert(&mut gate, now, shared, false, false));
-        }
     }
 
     #[test]

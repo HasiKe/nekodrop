@@ -20,7 +20,7 @@ use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothError};
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
 
-use crate::advert_health::{AdvertHealth, Recovery, ADVERTISERS};
+use nekodrop_transfer::adverts::{AdvertHealth, Recovery, ADVERTISERS};
 use crate::crypto::{
     BleSecurity, DeviceInfo, P2pInfo, CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
 };

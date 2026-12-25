@@ -7,8 +7,6 @@
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[cfg(any(windows, test))]
-mod advert_health;
 #[cfg(windows)]
 mod ble_peripheral;
 #[cfg(windows)]

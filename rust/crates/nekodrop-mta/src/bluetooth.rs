@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
-use nekodrop_transfer::restart_gate::RestartGate;
+use nekodrop_transfer::adverts::mta_v2_gate;
 use protocol::{LinkKey, Session};
 use std::{
     collections::HashMap,
@@ -475,11 +475,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
     let (mut looking, mut visible, mut paused) = (false, false, false);
     let mut retry = Instant::now();
     let mut health_check = Instant::now();
-    let mut advert_gate = RestartGate::new(
-        Duration::from_secs(4),
-        Duration::from_secs(8),
-        Duration::from_secs(60),
-    );
+    let mut advert_gate = mta_v2_gate();
     loop {
         let now = Instant::now();
         // WinRT can retain an aborted watcher/provider after Bluetooth recovers.
