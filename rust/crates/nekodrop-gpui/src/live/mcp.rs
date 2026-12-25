@@ -229,7 +229,7 @@ impl Access {
         };
         if let Some(
             op @ ("set_speed_display" | "undo" | "trial_start" | "channel_trial" | "trial_stop"
-            | "repair_discovery" | "save_report"),
+            | "repair_discovery" | "save_report" | "theme_apply" | "theme_select"),
         ) = req["name"].as_str()
         {
             if self.audit.len() == 32 {
@@ -269,6 +269,13 @@ impl Access {
                 &s.wifi,
             )),
             "access" => Ok(json!({"write":write})),
+            "theme_list" | "theme_get" | "theme_check" | "theme_apply" | "theme_select" => {
+                let done = d.theme_tool(action, args)?;
+                if matches!(action, "theme_apply" | "theme_select") {
+                    s.mcp.changes += 1;
+                }
+                Ok(done)
+            }
             "overview" | "diagnostics" | "save_report" => {
                 if !args.as_object().is_some_and(|a| a.is_empty()) {
                     return Err("invalid_request");
@@ -443,15 +450,15 @@ fn authorize(name: &str, on: bool, write: bool) -> Result<(), &'static str> {
     }
     match name {
         "overview" | "diagnostics" | "access" | "audit" | "history_query" | "log_query" | "buffer_status"
-        | "profile_export" => Ok(()),
+        | "profile_export" | "theme_list" | "theme_get" | "theme_check" => Ok(()),
         "channel_trial" | "buffer_trial" | "repair_discovery" | "set_speed_display" | "undo"
-        | "trial_start" | "trial_stop" | "save_report"
+        | "trial_start" | "trial_stop" | "save_report" | "theme_apply" | "theme_select"
             if write =>
         {
             Ok(())
         }
         "channel_trial" | "buffer_trial" | "repair_discovery" | "set_speed_display" | "undo"
-        | "trial_start" | "trial_stop" | "save_report" => Err("read_only"),
+        | "trial_start" | "trial_stop" | "save_report" | "theme_apply" | "theme_select" => Err("read_only"),
         _ => Err("unknown_action"),
     }
 }

@@ -276,7 +276,7 @@ impl Ui {
             let title=L::t(key);
             let width=forms::grid(pages::measure_text(cx,&title,12.,FontWeight::SEMIBOLD)+24.).max(56.);
             if x+width>536. { x=16.;y+=36.; }
-            let item=at(x,y,width,28.).rounded(px(6.))
+            let item=at(x,y,width,28.).shape(Part::Chip, 6.)
                 .when(active,|d|strong(d.bg(rgb(TINT))))
                 .when(!active,|d|d.hover(|s|s.bg(rgb(PANEL))))
                 .child(center(width/2.,14.,width,title,12.,if active{TEAL}else{SUB}));

@@ -281,10 +281,10 @@ impl Ui {
             .left(px(16.))
             .top(px(top))
             .w(px(520.))
-            .rounded(px(skin::card_radius(11.)))
             .bg(material::surface(CARD))
             .border_1()
             .border_color(rgb(EDGE))
+            .shape(Part::Card, skin::card_radius(11.))
             .child(strong(txt(14., 22., title_w, title, 13., INK)));
         let mut bx = 22. + title_w;
         for badge in &badges {

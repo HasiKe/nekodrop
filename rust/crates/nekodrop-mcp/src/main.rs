@@ -44,6 +44,11 @@ const PROMPTS: &[(&str, &str, &str)] = &[
         include_str!("../../../../.agents/skills/add-wifi-card/references/field-testing.md"),
     ),
     (
+        "create-theme",
+        "Make or change a theme: colours, shapes, icons, pictures, radar, font and motion",
+        include_str!("../../../../docs/wiki/Theme-Guide-en.md"),
+    ),
+    (
         "report-regression",
         "Analyze a problem, share a report or prepare a GitHub submission",
         include_str!("report.md"),
@@ -100,6 +105,12 @@ fn host(name: &str, args: &Value) -> Result<Value, &'static str> {
             Some("invalid_buffer") => "Use integers within the worker's buffer_status limits.",
             Some("busy") => "Wait for transfers and radio changes to finish.",
             Some("gap") => "Telemetry gap: repeat baseline.",
+            Some("themes_off") => "Install the Themes module in nekodrop first.",
+            Some("unknown_theme") => "No theme with this id. Read theme_list.",
+            Some("theme_id") => "Give the theme its own id: letters, digits, - or _, and not a built-in id.",
+            Some("theme_taken") => "This id belongs to a theme that was not made here. Use another id.",
+            Some("theme_too_large") => "This theme is too large to read here.",
+            Some("invalid_theme") => "Send the theme as a JSON object. Run theme_check for the reason.",
             Some("nothing_to_undo") => "No recent change.",
             Some("configuration_changed") => "Setting changed since last edit.",
             _ => "Request rejected or not verified. Read overview again.",
@@ -197,6 +208,13 @@ fn tools() -> Value {
         json!({}),
         false,
     );
+    let theme = json!({"theme":{"type":"object","description":"A complete theme.json. Everything except id is optional."}});
+    let theme_id = json!({"id":{"type":"string","maxLength":64}});
+    add("theme_list","List themes and the current one.",json!({}),false);
+    add("theme_get","Read one theme's manifest and the names of its files. Start from this when changing a theme.",theme_id.clone(),false);
+    add("theme_check","Check a theme without saving. Lists fields that would be skipped and text contrast. Advice only.",theme.clone(),false);
+    add("theme_apply","Save a theme made here and switch to it, so the user sees it at once. Read workflow create-theme first. Pictures can be drawn as text in images. Returns the previous id.",theme,true);
+    add("theme_select","Switch to an installed theme by id. Also undoes theme_apply with its previous id.",theme_id,true);
     let protocol = json!({"type":"string","enum":["airdrop", "localsend", "quickshare", "mta", "xiaomi", "xiaomi-lyra", "huaweishare"]});
     add("buffer_status","Read negotiated limits and actual active worker settings (KiB or lane count); socketBytes is the last AirDrop TCP readback.",json!({"protocol":protocol}),false);
     add("buffer_trial","Patch one or more bounded values (KiB or Lyra lane counts) for 120 s. Call buffer_status before and after. New connections/files use the values. Save in the native page.",json!({"protocol":protocol,"values":{"type":"object","minProperties":1,"additionalProperties":{"type":"integer","minimum":1,"maximum":8192}}}),true);

@@ -85,6 +85,7 @@ fn fallback_char_width(ch: char, size: f32) -> f32 {
 /// does not expose per character, so those codepoints use an em-width
 /// estimate instead.
 pub(super) fn measure_text(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
+    let size = size * parts::text_scale();
     let ts = cx.text_system();
     let mut font = font(ui_face());
     font.weight = weight;
@@ -260,7 +261,7 @@ impl Ui {
         at(x - 7., top, width + 9., height)
             .occlude()
             .cursor_pointer()
-            .child(at(7., offset + 2., width - 1., thumb - 4.).rounded_full().bg(rgb(color)))
+            .child(at(7., offset + 2., width - 1., thumb - 4.).shape(Part::Progress, parts::ROUND).bg(rgb(color)))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
                 let y = f32::from(e.position.y);
@@ -505,7 +506,7 @@ impl Ui {
         let x=motion::slide(win,cx,"history-x",target,self.still);
         let width=motion::slide(win,cx,"history-width",widths[self.tab],self.still);
         d=d.child(panel(16.,54.,total,32.,8.,CARD))
-            .child(at(x,58.,width,24.).rounded(px(6.)).bg(rgb(TINT)))
+            .child(at(x,58.,width,24.).shape(Part::Chip, 6.).bg(rgb(TINT)))
             .child(self.field(28.+total,54.,476.-total,32.,field_hint("hist.search"),cx))
             .child(at(0.,99.,520.,1.).bg(rgb(EDGE)));
         let mut filter_x=20.;
@@ -513,7 +514,7 @@ impl Ui {
             let w=widths[i];
             d = d.child(click(
                 at(filter_x, 58., w, 24.)
-                    .rounded(px(6.))
+                    .shape(Part::Chip, 6.)
                     .when(self.tab == i, |s| {
                         s.font_weight(FontWeight::SEMIBOLD)
                     })
@@ -763,13 +764,13 @@ impl Ui {
         };
         let selected = choices.iter().position(|(c, _)| c == current).unwrap_or(0);
         let mut menu = panel(520. - width, y, width, h, 6., CARD)
-            .shadow(motion::popup_shadow(1.))
+            .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
             .occlude()
             .id(("settings-menu", which as usize))
             .overflow_y_scroll();
         for (i, (code, name)) in choices.into_iter().enumerate() {
             let sel = i == selected;
-            let mut row = at(4., 4. + i as f32 * 28., width - 8., 28.).rounded(px(5.));
+            let mut row = at(4., 4. + i as f32 * 28., width - 8., 28.).shape(Part::Chip, 5.);
             if sel {
                 row = row.bg(rgb(TINT));
             } else {
@@ -808,13 +809,14 @@ struct Thumb { on:bool, still:bool }
 impl RenderOnce for Thumb {
     fn render(self,w:&mut Window,cx:&mut App)->impl IntoElement{
         let t=motion::slide(w,cx,"switch-position",if self.on{1.}else{0.},self.still);
-        at(3.+17.*t,3.,12.,12.).rounded_full()
+        at(3.+17.*t,3.,12.,12.).shape(Part::Thumb,parts::ROUND)
             .bg(rgb(if self.on{ON_ACCENT}else{SUB}))
     }
 }
 pub(super) fn toggle(x:f32,y:f32,on:bool,still:bool)->Div{
-    panel(x,y,38.,20.,10.,if on{TEAL}else{CARD})
+    slab(x,y,38.,20.,if on{TEAL}else{CARD})
         .border_color(rgb(if on{TEAL}else{EDGE}))
+        .shape(Part::Toggle,10.)
         .child(Thumb{on,still})
 }
 

@@ -387,7 +387,7 @@ impl Render for Pairing {
             .child(
                 at(16., 14., 64., 20.)
                     .bg(rgb(0xfff0e5))
-                    .rounded(px(5.))
+                    .shape(Part::Chip, 5.)
                     .flex()
                     .items_center()
                     .justify_center()

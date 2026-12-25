@@ -210,7 +210,7 @@ fn row(text: String, accent: bool) -> Div {
         .flex()
         .items_center()
         .px(px(8.))
-        .rounded(px(6.))
+        .shape(Part::Chip, 6.)
         .when(accent, |d| d.bg(rgb(TINT)))
         .hover(|d| d.bg(rgb(TINT)))
         .child(
@@ -617,7 +617,7 @@ impl Ui {
             CARD,
         )
         .occlude()
-        .shadow(motion::popup_shadow(1.))
+        .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
         .child(strong(txt(16., 23., width - 66., title, 14., INK)))
         .child(click(
             at(width - 44., 6., 34., 34.).child(txt(10., 16., 23., "×", 18., SUB)),

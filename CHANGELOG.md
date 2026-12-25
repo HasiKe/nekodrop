@@ -10,10 +10,18 @@
 
 ### 中文
 
+- **主题几乎什么都能换**：除了颜色，现在还能换形状、边框、阴影、像素阶梯角、雷达样式、所有图标、窗口和雷达背景、中心图、头像框、字体和动画。没写的地方用默认样子，写错一项只跳过那一项。
+- **自定义素材**：在 设置 → 常规 点一项、选一张图片就能换，可以单独恢复，也可以导出成 `.nekotheme` 分享。
+- **让 AI 做主题**：AI 助手 (MCP) 可以查看、检查、应用主题，也能换回原来的主题。写法见 [主题制作指南](https://github.com/zheznanohana/nekodrop/wiki/Theme-Guide)。
+- 去掉了主题里标题栏下方的彩色条。
 - **装有 Radmin VPN 的电脑**（#753）：Radmin VPN 的虚拟网卡不再被当成有线网络，「上网和 AirDrop 同时用」模式下开机会正常自动连接 Wi-Fi。感谢 [@Shigz007](https://github.com/Shigz007)。
 
 ### English
 
+- **Themes can change almost everything**: shapes, outlines, shadows, pixel corners, radar style, every icon, window and radar backgrounds, centre pictures, avatar frames, font and motion, as well as colours. Anything left out keeps its default look, and a wrong field is skipped on its own.
+- **Custom art**: in Settings → General, click an item and pick a picture. Reset items one by one, or export a `.nekotheme` to share.
+- **Themes with an AI assistant**: the MCP server can list, check and apply themes, and go back to the previous one. See the [theme guide](https://github.com/zheznanohana/nekodrop/wiki/Theme-Guide-en).
+- Removed the coloured strip under the title bar from themes.
 - **PCs with Radmin VPN** (#753): Its virtual adapter no longer counts as a wired connection, so Wi-Fi connects by itself at startup with Wi-Fi and AirDrop together. Thanks to [@Shigz007](https://github.com/Shigz007).
 
 ---

@@ -26,7 +26,7 @@ pub(super) fn discover(folder: &Path) -> Vec<Value> {
     let mut custom = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for path in files(folder) {
-        let Ok(mut t) = packs::validate(&path) else {
+        let Ok(mut t) = packs::load(&path) else {
             continue;
         };
         if !seen.insert(crate::skin::id(&t).to_ascii_lowercase()) {
@@ -57,6 +57,17 @@ pub(super) fn discover(folder: &Path) -> Vec<Value> {
                         | "brandMark"
                         | "skinStep"
                         | "shadowScale"
+                        | "shape"
+                        | "radar"
+                        | "art"
+                        | "icons"
+                        | "iconScale"
+                        | "images"
+                        | "text"
+                        | "motion"
+                        | "editable"
+                        | "_source"
+                        | "_warnings"
                 )
             });
         }
@@ -123,6 +134,99 @@ impl Desktop {
             Vec::new()
         }
     }
+    /// Theme authoring for the assistant. It reaches theme files and nothing else.
+    pub(super) fn theme_tool(&self, name: &str, args: &Value) -> Result<Value, &'static str> {
+        if !self.themes_enabled() {
+            return Err("themes_off");
+        }
+        let folder = self.theme_folder();
+        let find = |id: &str| {
+            self.themes()
+                .into_iter()
+                .find(|t| crate::skin::id(t).eq_ignore_ascii_case(id))
+                .ok_or("unknown_theme")
+        };
+        let accent = || self.core.settings().map(|s| s.accent).map_err(|_| "settings_unavailable");
+        let select = |id: &str| {
+            self.core.update_settings(&json!({"Accent":id})).map_err(|_| "save_failed")
+        };
+        match name {
+            "theme_list" => Ok(json!({"current":accent()?,"themes":self.themes().iter().map(|t| {
+                json!({"id":t["id"],"name":t["name"],"installed":t["_custom"] == true,"editable":t["editable"] == true})
+            }).collect::<Vec<_>>()})),
+            "theme_get" => {
+                let t = find(args["id"].as_str().ok_or("invalid_request")?)?;
+                let mut files = t["_source"]
+                    .as_str()
+                    .map(|p| packs::resources(Path::new(p)))
+                    .unwrap_or_default();
+                let mut manifest = match files.remove("theme.json") {
+                    Some(raw) => serde_json::from_slice(raw.strip_prefix(&[239, 187, 191]).unwrap_or(&raw))
+                        .map_err(|_| "unknown_theme")?,
+                    None => t,
+                };
+                if let Some(obj) = manifest.as_object_mut() {
+                    obj.retain(|k, _| !k.starts_with('_'));
+                }
+                let mut names: Vec<_> = files.into_keys().collect();
+                names.sort();
+                let reply = json!({"theme":manifest,"files":names});
+                if reply.to_string().len() > 60_000 { Err("theme_too_large") } else { Ok(reply) }
+            }
+            "theme_check" => {
+                let bytes = serde_json::to_vec(&args["theme"]).map_err(|_| "invalid_request")?;
+                match packs::check(&bytes) {
+                    Ok(t) => {
+                        let mut notes: Vec<Value> = t["_warnings"].as_array().cloned().unwrap_or_default();
+                        notes.extend(crate::parts::lint(&t).into_iter().map(Value::from));
+                        Ok(json!({"usable":true,"notes":notes,"contrast":crate::skin::contrast(&t),
+                            "about":"Notes name fields that will be skipped. Contrast is advice. Neither stops the theme."}))
+                    }
+                    Err(e) => Ok(json!({"usable":false,"reason":e})),
+                }
+            }
+            "theme_apply" => {
+                let mut t = args["theme"].clone();
+                if !t.is_object() {
+                    return Err("invalid_theme");
+                }
+                let id = t["id"].as_str().filter(|id| packs::allowed(id)).ok_or("theme_id")?.to_owned();
+                let old = find(&id).ok();
+                // Only a theme made here may be rewritten here.
+                if old.as_ref().is_some_and(|o| o["editable"] != true) {
+                    return Err("theme_taken");
+                }
+                t["editable"] = json!(true);
+                if t["schemaVersion"].is_null() {
+                    t["schemaVersion"] = json!(3);
+                }
+                let previous = accent()?;
+                fs::create_dir_all(&folder).map_err(|_| "save_failed")?;
+                let tmp = tempfile::tempdir().map_err(|_| "save_failed")?;
+                let pack = tmp.path().join("edit.nekotheme");
+                // Pictures the user imported stay with the theme.
+                let files = old
+                    .and_then(|o| o["_source"].as_str().map(|p| packs::resources(Path::new(p))))
+                    .unwrap_or_default();
+                theme_edit::save(&t, files, &pack).map_err(|_| "save_failed")?;
+                let checked = packs::validate(&pack).map_err(|_| "invalid_theme")?;
+                install(&folder, &pack, None).map_err(|_| "save_failed")?;
+                select(&id)?;
+                let mut notes: Vec<Value> = checked["_warnings"].as_array().cloned().unwrap_or_default();
+                notes.extend(crate::parts::lint(&t).into_iter().map(Value::from));
+                Ok(json!({"applied":id,"previous":previous,"notes":notes,"verified":accent()? == id,
+                    "undo":"theme_select with the previous id"}))
+            }
+            "theme_select" => {
+                let id = args["id"].as_str().ok_or("invalid_request")?;
+                let t = find(id)?;
+                let previous = accent()?;
+                select(crate::skin::id(&t))?;
+                Ok(json!({"applied":t["id"],"previous":previous,"verified":accent()? == crate::skin::id(&t)}))
+            }
+            _ => Err("unknown_action"),
+        }
+    }
     pub(super) async fn theme_action(&self, name: &str, args: &Value) -> Reply {
         let folder = self.theme_folder();
         if !self.themes_enabled() {
@@ -178,6 +282,52 @@ impl Desktop {
                     return Ok(Value::Null);
                 };
                 install(&folder, f.path(), None)?
+            }
+            "theme_asset" => {
+                // Settings may be showing a theme that has not been saved yet.
+                let accent = match args["theme"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => self.core.settings().map_err(err)?.accent,
+                };
+                let current = self
+                    .themes()
+                    .into_iter()
+                    .find(|t| crate::skin::id(t).eq_ignore_ascii_case(&accent))
+                    .ok_or_else(|| L::t("theme.err.notFound"))?;
+                let slot = args["slot"].as_str().ok_or_else(|| L::t("theme.err.missingFile"))?;
+                fs::create_dir_all(&folder).map_err(err)?;
+                let tmp = tempfile::tempdir().map_err(err)?;
+                let pack = theme_edit::change(
+                    &folder,
+                    &current,
+                    slot,
+                    args["path"].as_str().map(Path::new),
+                    &tmp.path().join("edit.nekotheme"),
+                )?;
+                install(&folder, &pack, None)?
+            }
+            "theme_export" => {
+                // Settings may be showing a theme that has not been saved yet.
+                let accent = match args["theme"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => self.core.settings().map_err(err)?.accent,
+                };
+                let themes = self.themes();
+                let source = themes
+                    .iter()
+                    .find(|t| crate::skin::id(t).eq_ignore_ascii_case(&accent))
+                    .and_then(|t| t["_source"].as_str())
+                    .ok_or_else(|| L::t("theme.err.notFound"))?;
+                let Some(to) = rfd::AsyncFileDialog::new()
+                    .add_filter("NekoDrop", &["nekotheme"])
+                    .set_file_name(format!("{accent}.nekotheme"))
+                    .save_file()
+                    .await
+                else {
+                    return Ok(Value::Null);
+                };
+                fs::copy(source, to.path()).map_err(err)?;
+                return Ok(Value::Null);
             }
             "theme_file" => install(
                 &folder,
@@ -278,6 +428,23 @@ mod tests {
             serde_json::from_slice(&fs::read(&d.core.paths().settings).unwrap()).unwrap();
         assert_eq!(doc["unknown"], 27);
         assert_eq!(d.themes().len(), 9);
+
+        // The assistant's tools: a bad field is reported, not fatal.
+        let theme = json!({"id":"pixel","name":"Pixel","colors":{"Card":"nope("},
+            "shape":{"all":{"corner":"step"},"typo":{}},"icons":{"settings":"gear"}});
+        let check = d.theme_tool("theme_check", &json!({"theme":theme})).unwrap();
+        assert_eq!(check["usable"], true);
+        assert!(check["notes"].as_array().unwrap().len() >= 3, "{check}");
+        let done = d.theme_tool("theme_apply", &json!({"theme":theme})).unwrap();
+        assert_eq!((&done["applied"], &done["verified"]), (&json!("pixel"), &json!(true)));
+        assert_eq!(d.theme_tool("theme_get", &json!({"id":"pixel"})).unwrap()["theme"]["shape"], theme["shape"]);
+        assert_eq!(d.theme_tool("theme_apply", &json!({"theme":{"id":"rose"}})), Err("theme_id"));
+        pack("store", "1");
+        d.call("theme_file", &args).await.unwrap();
+        assert_eq!(d.theme_tool("theme_apply", &json!({"theme":{"id":"store"}})), Err("theme_taken"));
+        let back = d.theme_tool("theme_select", &json!({"id":"pixel"})).unwrap();
+        assert_eq!(back["previous"], "store");
+        assert_eq!(d.theme_tool("theme_select", &json!({"id":"../x"})), Err("unknown_theme"));
     }
 
     #[test]
@@ -318,6 +485,7 @@ mod tests {
             json!(["files", "nearby", "recent"])
         );
 
+        // A value that cannot be used costs that value and nothing else.
         for bad in [
             json!({"rail": "center"}),
             json!({"header": "left"}),
@@ -326,19 +494,20 @@ mod tests {
             json!({"gridColumns": 5}),
             json!({"gridColumns": "wide"}),
             json!({"sections": []}),
-            json!({"sections": ["nearby", "nearby"]}),
             json!({"sections": ["unknown"]}),
             json!({"unknownField": true}),
             json!("not-an-object"),
         ] {
             let p = write_pack(
                 "bad.nekotheme",
-                json!({"schemaVersion": 3, "id": "badlayout", "layout": bad}),
+                json!({"schemaVersion": 3, "id": "badlayout", "layout": bad,
+                    "colors": {"Card": "#123456", "Text": "url(http://x)"}}),
             );
-            assert!(
-                packs::validate(&p).is_err(),
-                "expected invalid layout to be rejected: {bad}"
-            );
+            let t = packs::validate(&p).unwrap();
+            assert!(t["layout"].as_object().is_none_or(|l| l.is_empty()), "{bad}");
+            assert_eq!(t["colors"]["Card"], "#123456");
+            assert!(t["colors"]["Text"].is_null());
+            assert!(t["_warnings"].as_array().unwrap().len() >= 2);
         }
     }
 }

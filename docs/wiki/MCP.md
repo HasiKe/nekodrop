@@ -30,6 +30,12 @@ args = ["--stdio"]
 - `repair_discovery` 让系统服务重试唤醒无线电；再看 `overview`，检查发现和收发。用 `set_speed_display` 开关传输速度显示，`undo` 恢复上一次显示设置。
 - `workflow` 或 MCP Prompts 提供 `fix-nekodrop`、`add-wifi-card`、`wifi-card-adapter`、`throughput`、`field-testing` 和 `report-regression`。在源码目录中，支持委派的客户端可把网卡适配交给同名 Agent。
 
+## 做主题
+
+直接说“帮我做一个像素风主题”。打开 **允许写入** 后，AI 会应用给你看，不满意可以继续改或换回原来的。
+
+`theme_list` 和 `theme_get` 读取主题，`theme_check` 检查但不保存，`theme_apply` 保存并切换，`theme_select` 切换或换回。AI 只能改在这里做的主题，不会覆盖你安装的主题。写法见 [主题制作指南](Theme-Guide)，AI 通过 `workflow` 的 `create-theme` 读取。
+
 ## 查询日志与收发历史
 
 - “上周五最后一次发送失败是什么时候？”用 `history_query` 查询本机历史，可按日期（YYYY-MM-DD）、方向（sent / received）和结果（done / failed / cancelled / declined）筛选。返回时间、方向、字节数、类型和错误分类。

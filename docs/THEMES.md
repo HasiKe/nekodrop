@@ -2,6 +2,8 @@
 
 **v3.3.4+ (Rust + GPUI Stable):** local and store `.nekotheme` packs use the same validator. GPUI natively reads supported palette tokens (light/dark accents, surfaces, borders, text), window backdrop materials (`mica`, `tabbed` / Mica Alt, `acrylic`, `solid`), geometry tokens (such as card corner radius, also adjustable live in **Settings → General**, along with the built-in **UI font selector**), and declarative window layout options (`layout`) from v1/v2/v3 manifests.
 
+**Start with the theme guide: [中文](wiki/Theme-Guide.md) · [English](wiki/Theme-Guide-en.md).** It covers shapes, pictures, icons, radar, font, motion, importing art in Settings and making themes with an AI assistant. This page keeps the `layout` reference, store rules and notes on older builds.
+
 GPUI does **not** execute legacy WPF `styles.xaml` or experimental WebView2 `styles.css`. Keep colors, materials, geometry, and `layout` in `theme.json` for portable, zero-code themes that work cleanly across releases without requiring executable permissions. The CSS and WPF notes below are kept for reference with legacy `v3.2.x` builds.
 
 > **中文提示（`v3.3.4+` GPUI 正式版）**：GPUI 客户端会直接复用现有 `.nekotheme`（v1/v2/v3）中的配色、窗口材质（Mica / Mica Alt / Acrylic / 纯色）、几何圆角与声明式布局（`layout`）设置，但**不再执行旧版 WPF 的 `styles.xaml` 或早期 WebView 试验版的 `styles.css`**。卡片圆角和界面字体也可以在 **设置 → 常规** 中实时调整。
@@ -88,12 +90,12 @@ Run `nekodrop.exe --validate-theme <id>.nekotheme` before sending it. The store 
 
 ## Authoring with AI or CLI
 
-Invoke the repo's **`create-theme`** skill (`.agents/skills/create-theme/SKILL.md`), check the full token & template guide in [`.agents/skills/create-theme/references/token-reference.md`](../.agents/skills/create-theme/references/token-reference.md), or inspect the built-in reference packs in [`app/client/Themes/`](../app/client/Themes/) (especially `macos.nekotheme` + `macos.styles.xaml`).
+Connect an assistant to nekodrop's MCP server and ask for a theme, or invoke the repo's **`create-theme`** skill (`.agents/skills/create-theme/SKILL.md`). Built-in packs in [`app/client/Themes/`](../app/client/Themes/) are good starting points.
 
 ```powershell
-# Validate JSON/ZIP structure, assets, XAML sandbox, and all 70+ tokens (light + dark)
+# List what would be skipped
 nekodrop.exe --validate-theme .\my-theme.nekotheme
 
-# Render off-screen PNG snapshots of all 35 UI states with your theme
-nekodrop.exe --snapshot .\preview --theme .\my-theme.nekotheme --lang zh
+# Open demo data with the theme; a running nekodrop is not affected
+nekodrop.exe --demo --theme=.\my-theme.nekotheme
 ```

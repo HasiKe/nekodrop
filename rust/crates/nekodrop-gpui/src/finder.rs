@@ -246,7 +246,7 @@ impl Render for Finder {
             .child(strong(txt(left, middle, title_w + 2., title, 13., INK)))
             .child(click(
                 at(add, middle - 10., 20., 20.)
-                    .rounded(px(4.))
+                    .shape(Part::Chip, 4.)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -259,7 +259,7 @@ impl Render for Finder {
             root = root
                 .child(click(
                     at(clear, middle - 8., 16., 16.)
-                        .rounded(px(4.))
+                        .shape(Part::Chip, 4.)
                         .flex()
                         .items_center()
                         .justify_center()

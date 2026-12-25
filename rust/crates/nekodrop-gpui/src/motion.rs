@@ -22,7 +22,9 @@ pub fn enabled() -> bool {
     }
 }
 pub fn ease(u: f32) -> f32 {
-    super::placement::fluent(u, true)
+    let look = super::parts::motion_look();
+    let v = super::placement::fluent((u * look.speed).min(1.), true);
+    if look.steps == 0 { v } else { (v * f32::from(look.steps)).floor() / f32::from(look.steps) }
 }
 pub fn breathe(t: f32) -> f32 {
     1.02 - 0.08 * (std::f32::consts::TAU * t / 2.4).cos()
@@ -343,6 +345,7 @@ impl Scene {
     }
 }
 pub fn breath(t: f32) -> f32 {
+    let t = t * super::parts::motion_look().pulse;
     (1. - (std::f32::consts::TAU * t / 3.6).cos()) * 0.5
 }
 // RadarView.Breathe (3.2.0): one SineEase InOut clock, 1.8 s each way.
@@ -685,6 +688,9 @@ pub fn popup_shadow(p: f32) -> Vec<gpui::BoxShadow> {
     let t = ((p.clamp(0., 1.) - 0.18) / 0.82).clamp(0., 1.);
     if t <= 0.001 {
         return Vec::new();
+    }
+    if let Some(own) = super::parts::popup_shadow(t * t) {
+        return own;
     }
     let k = t * t;
     let dark = super::skin::style().dark;

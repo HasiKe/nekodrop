@@ -93,7 +93,7 @@ fn segment(
     for (i, (title, size)) in items.iter().zip(widths).enumerate() {
         let selected = chosen == i;
         let row = at(left, 2., *size, 24.)
-            .rounded(px(6.))
+            .shape(Part::Chip, 6.)
             .when(selected, |v| {
                 v.bg(rgb(TINT)).font_weight(FontWeight::SEMIBOLD)
             })
@@ -382,7 +382,7 @@ impl Ui {
                 trusted_top + 46.
             };
             let mut popup = panel(231., menu_y, 290., h, 8., CARD)
-                .shadow(motion::popup_shadow(1.))
+                .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
                 .occlude();
             if recent.is_empty() {
                 popup = popup.child(txt(12., 19., 268., L::t("set.trustedAddNone"), 12., SUB))
@@ -391,7 +391,7 @@ impl Ui {
                 let key = device.clone();
                 popup = popup.child(press(
                     at(5., 4. + i as f32 * 32., 278., 32.)
-                        .rounded(px(5.))
+                        .shape(Part::Chip, 5.)
                         .hover(|s| s.bg(rgb(TINT)))
                         .child(txt(
                             7.,

@@ -630,7 +630,7 @@ fn localize_wifi_error(raw: &str) -> String {
                         v.child(
                             label(L::t("wifi.savedTag"), 10., TEAL)
                                 .bg(rgb(CARD))
-                                .rounded(px(7.))
+                                .shape(Part::Chip, 7.)
                                 .px(px(6.)),
                         )
                     }),

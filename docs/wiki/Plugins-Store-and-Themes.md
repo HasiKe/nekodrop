@@ -85,5 +85,5 @@
 
 - 做模块：[模块制作指南](https://github.com/zheznanohana/nekodrop/blob/main/docs/MODULE-GUIDE.md)（中英双语，从示例开始），完整规范见 [PLUGINS.md](https://github.com/zheznanohana/nekodrop/blob/main/docs/PLUGINS.md)。
 - **商店模块格式要求**：官方商店接受 `"api": 2` 或 `"api": 3` 清单（`api 3` 需 `"minNekodrop": "3.0.0"` 及以上，额外支持 `integration` 类型、`capabilities` 以及 `service-state` / `send-urls` / `network-events` / `ui-bar` / `ui-menu` 权限）。nekodrop 不再自带 Python 运行环境，模块入口**必须是独立的 `.exe` 可执行文件**；旧版基于 Python 脚本的第三方模块不会加载，商店也不再接受（[#460](https://github.com/zheznanohana/nekodrop/issues/460)）。
-- 做主题：[THEMES.md](https://github.com/zheznanohana/nekodrop/blob/main/docs/THEMES.md)。
+- 做主题：[主题制作指南](Theme-Guide)。颜色、形状、图标、背景、雷达、字体和动画都能换，可以在设置里点、让 AI 做，或自己写。
 - 投稿到商店：在 设置 → 商店 点 **上传到商店…** 打开 GitHub 提交页面，或直接向 [nekodrop-store](https://github.com/zheznanohana/nekodrop-store) 提 PR（编译好的 `.exe` 模块推荐用 `mappings/<id>.json` 映射到自己仓库的 Release，并附上源码地址以便审核）；维护者审核通过后上架。

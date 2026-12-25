@@ -1,6 +1,8 @@
 const PACK: usize = 16 * 1024 * 1024;
 const JSON: usize = 256 * 1024;
 const ASSET: usize = 4 * 1024 * 1024;
+// A font with Chinese, Japanese or Korean glyphs is larger than any picture.
+pub(crate) const FONT: usize = 12 * 1024 * 1024;
 fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -188,67 +190,60 @@ fn styles(input: &str, assets: &HashMap<String, String>) -> Result<String, Strin
     }
     Ok(out)
 }
-fn validate_layout(layout: &Value) -> Result<(), String> {
-    if layout.is_null() {
-        return Ok(());
+/// Drops the fields that cannot be used, so one typo costs one setting.
+fn clean_layout(t: &mut Value, notes: &mut Vec<String>) {
+    let Some(obj) = t.get_mut("layout") else { return };
+    if obj.is_null() {
+        return;
     }
-    let obj = layout
-        .as_object()
-        .ok_or("theme layout must be a JSON object")?;
-    for (k, v) in obj {
-        match k.as_str() {
-            "rail" => {
-                if !matches!(v.as_str(), Some("left" | "right" | "top" | "bottom")) {
-                    return Err("invalid layout.rail (expected left, right, top, or bottom)".into());
-                }
-            }
-            "header" => {
-                if !matches!(v.as_str(), Some("top" | "bottom")) {
-                    return Err("invalid layout.header (expected top or bottom)".into());
-                }
+    let Some(obj) = obj.as_object_mut() else {
+        notes.push("layout: must be an object, ignored".into());
+        t["layout"] = Value::Null;
+        return;
+    };
+    obj.retain(|k, v| {
+        let good = match k.as_str() {
+            "rail" => matches!(v.as_str(), Some("left" | "right" | "top" | "bottom")),
+            "header" => matches!(v.as_str(), Some("top" | "bottom")),
+            "density" => matches!(v.as_str(), Some("compact" | "comfortable" | "spacious")),
+            "gridColumns" => {
+                v.as_str() == Some("auto") || v.as_u64().is_some_and(|n| (1..=4).contains(&n))
             }
             "sections" => {
-                let list = v
-                    .as_array()
-                    .ok_or("layout.sections must be an array")?;
-                if list.is_empty() || list.len() > 3 {
-                    return Err("layout.sections must contain 1 to 3 entries".into());
-                }
                 let mut seen = HashSet::new();
-                for item in list {
-                    let name = item
-                        .as_str()
-                        .ok_or("layout.sections entries must be strings")?;
-                    if !matches!(name, "nearby" | "files" | "recent") {
-                        return Err(format!(
-                            "invalid layout.sections entry: {name} (expected nearby, files, or recent)"
-                        ));
-                    }
-                    if !seen.insert(name) {
-                        return Err(format!("duplicate layout.sections entry: {name}"));
+                if let Some(list) = v.as_array_mut() {
+                    let before = list.len();
+                    list.retain(|item| {
+                        item.as_str().is_some_and(|s| {
+                            matches!(s, "nearby" | "files" | "recent") && seen.insert(s.to_owned())
+                        })
+                    });
+                    if list.len() != before {
+                        notes.push("layout.sections: unknown or repeated entry ignored".into());
                     }
                 }
+                !seen.is_empty()
             }
-            "gridColumns" => {
-                let valid = v.as_str() == Some("auto")
-                    || v.as_u64().is_some_and(|n| (1..=4).contains(&n));
-                if !valid {
-                    return Err(
-                        "invalid layout.gridColumns (expected 1..=4 or \"auto\")".into(),
-                    );
-                }
-            }
-            "density" => {
-                if !matches!(v.as_str(), Some("compact" | "comfortable" | "spacious")) {
-                    return Err(
-                        "invalid layout.density (expected compact, comfortable, or spacious)".into(),
-                    );
-                }
-            }
-            other => return Err(format!("unknown layout key: {other}")),
+            _ => false,
+        };
+        if !good {
+            notes.push(format!("layout.{k}: not usable, ignored"));
         }
+        good
+    });
+}
+fn clean_colors(v: &mut Value, place: &str, notes: &mut Vec<String>) {
+    if let Some(obj) = v.as_object_mut() {
+        obj.retain(|k, v| {
+            let good = v.as_str().is_none_or(|s| {
+                s.starts_with('@') && s.len() < 64 || css_value(s, &HashMap::new()).is_ok()
+            });
+            if !good {
+                notes.push(format!("{place}.{k}: not a colour, ignored"));
+            }
+            good
+        });
     }
-    Ok(())
 }
 fn parse(bytes: &[u8]) -> Reply {
     if bytes.is_empty() || bytes.len() > PACK {
@@ -258,6 +253,7 @@ fn parse(bytes: &[u8]) -> Reply {
     let mut fonts = HashMap::new();
     let mut css = String::new();
     let mut manifest = Vec::new();
+    let mut notes = Vec::new();
     if bytes.starts_with(b"PK") {
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(err)?;
         if zip.len() > 64 {
@@ -282,6 +278,8 @@ fn parse(bytes: &[u8]) -> Reply {
                 &mut file,
                 if name == "theme.json" || name == "styles.css" {
                     JSON
+                } else if name.starts_with("fonts/") {
+                    FONT
                 } else {
                     ASSET
                 },
@@ -296,14 +294,19 @@ fn parse(bytes: &[u8]) -> Reply {
                 // Never interpret legacy WPF markup as HTML or executable code.
                 "styles.xaml" => {}
                 n if n.starts_with("assets/") => {
-                    assets.insert(name, raster(&data)?);
+                    match raster(&data) {
+                        Ok(url) => {
+                            assets.insert(name, url);
+                        }
+                        Err(_) => notes.push(format!("{name}: not a PNG, JPEG, WebP or GIF, ignored")),
+                    }
                 }
                 n if n.starts_with("fonts/") && (n.ends_with(".ttf") || n.ends_with(".otf")) => {
                     if data.starts_with(b"OTTO") || data.starts_with(&[0, 1, 0, 0]) {
                         fonts.insert(n[6..].to_ascii_lowercase(), data);
                     }
                 }
-                _ => return Err(format!("unknown theme entry: {name}")),
+                _ => notes.push(format!("{name}: not used by themes, ignored")),
             }
         }
     } else {
@@ -320,7 +323,8 @@ fn parse(bytes: &[u8]) -> Reply {
         return Err("unsupported theme id or schema".into());
     }
     if !css.is_empty() && t["schemaVersion"] != 3 {
-        return Err("styles.css requires schemaVersion 3".into());
+        notes.push("styles.css: needs schemaVersion 3, ignored".into());
+        css.clear();
     }
     for (key, default) in [
         ("kind", "theme"),
@@ -336,38 +340,46 @@ fn parse(bytes: &[u8]) -> Reply {
     if t["order"].is_null() {
         t["order"] = json!(100)
     }
-    if !matches!(t["base"].as_str(), Some("fluent" | "framed"))
-        || !matches!(t["mode"].as_str(), Some("auto" | "light" | "dark"))
-    {
-        return Err("invalid theme base or mode".into());
-    }
-    validate_layout(&t["layout"])?;
-    for map in [
-        &t["accent"],
-        &t["colors"],
-        &t["light"]["colors"],
-        &t["dark"]["colors"],
-        &t["swatch"],
+    for (key, allowed) in [
+        ("base", &["fluent", "framed"][..]),
+        ("mode", &["auto", "light", "dark"][..]),
     ] {
-        if let Some(obj) = map.as_object() {
-            for v in obj.values().filter_map(Value::as_str) {
-                css_value(v, &HashMap::new())?;
-            }
+        if !allowed.contains(&t[key].as_str().unwrap_or_default()) {
+            notes.push(format!("{key}: expected one of {allowed:?}, using {}", allowed[0]));
+            t[key] = json!(allowed[0]);
+        }
+    }
+    clean_layout(&mut t, &mut notes);
+    for key in ["accent", "colors", "swatch"] {
+        if let Some(v) = t.get_mut(key) {
+            clean_colors(v, key, &mut notes);
+        }
+    }
+    for tone in ["light", "dark"] {
+        if let Some(v) = t.get_mut(tone).and_then(|v| v.get_mut("colors")) {
+            clean_colors(v, &format!("{tone}.colors"), &mut notes);
         }
     }
     if let Some(stops) = t["swatch"]["stops"].as_array() {
-        for stop in stops {
-            css_value(
-                stop["color"].as_str().ok_or("invalid swatch")?,
-                &HashMap::new(),
-            )?;
+        if stops.iter().any(|s| {
+            s["color"].as_str().is_none_or(|c| css_value(c, &HashMap::new()).is_err())
+        }) {
+            notes.push("swatch: a stop has no usable colour, ignored".into());
+            t["swatch"] = Value::Null;
         }
     }
     let mut art = json!({"deviceIcons":{}});
     for slot in ["brandMark", "hubIcon", "radarOverlay", "windowBackground"] {
         let spec = &t["art"][slot];
         if let Some(src) = spec.as_str().or_else(|| spec["src"].as_str()) {
-            art[slot] = json!(assets.get(src).ok_or("missing theme asset")?);
+            // Drawings and data URLs are resolved by the native client.
+            let Some(url) = assets.get(src) else {
+                if src.starts_with("assets/") {
+                    notes.push(format!("art.{slot}: {src} is not in the pack, ignored"));
+                }
+                continue;
+            };
+            art[slot] = json!(url);
             for (key, suffix) in [
                 ("stretch", "Stretch"),
                 ("opacity", "Opacity"),
@@ -381,11 +393,20 @@ fn parse(bytes: &[u8]) -> Reply {
     }
     for kind in ["desktop", "tablet", "laptop", "phone"] {
         if let Some(src) = t["art"]["devices"][kind].as_str() {
-            art["deviceIcons"][kind] = json!(assets.get(src).ok_or("missing device icon")?);
+            match assets.get(src) {
+                Some(url) => art["deviceIcons"][kind] = json!(url),
+                None if src.starts_with("assets/") => {
+                    notes.push(format!("art.devices.{kind}: {src} is not in the pack, ignored"));
+                }
+                None => {}
+            }
         }
     }
     t["_art"] = art;
-    let mut safe = styles(&css, &assets)?;
+    let mut safe = styles(&css, &assets).unwrap_or_else(|e| {
+        notes.push(format!("styles.css: {e}, ignored"));
+        String::new()
+    });
     let font = t["metrics"]["uiFont"].as_str().unwrap_or("").trim();
     let mut family = String::new();
     if let Some((name, _)) = font.strip_prefix("font://").and_then(|v| v.split_once('#')) {
@@ -408,6 +429,7 @@ fn parse(bytes: &[u8]) -> Reply {
     }
     t["_font"] = json!(family);
     t["_css"] = json!(safe);
+    t["_warnings"] = json!(notes);
     Ok(t)
 }
 pub(crate) fn validate(path: &Path) -> Reply {
