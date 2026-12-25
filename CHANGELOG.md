@@ -14,6 +14,7 @@
 - **AirDrop 通知的“打开文件夹”**（#735）：开启按类型分类后，点 AirDrop 接收通知上的按钮现在会打开收件文件夹。感谢 [@fireworks6677](https://github.com/fireworks6677)。
 - **蓝牙广播位不足的电脑**（#760）：AirDrop 的蓝牙信号排不上时，互传联盟、Quick Share 等会短暂让位，等它发出后立即恢复，iPhone 就能看到这台电脑。感谢 [@yanritian](https://github.com/yanritian)。
 - **小米互传发送大文件**（#761）：“所有人”模式下，电脑传文件时会继续回应手机的心跳，避免手机中途断开。感谢 [@yanritian](https://github.com/yanritian)。
+- **高通 WCN7850**（#743）：新增 `17CB:1107 / 80001EAC` 板卡（华硕 TUF GAMING B650M-E），实验性按需 AirDrop。其他 OEM 板卡仍由 Windows 管理。
 
 ### English
 
@@ -21,6 +22,7 @@
 - **"Open folder" on AirDrop notifications** (#735): With sorting by type on, the button on a received AirDrop notification now opens the receive folder. Thanks to [@fireworks6677](https://github.com/fireworks6677).
 - **PCs with little room for Bluetooth advertisements** (#760): When AirDrop's Bluetooth signal has to queue, MTA, Quick Share and others briefly step aside and resume as soon as it is on the air, so iPhones can see the PC. Thanks to [@yanritian](https://github.com/yanritian).
 - **Large files to Xiaomi phones** (#761): In Everyone mode the PC keeps answering the phone's heartbeats while a file is being sent, so the phone does not drop the connection midway. Thanks to [@yanritian](https://github.com/yanritian).
+- **Qualcomm WCN7850** (#743): Added the `17CB:1107 / 80001EAC` board (ASUS TUF GAMING B650M-E) with experimental on-demand AirDrop. Other OEM boards stay on the Windows driver.
 
 ---
 

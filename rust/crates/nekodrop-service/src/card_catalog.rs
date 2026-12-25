@@ -29,10 +29,14 @@ const QUALCOMM_PROVIDERS: &[&str] = &["Qualcomm"];
 const AX201_SOF_HR_ID: &str = r"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
 const AX201_SOF_HR_7A70_ID: &str = r"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
 const E440_GF_SUBSYS_ID: &str = r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086";
-/// Verified Qualcomm WCN7850 board (MSI MS-7E59 / NCM865). Automatic takeover
-/// is restricted to this subsystem until other OEM boards have verified BDFs
-/// and qcwlan restore results.
-pub const WCN7850_VERIFIED_SUBSYS_ID: &str = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B";
+/// Qualcomm WCN7850 boards allowed for automatic takeover, each with an exact BDF
+/// in linux-firmware's board-2.bin: `105B:E0F7` (MSI MS-7E59 / NCM865) and
+/// `1EAC:8000` (ASUS TUF GAMING B650M-E, experimental). Other OEM boards stay on
+/// qcwlan until they have an exact BDF and qcwlan restore results.
+pub const WCN7850_VERIFIED_SUBSYS_IDS: [&str; 2] = [
+    r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B",
+    r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
+];
 /// 8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).
 const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
     r"PCI\VEN_8086&DEV_A840&SUBSYS_00908086",
@@ -383,6 +387,15 @@ fn matches_prefix_id(instance_id: &str, prefix: &str) -> bool {
     bytes.len() == pbytes.len() || matches!(bytes[pbytes.len()], b'&' | b'\\')
 }
 
+/// The entry of [`WCN7850_VERIFIED_SUBSYS_IDS`] that `instance_id` belongs to, or
+/// `None` for any other board (including a bare `17CB:1107`).
+pub fn wcn7850_verified_subsys_id(instance_id: &str) -> Option<&'static str> {
+    WCN7850_VERIFIED_SUBSYS_IDS
+        .iter()
+        .copied()
+        .find(|id| matches_prefix_id(instance_id, id))
+}
+
 fn to_string_vec(patterns: &[&str]) -> Vec<String> {
     patterns.iter().map(|s| (*s).to_string()).collect()
 }
@@ -476,7 +489,7 @@ pub fn ax211_sc_profile() -> AdapterProfile {
 }
 
 /// Diagnostic-only inactive profile for unverified Qualcomm WCN7850 (`17CB:1107`) OEM boards
-/// other than verified `SUBSYS_E0F7105B`. Keeps `qcwlan` untouched and reports the unsupported board.
+/// not in [`WCN7850_VERIFIED_SUBSYS_IDS`]. Keeps `qcwlan` untouched and reports the unsupported board.
 pub fn qca_wcn7850_unverified_profile() -> AdapterProfile {
     let mut profile = pcie(
         "17CB",
@@ -495,15 +508,15 @@ pub fn qca_wcn7850_unverified_profile() -> AdapterProfile {
 /// Whether sustained AirDrop transfers should keep the WinRT BLE beacon active
 /// instead of pausing it (`Beacon::hold(true)`).
 ///
-/// Scoped strictly to the verified Qualcomm WCN7850 board (`17CB:1107`,
-/// `SUBSYS_E0F7105B`): on this Wi-Fi/BT combo module, calling WinRT
+/// Scoped strictly to the listed Qualcomm WCN7850 boards (`17CB:1107`,
+/// [`WCN7850_VERIFIED_SUBSYS_IDS`]): on this Wi-Fi/BT combo module, calling WinRT
 /// `BluetoothLEAdvertisementPublisher::Stop()` mid-transfer triggers a BT/Wi-Fi
 /// coexistence stall that drops AWDL RX/TX within seconds. All other adapters
 /// (including unverified WCN7850 OEM boards) keep the default transfer yield.
 pub fn keep_ble_beacon_during_transfer(profile: &AdapterProfile, instance_id: &str) -> bool {
     profile.active
         && profile.chip == ChipKind::QcaWcn7850
-        && matches_prefix_id(instance_id, WCN7850_VERIFIED_SUBSYS_ID)
+        && wcn7850_verified_subsys_id(instance_id).is_some()
 }
 
 /// Whether `profile` is the BE211 (WH radio), not the AX211 that shares `8086:E440`.
@@ -983,7 +996,7 @@ pub fn classify_instance_id_with_plugins(
             return Some(ax211_sc_profile());
         }
         if bus == RadioBus::Pci && vendor == "17CB" && device == "1107" {
-            if matches_prefix_id(instance_id, WCN7850_VERIFIED_SUBSYS_ID) {
+            if wcn7850_verified_subsys_id(instance_id).is_some() {
                 return builtin_profiles()
                     .into_iter()
                     .find(|p| p.chip == ChipKind::QcaWcn7850);
@@ -1221,7 +1234,7 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
         return None;
     }
     if m.chip == ChipKind::QcaWcn7850
-        && (d != "1107" || !matches_prefix_id(instance_or_hw_id, WCN7850_VERIFIED_SUBSYS_ID))
+        && (d != "1107" || wcn7850_verified_subsys_id(instance_or_hw_id).is_none())
     {
         return None;
     }
@@ -1755,6 +1768,38 @@ mod tests {
             &intel,
             r"PCI\VEN_8086&DEV_272B&SUBSYS_00F48086\4&1"
         ));
+    }
+
+    #[test]
+    fn qca_wcn7850_accepts_1eac8000_and_rejects_near_misses() {
+        let first = match_active(r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1").unwrap();
+        for id in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\4&1",
+            r"pci\ven_17cb&dev_1107&subsys_80001eac&rev_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
+        ] {
+            let p = match_active(id).unwrap_or_else(|| panic!("{id} must be active"));
+            assert_eq!(p, first, "{id} must use the same WCN7850 profile");
+            assert!(manual_profile(id, "wcn7850").is_some(), "{id}");
+            assert!(keep_ble_beacon_during_transfer(&p, id), "{id}");
+            // Each board is reported under its own subsystem ID, never the other one's.
+            assert_eq!(
+                wcn7850_verified_subsys_id(id),
+                Some(r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC"),
+                "{id}"
+            );
+        }
+        for other in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_80011EAC&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_1EAC8000&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_8000105B&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC0&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1103&SUBSYS_80001EAC&REV_01\4&1",
+        ] {
+            assert!(match_active(other).is_none(), "{other} must stay on its own driver");
+            assert!(manual_profile(other, "wcn7850").is_none(), "{other}");
+            assert!(wcn7850_verified_subsys_id(other).is_none(), "{other}");
+        }
     }
 
     #[test]
