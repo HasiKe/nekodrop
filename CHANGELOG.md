@@ -11,10 +11,12 @@
 ### 中文
 
 - **装有 Radmin VPN 的电脑**（#753）：Radmin VPN 的虚拟网卡不再被当成有线网络，「上网和 AirDrop 同时用」模式下开机会正常自动连接 Wi-Fi。感谢 [@Shigz007](https://github.com/Shigz007)。
+- **高通 WCN7850**（#743）：新增 `17CB:1107 / 80001EAC` 板卡（华硕 TUF GAMING B650M-E），实验性按需 AirDrop。其他 OEM 板卡仍由 Windows 管理。
 
 ### English
 
 - **PCs with Radmin VPN** (#753): Its virtual adapter no longer counts as a wired connection, so Wi-Fi connects by itself at startup with Wi-Fi and AirDrop together. Thanks to [@Shigz007](https://github.com/Shigz007).
+- **Qualcomm WCN7850** (#743): Added the `17CB:1107 / 80001EAC` board (ASUS TUF GAMING B650M-E) with experimental on-demand AirDrop. Other OEM boards stay on the Windows driver.
 
 ---
 
