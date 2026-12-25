@@ -481,6 +481,11 @@ fn protocol_network(protocol: &str, candidates: &[LanCandidate], xiaomi_interfac
         return huawei_network(candidates);
     }
     let pinned = xiaomi_interface.trim();
+    if matches!(protocol, "xiaomi" | "xiaomi-lyra") && pinned.eq_ignore_ascii_case("@wifi") {
+        return crate::networking::select_wifi_candidate(candidates)
+            .map(|c| (c.addr.to_string(), c.prefix_len()))
+            .unwrap_or_default();
+    }
     if matches!(protocol, "xiaomi" | "xiaomi-lyra") && !pinned.is_empty() {
         // Resolve the current IP and prefix every time; DHCP changes must not
         // change the selected interface or silently fall back to another LAN.
@@ -764,6 +769,54 @@ mod tests {
                 ("10.30.0.20".into(), 25));
         }
         assert_eq!(protocol_network("localsend", &[ethernet, wifi], "nekodrop"),
+            ("10.10.0.2".into(), 24));
+    }
+
+    #[test]
+    fn xiaomi_follows_wifi_across_takeover_and_handback_without_ethernet() {
+        let ethernet = LanCandidate::from_cidr(
+            "Ethernet", "Realtek", "10.10.0.2/24", Some("10.10.0.1".parse().unwrap()),
+        ).unwrap();
+        let mut native = LanCandidate::from_cidr(
+            "Custom wireless name", "Wireless adapter", "10.20.0.2/24",
+            Some("10.20.0.1".parse().unwrap()),
+        ).unwrap();
+        native.is_wifi = true;
+        let station = LanCandidate::from_cidr(
+            "nekodrop", "TAP-Windows Adapter V9", "10.20.0.3/24",
+            Some("10.20.0.1".parse().unwrap()),
+        ).unwrap();
+        for protocol in ["xiaomi", "xiaomi-lyra"] {
+            for (wifi, expected) in [(native.clone(), "10.20.0.2"),
+                (station.clone(), "10.20.0.3"), (native.clone(), "10.20.0.2")] {
+                assert_eq!(protocol_network(protocol, &[ethernet.clone(), wifi], " @WiFi "),
+                    (expected.into(), 24));
+            }
+            assert_eq!(protocol_network(protocol, &[native.clone(), station.clone(), ethernet.clone()], "@wifi"),
+                ("10.20.0.3".into(), 24));
+            assert_eq!(protocol_network(protocol, &[ethernet.clone()], "@wifi"), Network::default());
+            let mut apipa = native.clone();
+            apipa.ipv4 = "169.254.1.2".parse().unwrap();
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), apipa], "@wifi"), Network::default());
+            let mut renewed = native.clone();
+            renewed.ipv4 = "10.30.0.20".parse().unwrap();
+            renewed.mask = crate::networking::prefix_to_mask(25);
+            renewed.gateway = Some("10.30.0.1".parse().unwrap());
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), renewed], "@wifi"),
+                ("10.30.0.20".into(), 25));
+            // Explicit names retain strict binding, including while the named Wi-Fi is gone.
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), station.clone()], "Custom wireless name"),
+                Network::default());
+        }
+        let mut misleading = ethernet.clone();
+        misleading.interface_name = "Wi-Fi".into();
+        assert_eq!(protocol_network("xiaomi", &[misleading], "@wifi"), Network::default());
+        let mut vpn = native.clone();
+        vpn.description = "Meta Tunnel".into();
+        assert_eq!(protocol_network("xiaomi", &[vpn], "@wifi"), Network::default());
+        assert_eq!(protocol_network("localsend", &[ethernet.clone(), native.clone()], "@wifi"),
+            ("10.10.0.2".into(), 24));
+        assert_eq!(protocol_network("xiaomi", &[ethernet, native], ""),
             ("10.10.0.2".into(), 24));
     }
 
