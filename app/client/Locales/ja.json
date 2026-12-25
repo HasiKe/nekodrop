@@ -211,7 +211,8 @@
   "hist.sendFailed": "失敗",
   "set.mediaTitle": "受信&変換",
   "set.mediaFormat": "写真&ビデオ形式",
-  "set.mediaFormatHint": "互換性のあるモードでは、iPhone が送信前に JPG / H.264 に変換することができます; オリジナルは HEIC / HEVC を保持します。",
+  "set.mediaFormatHint": "互換性：JPEG と H.264。オリジナル：HEIC と HEVC。混合：写真は JPEG、動画は元の形式。",
+  "set.media.split": "混合",
   "set.media.compatible": "互換性",
   "set.media.original": "オリジナル",
   "set.autoHeic": "自動作成 JPG for HEIC / Live Photos",
@@ -1061,5 +1062,8 @@
   "aid.plusContactKeyClear": "クリア",
   "aid.plusContactKeyInvalid": "有効なアプリ用パスワードを入力してください。",
   "aid.plusContactKeyNeeded": "アプリ用パスワードが保存されていません。先に入力して保存してください。",
-  "aid.plusContactKeySaveFailed": "アプリ用パスワードを保存できませんでした"
+  "aid.plusContactKeySaveFailed": "アプリ用パスワードを保存できませんでした",
+  "mta.emptyTitle": "共有・リレーモジュールがインストールされていません",
+  "mta.emptyHint": "「プラグイン」で OPPO Share、MTA v1、Xiaomi Share、LocalSend、Quick Share、Huawei Share、またはリレーを追加してから、ここで各スイッチをオンにしてください。",
+  "mta.openPlugins": "プラグインを開く"
 }

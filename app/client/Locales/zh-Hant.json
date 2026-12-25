@@ -211,7 +211,8 @@
   "hist.sendFailed": "傳送失敗",
   "set.mediaTitle": "接收與自動轉換",
   "set.mediaFormat": "照片與影片格式",
-  "set.mediaFormatHint": "相容模式會讓 iPhone 在傳送前自動轉為 JPG / H.264；原格式保留 HEIC / HEVC。",
+  "set.mediaFormatHint": "相容：JPEG 和 H.264。原格式：HEIC 和 HEVC。混合：照片轉為 JPEG，影片保留原格式。",
+  "set.media.split": "混合",
   "set.media.compatible": "相容 (JPG)",
   "set.media.original": "原格式 (HEIC)",
   "set.autoHeic": "收到 HEIC 或原況照片時自動產生 JPG",
@@ -1061,5 +1062,8 @@
   "aid.plusContactKeyClear": "清除",
   "aid.plusContactKeyInvalid": "請輸入有效的應用專用密碼。",
   "aid.plusContactKeyNeeded": "尚未儲存應用專用密碼，請先輸入並儲存。",
-  "aid.plusContactKeySaveFailed": "應用專用密碼儲存失敗"
+  "aid.plusContactKeySaveFailed": "應用專用密碼儲存失敗",
+  "mta.emptyTitle": "尚未安裝互傳或中繼模組",
+  "mta.emptyHint": "請先在「外掛」頁面安裝 OPPO 互傳、互傳聯盟 v1、小米互傳、LocalSend、Quick Share、華為分享或中繼模組，再回到此處開啟對應開關。",
+  "mta.openPlugins": "前往外掛管理"
 }

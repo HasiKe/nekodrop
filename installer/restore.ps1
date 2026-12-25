@@ -38,6 +38,12 @@ $KnownUsbCatalogIds = @('2357:0150', '0BDA:C820', '0BDA:C811')
 $VerifiedSubsysCatalogIds = @{
   '17CB:1107' = @('E0F7105B')
 }
+# Composite USB adapters whose Wi-Fi function is a specific interface (matching
+# driver/winusb/nekodrop_winusb.inf). Keeps Bluetooth / composite parent nodes
+# out of Wi-Fi restore and preserves the exact &MI_XX HardwareId for binding.
+$KnownUsbInterfaceIds = @{
+  '0BDA:C820' = '02'
+}
 $ProxyInfNames = @('winawdl_regproxy.inf', 'nekodrop-wlan.inf', 'nekodrop_winusb.inf')
 $ProxyServices = @('WUDFRd', 'nekodrop-wlan', 'WinUSB')
 $ProxyProvider = 'winairdrop project'
@@ -79,20 +85,33 @@ function Test-RestoreBoardAllowed($PciInfo) {
   return $true
 }
 
-# The USB counterpart: the generic VID/PID the WinUSB INF matches, with the
-# same 4-hex boundary. Returns $null for a PCI (or any non-USB) instance path.
+# The USB counterpart: the VID/PID (and optional composite MI_XX interface)
+# that the WinUSB and vendor INFs match, with the same 4-hex boundary.
+# Returns $null for a PCI (or any non-USB) instance path.
 function Get-UsbVendorDevice([string]$InstanceId) {
   $id = "$InstanceId".Trim().ToUpper()
-  if ($id -match '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&|\\|$)') {
-    $v = $Matches[1]; $d = $Matches[2]
+  if ($id -match '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:(&[^\\]*)|\\|$)') {
+    $v = $Matches[1]; $d = $Matches[2]; $tail = if ($Matches[3]) { $Matches[3] } else { '' }
+    $mi = ''
+    if ($tail -match '&MI_([0-9A-F]{2})(?:&|$)') { $mi = $Matches[1] }
+    $hw = if ($mi) { "USB\VID_$v&PID_$d&MI_$mi" } else { "USB\VID_$v&PID_$d" }
     return [pscustomobject]@{
       VendorId   = $v
       DeviceId   = $d
+      Interface  = $mi
       Key        = ($v + ':' + $d)
-      HardwareId = "USB\VID_$v&PID_$d"
+      HardwareId = $hw
     }
   }
   return $null
+}
+
+function Test-RestoreUsbInterfaceAllowed($UsbInfo) {
+  if (-not $UsbInfo) { return $false }
+  if ($KnownUsbInterfaceIds.ContainsKey($UsbInfo.Key)) {
+    return ([bool]$UsbInfo.Interface -and ($UsbInfo.Interface -eq $KnownUsbInterfaceIds[$UsbInfo.Key]))
+  }
+  return $true
 }
 
 # PCI first, then USB: the bus-agnostic vendor/device record for a card.
@@ -183,7 +202,7 @@ function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs 
   }
   foreach ($d in $usbDevs) {
     $usb = Get-UsbVendorDevice $d.InstanceId
-    if ($KnownUsbCatalogIds -contains $usb.Key) { return $d }
+    if (($KnownUsbCatalogIds -contains $usb.Key) -and (Test-RestoreUsbInterfaceAllowed $usb)) { return $d }
   }
   return $null
 }
@@ -494,7 +513,8 @@ function Select-VendorInfPackage(
     if (($ProxyInfNames -contains $leaf) -or ($nekodropInfs -contains $leaf)) { continue }
     if (-not (& $PathExists $path)) { continue }
     $txt = & $ReadInfText $path
-    if (Test-NekodropInfContent "$txt") { continue }
+    if ([string]::IsNullOrWhiteSpace("$txt") -or (Test-NekodropInfContent "$txt")) { continue }
+    if ($HardwareId -and "$txt" -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { continue }
     return $path
   }
 
@@ -509,11 +529,25 @@ function Select-VendorInfPackage(
     $prov = "$($_.ProviderName)".Trim()
     if (($ProxyInfNames -contains $orig) -or ($nekodropInfs -contains $pub)) { return $false }
     if ($prov -eq $ProxyProvider) { return $false }
-    # Read from the INF itself (Windows 10): it must name this card, so a
-    # vendor package for another chip is never bound.
-    if ($HardwareId -and $_.PSObject.Properties['InfText'] -and
-        "$($_.InfText)" -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { return $false }
-    return ($prov -match $pattern)
+    if ($prov -notmatch $pattern) { return $false }
+    # Verify the INF actually mentions this card's HardwareId on both Windows 10
+    # (InfText already populated) and Windows 11 (pnputil /format xml omits
+    # InfText, so read the installed INF file when present) so a newer vendor
+    # package for another chip (e.g. Ethernet vs Wi-Fi) is never bound.
+    if ($HardwareId) {
+      $infText = $null
+      if ($_.PSObject.Properties['InfText']) {
+        $infText = "$($_.InfText)"
+      } elseif ($winRoot -and $pub) {
+        $infPath = "$winRoot\INF\$pub"
+        if ((Test-TrustedInfPath $infPath $Windir) -and (& $PathExists $infPath)) {
+          $infText = "$(& $ReadInfText $infPath)"
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($infText) -or
+          $infText -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { return $false }
+    }
+    return $true
   }) | Sort-Object { Parse-DriverVersion $_.DriverVersion } -Descending | Select-Object -First 1
   if ($pkg -and $pkg.DriverName -and $winRoot) {
     $pubName = [IO.Path]::GetFileName("$($pkg.DriverName)".Trim())
@@ -712,19 +746,43 @@ if ($SelfTest) {
     (Drv 'oem43.inf' 'netrtwlanu.inf' 'TP-Link' 'Net' '06/01/2024 10.0.0.1'),
     (Drv 'oem44.inf' 'nekodrop_winusb.inf' 'winairdrop project' 'USBDevice' '03/01/2026 0.1.0.1')
   )
-  $usbPkg = Select-VendorInfPackage @() $usbVendorStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'USB\VID_2357&PID_0150'
+  $usbPkg = Select-VendorInfPackage @() $usbVendorStore '2357' 'C:\Windows' { param($p) $p -like '*oem43.inf' } { param($p) '%Dev%=Install,USB\VID_2357&PID_0150' } -HardwareId 'USB\VID_2357&PID_0150'
   if ($usbPkg -ne 'C:\Windows\INF\oem43.inf') { $fail += "TP-Link USB vendor fallback picked '$usbPkg', want oem43.inf" }
   $usbRealtekStore = @((Drv 'oem45.inf' 'netrtwlanu.inf' 'Realtek Semiconductor Corp.' 'Net' '06/01/2024 10.0.0.2'))
   $usbRtlPkg = Select-VendorInfPackage @() $usbRealtekStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' }
   if ($usbRtlPkg -ne 'C:\Windows\INF\oem45.inf') { $fail += "Realtek USB vendor fallback picked '$usbRtlPkg', want oem45.inf" }
   $winusbInf = ConvertFrom-InfText "[Version]`nClass=USBDevice`nProvider=%Provider%`nCatalogFile=nekodrop_winusb.cat`n[Strings]`nProvider=`"winairdrop project`"`n; nekodrop_winusb" 'oem44.inf'
   if ($winusbInf.OriginalName -ne 'nekodrop_winusb.inf' -or $winusbInf.ProviderName -ne 'winairdrop project') { $fail += 'our WinUSB INF not recognized from its text' }
-  # The Realtek RTL8821CU USB adapter (0BDA:C820, MI_02 WLAN function).
-  $usb8821Id = 'USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002'
+  # The Realtek RTL8821CU USB adapter (0BDA:C820, composite: MI_00=BT, MI_02=WLAN).
+  $usb8821ParentId = 'USB\VID_0BDA&PID_C820\00E04C000001'
+  $usb8821BtId     = 'USB\VID_0BDA&PID_C820&MI_00\7&1D92DF5B&0&0000'
+  $usb8821Id       = 'USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002'
   $usb8821 = Get-UsbVendorDevice $usb8821Id
-  if (-not $usb8821 -or $usb8821.Key -ne '0BDA:C820' -or $usb8821.HardwareId -ne 'USB\VID_0BDA&PID_C820') { $fail += '0BDA:C820 did not parse as USB' }
+  if (-not $usb8821 -or $usb8821.Key -ne '0BDA:C820' -or $usb8821.Interface -ne '02' -or $usb8821.HardwareId -ne 'USB\VID_0BDA&PID_C820&MI_02') { $fail += '0BDA:C820 MI_02 did not preserve interface in HardwareId' }
   if ($KnownUsbCatalogIds -notcontains '0BDA:C820') { $fail += '0BDA:C820 missing from the known USB catalog' }
   if (-not $VendorProfiles.ContainsKey('0BDA')) { $fail += '0BDA USB vendor profile missing' }
+  $usb8821Parent = Dev $usb8821ParentId 'usbccgp' 'usb.inf' 'Microsoft' 'USB Composite Device'
+  $usb8821Bt     = Dev $usb8821BtId 'BTHUSB' 'bth.inf' 'Realtek' 'Realtek Bluetooth Adapter'
+  $usb8821Wifi   = Dev $usb8821Id 'rtwlanu' 'oem50.inf' 'Realtek Semiconductor Corp.' 'Realtek 8821CU Wireless LAN'
+  $picked8821 = Resolve-RestoreTargetDevice @($usb8821Parent, $usb8821Bt, $usb8821Wifi) @()
+  if (-not $picked8821 -or $picked8821.InstanceId -ne $usb8821Id) { $fail += '0BDA:C820 selected composite parent or Bluetooth instead of MI_02 Wi-Fi' }
+  if ($null -ne (Resolve-RestoreTargetDevice @($usb8821Parent, $usb8821Bt) @())) { $fail += '0BDA:C820 non-Wi-Fi interfaces were wrongly selected' }
+  $plan8821 = Get-RestoreBindPlan (Dev $usb8821Id 'WinUSB' 'oem44.inf' 'winairdrop project' 'RTL8821CU WinUSB') $usbPub
+  if (-not $plan8821 -or $plan8821.Target -ne 'USB\VID_0BDA&PID_C820&MI_02' -or $plan8821.InfMatch -ne 'USB\VID_0BDA&PID_C820&MI_02') { $fail += "0BDA:C820 bind plan dropped MI_02: $($plan8821 | Out-String)" }
+  # Windows 11 XML store (no InfText property): verify INF file HardwareId match
+  # prevents a newer Realtek 2.5GbE Ethernet driver from being bound to Wi-Fi.
+  $win11Store = @(
+    (Drv 'oem60.inf' 'rt25cx21x64.inf' 'Realtek' 'Net' '05/01/2025 1125.20.0.1'),
+    (Drv 'oem61.inf' 'netrtwlanu.inf'  'Realtek' 'Net' '05/01/2024 1030.44.0.1')
+  )
+  $win11Files = @{
+    'C:\Windows\INF\oem60.inf' = '[Realtek.NTamd64] %Desc%=Install,PCI\VEN_10EC&DEV_8125'
+    'C:\Windows\INF\oem61.inf' = '[Realtek.NTamd64] %Desc%=Install,USB\VID_0BDA&PID_C820&MI_02'
+  }
+  $missingPick = Select-VendorInfPackage @() $win11Store '0BDA' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'USB\VID_0BDA&PID_C820&MI_02'
+  if ($missingPick) { $fail += 'unreadable Win11 INF selected without hardware ID evidence' }
+  $win11Pick = Select-VendorInfPackage @() $win11Store '0BDA' 'C:\Windows' { param($p) $win11Files.ContainsKey($p) } { param($p) $win11Files[$p] } -HardwareId 'USB\VID_0BDA&PID_C820&MI_02'
+  if ($win11Pick -ne 'C:\Windows\INF\oem61.inf') { $fail += "Windows 11 XML store picked wrong INF (Ethernet over Wi-Fi): got '$win11Pick'" }
 
   # 9. Board-restricted WCN7850 (17CB:1107): unverified board isolation,
   #    legacy proxy recovery, dual identical adapters, and missing-target fail-closed.
@@ -924,12 +982,21 @@ if (-not $dev) {
 
   & $removePackages
 
-  # If the bind did not take, let Plug and Play choose again: with nekodrop's
-  # packages gone, the vendor's is the best match left. Skip if the target
-  # instance is no longer present (unplugged) or was already healthy native.
+  # If the bind did not take, or the vendor driver landed in Error (e.g. Code 10
+  # after a crash or sleep), restart first and then re-detect the card: with
+  # nekodrop's packages gone, the vendor's is the best match left. Skip if the
+  # target instance is no longer present (unplugged) or was already healthy native.
   $now = Get-PnpDevice -PresentOnly -InstanceId $dev.InstanceId -ErrorAction SilentlyContinue
   $service = if ($now) { (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data } else { $null }
-  if ($now -and ($bindPlan.NeedsBind -or ($service -in $ProxyServices)) -and (-not $bound -or $service -in $ProxyServices)) {
+  if ($now -and $bindPlan.NeedsBind -and $service -and ($service -notin $ProxyServices) -and ("$($now.Status)".Trim() -ne 'OK')) {
+    "   restarting the card (status: $($now.Status))"
+    pnputil /restart-device $dev.InstanceId | Out-Null
+    Start-Sleep 3
+    $now = Get-PnpDevice -PresentOnly -InstanceId $dev.InstanceId -ErrorAction SilentlyContinue
+    $service = if ($now) { (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data } else { $null }
+  }
+  $stillErrored = $now -and ($bindPlan.NeedsBind) -and ("$($now.Status)".Trim() -ne 'OK')
+  if ($now -and ($bindPlan.NeedsBind -or ($service -in $ProxyServices)) -and (-not $bound -or $service -in $ProxyServices -or $stillErrored)) {
     '   re-detecting the card'
     pnputil /remove-device $dev.InstanceId | Out-Null
     pnputil /scan-devices | Out-Null
@@ -991,9 +1058,15 @@ $after = if ($dev) {
 }
 if (-not $after -and $dev -and (-not $bindPlan -or $bindPlan.Mode -ne 'instance')) {
   $after = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).Key -eq $busInfo.Key
+    if (-not $busInfo) { return $false }
+    $candBus = Get-BusVendorDevice $_.InstanceId
+    if (-not $candBus -or $candBus.Key -ne $busInfo.Key) { return $false }
+    if ($busInfo.HardwareId -and $candBus.HardwareId -ne $busInfo.HardwareId) { return $false }
+    if ($_.InstanceId -like 'USB\*' -and -not (Test-RestoreUsbInterfaceAllowed $candBus)) { return $false }
+    return $true
   } | Select-Object -First 1
 }
+$exitCode = 0
 if ($dev) {
   $afterProfile = if ($after) {
     $afterBus = Get-BusVendorDevice $after.InstanceId
@@ -1007,9 +1080,11 @@ if ($dev) {
   }
   $outcome = Get-RestoreOutcome $after "$service" $afterProfile
   $outcome.Message
+  if (-not $outcome.Succeeded) { $exitCode = 1 }
 }
 if ($Uninstall) {
   $un = Join-Path $env:ProgramFiles 'nekodrop\uninstall.ps1'
   if (Test-Path $un) { 'Uninstalling nekodrop'; & $un }
 }
 Stop-Transcript | Out-Null
+if ($exitCode -ne 0) { exit $exitCode }

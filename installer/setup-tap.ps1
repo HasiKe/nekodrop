@@ -60,9 +60,12 @@ function New-TapName($adapters) {
 
 function Get-TapForRemoval($adapters, $tapGuids, $createdGuid) {
   foreach ($a in $adapters) {
-    # Before ownership was recorded, setup always created its TAP as 'nekodrop'.
-    if (($a.Name -eq 'nekodrop' -or ($a.Name -eq 'nekodrop-tap' -and $createdGuid -eq [string]([guid]$a.InterfaceGuid))) -and
-        $a.PnPDeviceID -and (Test-Tap $a $tapGuids)) { $a }
+    # Names can change. Use the recorded GUID even after a rename, and
+    # only fall back to the old canonical alias for pre-marker installs.
+    if (-not $a.PnPDeviceID -or -not (Test-Tap $a $tapGuids)) { continue }
+    if ($createdGuid) {
+      if ($createdGuid -eq [string]([guid]$a.InterfaceGuid)) { $a }
+    } elseif ($a.Name -eq 'nekodrop') { $a }
   }
 }
 
@@ -88,8 +91,11 @@ if ($SelfTest) {
   if (-not $blocked) { throw 'accepted two occupied creation names' }
   $all = @($vnic,$vpn,$backup,$alt,$canonical)
   $owned = @(Get-TapForRemoval $all $supported ([string]$alt.InterfaceGuid))
-  if ($owned.Count -ne 2 -or $owned -notcontains $canonical -or $owned -notcontains $alt) { throw 'wrong owned TAPs' }
-  $legacy = @(Get-TapForRemoval $all $supported ([string]$backup.InterfaceGuid))
+  if ($owned.Count -ne 1 -or $owned[0] -ne $alt) { throw 'wrong owned TAPs' }
+  $renamed = Adapter 'Renamed by Windows' ([string]$alt.InterfaceGuid)
+  $owned = @(Get-TapForRemoval @($vpn,$canonical,$renamed) $supported ([string]$alt.InterfaceGuid))
+  if ($owned.Count -ne 1 -or $owned[0] -ne $renamed) { throw 'renamed adapter lost its owner' }
+  $legacy = @(Get-TapForRemoval $all $supported '')
   if ($legacy.Count -ne 1 -or $legacy[0] -ne $canonical) { throw 'selected a reused or backup TAP for removal' }
 
   & {
@@ -157,11 +163,9 @@ if (-not $tap) {
     $tap = Find-NewTap
   }
   if (-not $tap) { throw 'no new TAP adapter appeared' }
+  New-Item -ItemType Directory -Force $stateDir | Out-Null
+  Set-Content -LiteralPath $marker -Value ([string]([guid]$tap.InterfaceGuid)) -Encoding ASCII
   Rename-NetAdapter -InputObject $tap -NewName $name
-  if ($name -eq 'nekodrop-tap') {
-    New-Item -ItemType Directory -Force $stateDir | Out-Null
-    Set-Content -LiteralPath $marker -Value ([string]([guid]$tap.InterfaceGuid)) -Encoding ASCII
-  }
   "created TAP adapter '$name' ($($tap.InterfaceDescription))"
 } else {
   $name = $tap.Name

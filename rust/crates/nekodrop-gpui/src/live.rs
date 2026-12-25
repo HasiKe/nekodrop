@@ -102,7 +102,7 @@ pub struct Snapshot {
     pub identity_revision:u64,
     pub auto_accept: String,
     pub xiaomi_mode: String,
-    pub original_media:bool,
+    pub media_mode:usize,
     pub heic:bool,
     pub trusted:Vec<String>,
     pub recent:Vec<String>,
@@ -1904,7 +1904,7 @@ async fn run(
                     } else {
                         "account".to_string()
                     };
-                    s.original_media=settings.media_format=="original";
+                    s.media_mode=match settings.media_format.as_str() { "original"=>1, "split"=>2, _=>0 };
                     s.heic=settings.auto_convert_heic;
                     s.trusted=settings.always_accept.clone();
                     s.recent=settings.recent_senders.clone();

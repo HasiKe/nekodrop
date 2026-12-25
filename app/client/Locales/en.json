@@ -211,7 +211,8 @@
   "hist.sendFailed": "Failed",
   "set.mediaTitle": "Receiving & conversion",
   "set.mediaFormat": "Photo & video format",
-  "set.mediaFormatHint": "Compatible mode lets iPhone convert to JPG / H.264 before sending; Original keeps HEIC / HEVC.",
+  "set.mediaFormatHint": "Compatible: JPEG and H.264. Original: HEIC and HEVC. Mixed: JPEG photos and original videos.",
+  "set.media.split": "Mixed",
   "set.media.compatible": "Compatible",
   "set.media.original": "Original",
   "set.autoHeic": "Auto-create JPG for HEIC / Live Photos",
@@ -1061,5 +1062,8 @@
   "aid.plusContactKeyClear": "Clear",
   "aid.plusContactKeyInvalid": "Enter a valid app-specific password.",
   "aid.plusContactKeyNeeded": "No app-specific password is saved. Enter and save one first.",
-  "aid.plusContactKeySaveFailed": "Could not save the app-specific password"
+  "aid.plusContactKeySaveFailed": "Could not save the app-specific password",
+  "mta.emptyTitle": "No sharing or relay modules installed",
+  "mta.emptyHint": "Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here.",
+  "mta.openPlugins": "Open Plugins"
 }

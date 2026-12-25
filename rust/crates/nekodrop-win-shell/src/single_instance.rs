@@ -143,7 +143,7 @@ pub fn acquire_or_forward_with_global(
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
-            let _ = forward_args_to_pipe(pipe_name, args);
+            forward_args_to_pipe(pipe_name, args)?;
             return Ok(SingleInstanceOutcome::ForwardedToExisting);
         }
         let global_handle = if let Some(global_name) = global_mutex_name {
@@ -195,12 +195,12 @@ pub fn forward_args_to_pipe(pipe_name: &str, args: &[String]) -> io::Result<()> 
     let bytes = payload.as_bytes();
 
     let mut last_err = io::Error::new(io::ErrorKind::TimedOut, "pipe connect timed out");
-    for attempt in 0..3 {
+    for attempt in 0..40 {
         if attempt > 0 {
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(125));
         }
         unsafe {
-            let _ = WaitNamedPipeW(pipe_w.as_ptr(), 4000);
+            let _ = WaitNamedPipeW(pipe_w.as_ptr(), 125);
             let handle = CreateFileW(
                 pipe_w.as_ptr(),
                 FILE_GENERIC_WRITE,
@@ -224,7 +224,7 @@ pub fn forward_args_to_pipe(pipe_name: &str, args: &[String]) -> io::Result<()> 
             );
             let _ = FlushFileBuffers(handle);
             CloseHandle(handle);
-            if ok != 0 {
+            if ok != 0 && written as usize == bytes.len() {
                 return Ok(());
             }
             last_err = io::Error::last_os_error();
@@ -233,8 +233,13 @@ pub fn forward_args_to_pipe(pipe_name: &str, args: &[String]) -> io::Result<()> 
     Err(last_err)
 }
 
+/// Only the current user; preserve the primary's default integrity boundary.
+fn arg_pipe_sddl(sid: &str) -> String {
+    format!("D:(A;;GRGW;;;{sid})")
+}
+
 /// Starts a background listener on `\\.\pipe\<pipe_name>` allowing connections from the
-/// current user's SID even across UAC integrity boundaries (#45).
+/// current user's SID at the primary's integrity level.
 pub fn spawn_arg_pipe_listener<F>(
     pipe_name: String,
     stop: Arc<AtomicBool>,
@@ -249,7 +254,7 @@ where
             let full_pipe = format!("\\\\.\\pipe\\{pipe_name}");
             let pipe_w: Vec<u16> = full_pipe.encode_utf16().chain(Some(0)).collect();
             let sid = current_user_sid();
-            let sddl = sid.as_deref().map(|s| format!("D:(A;;GRGW;;;{s})"));
+            let sddl = sid.as_deref().map(arg_pipe_sddl);
             while !stop.load(Ordering::Relaxed) {
                 let mut sd_ptr: *mut c_void = null_mut();
                 let mut sa = SECURITY_ATTRIBUTES {
@@ -376,5 +381,88 @@ mod tests {
         let after_drop = acquire_or_forward_with_global(&local_b, Some(&global), &pipe, &[])
             .expect("second session should acquire after first exits");
         assert!(matches!(after_drop, SingleInstanceOutcome::Primary(_)));
+    }
+
+    #[test]
+    fn arg_pipe_sddl_preserves_primary_integrity() {
+        let sddl = arg_pipe_sddl("S-1-5-21-1-2-3-1001");
+        assert_eq!(sddl, "D:(A;;GRGW;;;S-1-5-21-1-2-3-1001)");
+
+        // Explicitly verify Windows parses the SDDL (spawn_arg_pipe_listener falls back to null on failure).
+        let live_sid = current_user_sid().expect("current_user_sid should succeed on Windows");
+        let live_sddl = arg_pipe_sddl(&live_sid);
+        let live_sddl_w: Vec<u16> = live_sddl.encode_utf16().chain(Some(0)).collect();
+        let mut sd_ptr: *mut c_void = null_mut();
+        let parsed = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                live_sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd_ptr,
+                null_mut(),
+            )
+        };
+        assert!(parsed != 0 && !sd_ptr.is_null(), "Windows must parse SDDL: {live_sddl}");
+        unsafe {
+            LocalFree(sd_ptr);
+        }
+
+        // Verify pipe creation + client write at the caller's IL with bounded startup/shutdown loops.
+        let pid = std::process::id();
+        let pipe = format!("nekodrop-test-sddl-{pid}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let rx_clone = received.clone();
+        let listener = spawn_arg_pipe_listener(pipe.clone(), stop.clone(), move |args| {
+            *rx_clone.lock().unwrap() = args;
+        });
+
+        let expected = vec!["--send".to_string(), "C:\\Temp\\photo.jpg".to_string()];
+        let full_pipe = format!("\\\\.\\pipe\\{pipe}");
+        let pipe_w: Vec<u16> = full_pipe.encode_utf16().chain(Some(0)).collect();
+
+        // Wait up to 5 s for the background thread to create its pipe instance before forwarding.
+        let mut sent = false;
+        for _ in 0..100 {
+            let ready = unsafe { WaitNamedPipeW(pipe_w.as_ptr(), 50) != 0 };
+            if ready && forward_args_to_pipe(&pipe, &expected).is_ok() {
+                sent = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sent, "forwarding args over SDDL-protected pipe should succeed");
+
+        for _ in 0..100 {
+            if !received.lock().unwrap().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(*received.lock().unwrap(), expected);
+
+        stop.store(true, Ordering::Release);
+        // Bounded lightweight wake loop so ConnectNamedPipe cannot hang if the listener re-entered.
+        for _ in 0..200 {
+            if listener.is_finished() {
+                break;
+            }
+            unsafe {
+                let h = CreateFileW(
+                    pipe_w.as_ptr(),
+                    FILE_GENERIC_WRITE,
+                    0,
+                    null(),
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    null_mut(),
+                );
+                if h != INVALID_HANDLE_VALUE {
+                    CloseHandle(h);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(listener.is_finished(), "arg pipe listener thread did not exit cleanly");
+        listener.join().unwrap();
     }
 }

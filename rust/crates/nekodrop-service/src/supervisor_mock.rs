@@ -23,6 +23,7 @@ struct Sim {
     fail_proxy: bool,
     no_auto_saved: bool,
     wired: bool,
+    ipv6_repair: Option<crate::awdl_ipv6::Ipv6>,
     last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
@@ -77,7 +78,9 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn repair_awdl_ipv6(&self) -> crate::awdl_ipv6::Ipv6 {
         self.record("repair-ipv6");
-        crate::awdl_ipv6::Ipv6::Repaired
+        self.state()
+            .ipv6_repair
+            .unwrap_or(crate::awdl_ipv6::Ipv6::Repaired)
     }
     fn still_off_bus(&self, _: &CardInfo) -> bool {
         self.record("probe-off-bus");
@@ -370,6 +373,211 @@ fn awdl_ipv6_is_mended_once() {
     missing();
     s.tick(t + sec(4));
     assert_eq!(count("repair-ipv6"), 1);
+    assert!(!s.lock().detail.is_empty());
+}
+
+#[cfg_attr(test, test)]
+fn late_ipv6_repair_relaunches_once() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let count = || h.state().ops.iter().filter(|o| *o == "awdld").count();
+    let started = count();
+    s.lock().rt.ipv6_retries = 1;
+    {
+        let mut m = h.state();
+        let generation = m.generation;
+        m.lines.push(Output {
+            generation, radio: false,
+            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
+        });
+    }
+    s.tick(t + sec(1));
+    h.line("ready on channel 6");
+    s.tick(t + sec(2));
+    s.tick(t + sec(3));
+    assert_eq!(count(), started + 1);
+}
+
+/// Transient boot-time error 1168 (awdl0 already torn down by awdld -> Ipv6::Unknown):
+/// retries with 10s/20s/40s non-blocking backoff and resets budget + detail once awdl0 comes up.
+#[cfg_attr(test, test)]
+fn awdl_ipv6_unknown_retries_with_backoff_and_resets_on_ready() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().ipv6_repair = Some(crate::awdl_ipv6::Ipv6::Unknown);
+    boot(&s, &h, t);
+    let emit_awdl = |line: &str| {
+        let mut m = h.state();
+        let generation = m.generation;
+        m.lines.push(Output {
+            generation,
+            radio: false,
+            line: line.into(),
+        })
+    };
+    let missing = || {
+        emit_awdl(
+            "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)",
+        )
+    };
+    let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
+    let started = count("awdld");
+
+    // 1st failure -> schedules 10 s retry without immediate relaunch.
+    missing();
+    s.tick(t + sec(1));
+    assert_eq!((count("repair-ipv6"), count("awdld")), (1, started));
+    assert_eq!(s.lock().rt.ipv6_retry_at, Some(t + sec(11)));
+
+    // Before 10 s deadline -> still waiting.
+    s.tick(t + sec(10));
+    assert_eq!(count("awdld"), started);
+
+    // At 10 s deadline -> relaunches.
+    s.tick(t + sec(11));
+    h.line("ready on channel 6");
+    s.tick(t + sec(12));
+    s.tick(t + sec(13));
+    assert_eq!(count("awdld"), started + 1);
+
+    // 2nd failure -> schedules 20 s retry.
+    missing();
+    s.tick(t + sec(14));
+    assert_eq!(count("repair-ipv6"), 2);
+    assert_eq!(s.lock().rt.ipv6_retry_at, Some(t + sec(34)));
+
+    // At 20 s deadline -> relaunches again and succeeds with host interface ready.
+    s.tick(t + sec(34));
+    h.line("ready on channel 6");
+    s.tick(t + sec(35));
+    s.tick(t + sec(36));
+    assert_eq!(count("awdld"), started + 2);
+
+    emit_awdl("14:03:04 INFO : host interface awdl0, index 47");
+    s.tick(t + sec(37));
+    assert_eq!(s.lock().rt.ipv6_retries, 0);
+    assert!(s.lock().rt.ipv6_retry_at.is_none());
+    assert_eq!(s.snapshot()["detail"], "");
+
+    // Budget was reset: a later failure starts fresh at 10 s.
+    missing();
+    s.tick(t + sec(38));
+    assert_eq!(s.lock().rt.ipv6_retry_at, Some(t + sec(48)));
+}
+
+/// Exhausting the 10s/20s/40s retry budget keeps RadioState::On, surfaces the error in
+/// detail, and stops further retries.
+#[cfg_attr(test, test)]
+fn awdl_ipv6_unknown_stops_after_budget_and_sets_detail() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().ipv6_repair = Some(crate::awdl_ipv6::Ipv6::Unknown);
+    boot(&s, &h, t);
+    let missing = || {
+        let mut m = h.state();
+        let generation = m.generation;
+        m.lines.push(Output {
+            generation,
+            radio: false,
+            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
+        })
+    };
+    let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
+    let started = count("awdld");
+
+    let mut now = t + sec(1);
+    for (idx, delay) in [10u64, 20, 40].into_iter().enumerate() {
+        missing();
+        s.tick(now);
+        assert_eq!(s.lock().rt.ipv6_retry_at, Some(now + sec(delay)));
+        now += sec(delay);
+        s.tick(now);
+        h.line("ready on channel 6");
+        now += sec(1);
+        s.tick(now);
+        now += sec(1);
+        s.tick(now);
+        assert_eq!(count("awdld"), started + idx + 1);
+    }
+
+    // 4th failure exhausts budget: keeps radio "on", sets detail, no retry scheduled.
+    missing();
+    now += sec(1);
+    s.tick(now);
+    assert_eq!(s.snapshot()["radio"], "on");
+    assert_eq!(
+        s.snapshot()["detail"],
+        crate::awdl_ipv6::message(crate::awdl_ipv6::Ipv6::Unknown)
+    );
+    assert!(s.lock().rt.ipv6_retry_at.is_none());
+    let repairs_at_cap = count("repair-ipv6");
+
+    // Further missing lines and elapsed time do not retry or re-run repair.
+    missing();
+    s.tick(now + sec(60));
+    assert_eq!(count("repair-ipv6"), repairs_at_cap);
+    assert_eq!(count("awdld"), started + 3);
+}
+
+/// Non-transient IPv6 failures (DisabledComponents off or awdl0 already bound) do not retry.
+#[cfg_attr(test, test)]
+fn awdl_ipv6_off_and_bound_do_not_retry() {
+    for state in [crate::awdl_ipv6::Ipv6::Off(0x10), crate::awdl_ipv6::Ipv6::Bound] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        h.state().ipv6_repair = Some(state);
+        boot(&s, &h, t);
+        let missing = || {
+            let mut m = h.state();
+            let generation = m.generation;
+            m.lines.push(Output {
+                generation,
+                radio: false,
+                line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
+            })
+        };
+        let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
+        let started = count("awdld");
+
+        missing();
+        s.tick(t + sec(1));
+        assert_eq!(count("repair-ipv6"), 1);
+        assert_eq!(count("awdld"), started);
+        assert!(s.lock().rt.ipv6_retry_at.is_none());
+        assert_eq!(s.snapshot()["radio"], "on");
+        assert_eq!(s.snapshot()["detail"], crate::awdl_ipv6::message(state));
+
+        missing();
+        s.tick(t + sec(60));
+        assert_eq!(count("repair-ipv6"), 1);
+        assert_eq!(count("awdld"), started);
+    }
+}
+
+/// Stopping/switching mode off cancels any pending delayed awdl0 IPv6 retry.
+#[cfg_attr(test, test)]
+fn awdl_ipv6_pending_retry_is_cancelled_on_mode_off() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().ipv6_repair = Some(crate::awdl_ipv6::Ipv6::Unknown);
+    boot(&s, &h, t);
+    {
+        let mut m = h.state();
+        let generation = m.generation;
+        m.lines.push(Output {
+            generation,
+            radio: false,
+            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
+        });
+    }
+    let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
+    let started = count("awdld");
+
+    s.tick(t + sec(1));
+    assert_eq!(s.lock().rt.ipv6_retry_at, Some(t + sec(11)));
+
+    s.dispatch(1, &json!({"do":"mode","mode":"off"}), t + sec(5));
+    s.tick(t + sec(6));
+    s.tick(t + sec(20));
+    assert!(s.lock().rt.ipv6_retry_at.is_none());
+    assert_eq!(s.lock().rt.ipv6_retries, 0);
+    assert_eq!(count("awdld"), started);
 }
 #[cfg(test)]
 #[test]
@@ -1827,6 +2035,11 @@ pub fn selftest() {
     sleep_and_wake();
     sleep_wipes_the_card();
     awdl_ipv6_is_mended_once();
+    late_ipv6_repair_relaunches_once();
+    awdl_ipv6_unknown_retries_with_backoff_and_resets_on_ready();
+    awdl_ipv6_unknown_stops_after_budget_and_sets_detail();
+    awdl_ipv6_off_and_bound_do_not_retry();
+    awdl_ipv6_pending_retry_is_cancelled_on_mode_off();
     concurrent();
     demand();
     modes();

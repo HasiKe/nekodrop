@@ -14,7 +14,7 @@ pub struct Preferences {
     quick: Option<bool>,
     idle: Option<usize>,
     accept: Option<usize>,
-    original: Option<bool>,
+    media_mode: Option<usize>,
     heic: Option<bool>,
     added: Vec<String>,
     removed: Vec<String>,
@@ -63,9 +63,9 @@ impl Preferences {
                 patch["Ask"] = json!(i != 2)
             }
         }
-        if let Some(v) = self.original {
-            if v != s.original_media {
-                patch["MediaFormat"] = json!(if v { "original" } else { "compatible" })
+        if let Some(v) = self.media_mode {
+            if v != s.media_mode {
+                patch["MediaFormat"] = json!(["compatible", "original", "split"][v])
             }
         }
         if let Some(v) = self.heic {
@@ -110,7 +110,7 @@ fn segment(
             match group {
                 0 => n.idle = Some(i),
                 1 => n.accept = Some(i),
-                _ => n.original = Some(i == 1),
+                _ => n.media_mode = Some(i),
             }
         }));
         left += size;
@@ -207,7 +207,7 @@ impl Ui {
                 .position(|v| state.auto_accept == *v)
                 .unwrap_or(0)
         });
-        let original = n.original.unwrap_or(state.original_media);
+        let media_mode = n.media_mode.unwrap_or(state.media_mode);
         let heic = n.heic.unwrap_or(state.heic);
         let mut receive = forms::Group::new();
         let mut media = forms::Group::new().title(L::t("set.mediaTitle"));
@@ -225,8 +225,8 @@ impl Ui {
                 2,
                 &mut media,
                 "set.mediaFormat",
-                vec![L::t("set.media.compatible"), L::t("set.media.original")],
-                usize::from(original),
+                vec![L::t("set.media.compatible"), L::t("set.media.original"), L::t("set.media.split")],
+                media_mode,
             ),
         ] {
             let widths: Vec<_> = values
@@ -415,6 +415,20 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::{Preferences, json};
+    #[test]
+    fn split_media_roundtrip() {
+        let mut s = crate::live::Snapshot::default();
+        let mut prefs = Preferences::default();
+        prefs.media_mode = Some(2);
+        let mut patch = json!({});
+        prefs.collect(&s, &mut patch, &mut vec![]);
+        assert_eq!(patch["MediaFormat"], "split");
+        s.media_mode = 2;
+        patch = json!({});
+        prefs.collect(&s, &mut patch, &mut vec![]);
+        assert_eq!(patch, json!({}));
+    }
+
     #[test]
     fn saves_explicit_edits_only() {
         let mut s = crate::live::Snapshot::default();

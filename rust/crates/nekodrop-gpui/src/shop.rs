@@ -12,6 +12,14 @@ pub struct Shop {
     pub source: Option<Entity<input::Edit>>,
     category: usize,
 }
+impl Shop {
+    pub(super) fn select_protocol_category(&mut self) {
+        self.category = CATS
+            .iter()
+            .position(|(cat, _)| *cat == "protocol")
+            .unwrap_or(0);
+    }
+}
 const CATS: [(&str, &str); 6] = [
     ("", "store.cat.all"),
     ("ui", "store.cat.ui"),

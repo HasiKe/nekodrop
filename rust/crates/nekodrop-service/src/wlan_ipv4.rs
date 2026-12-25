@@ -165,7 +165,8 @@ pub fn dhcp_args(name: &str, what: &str) -> Vec<String> {
 }
 fn matches(x: &Ipv4Setup, now: Option<Ipv4Setup>) -> bool {
     now.is_some_and(|n| {
-        (x.addresses.is_empty() || n.addresses == x.addresses)
+        (x.addresses.is_empty() || (n.addresses == x.addresses && n.masks == x.masks
+            && (x.gateways.is_empty() || n.gateways.first() == x.gateways.first())))
             && (x.dns.is_empty() || n.dns == x.dns)
     })
 }
@@ -241,6 +242,12 @@ pub fn selftest() {
         "192.168.1.1",
         "223.5.5.5,8.8.8.8",
     );
+    let mut changed = x.clone();
+    changed.masks[0] = "255.255.0.0".to_owned();
+    assert!(!matches(&x, Some(changed)));
+    let mut changed = x.clone();
+    changed.gateways.clear();
+    assert!(!matches(&x, Some(changed)));
     assert_eq!(x.addresses.len(), 2);
     assert_eq!(x.gateways.len(), 1);
     assert_eq!(x.dns[1], "8.8.8.8");

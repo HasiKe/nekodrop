@@ -705,8 +705,50 @@ static void test_scoped_sniffer() {
   assert(!s.due(false, 9000000) && s.due(true, 9000000));
 }
 
+static void test_pending_addba_matching_and_dup_reject() {
+  std::array<mtk::PendingAddbaEntry, 4> tbl{};
+  const uint8_t peer_a[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01};
+  const uint8_t peer_b[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02};
+
+  /* Record request (ssn=0x345, amsdu=true) and consume once; second consume
+   * (retransmitted ADDBA_RESP) must return false instead of leaving ssn=0. */
+  mtk::record_pending_addba(tbl, peer_a, 0, 7, 0x345u, true, 100);
+  uint16_t ssn = 0;
+  bool amsdu = false; /* peer responded amsdu=0 -> negotiated amsdu stays false */
+  assert(mtk::consume_pending_addba(tbl, peer_a, 0, 7, ssn, amsdu));
+  assert(ssn == 0x345u && !amsdu);
+
+  ssn = 0x111u;
+  amsdu = true;
+  assert(!mtk::consume_pending_addba(tbl, peer_a, 0, 7, ssn, amsdu));
+  assert(ssn == 0x111u);
+
+  /* Peer responded amsdu=1 while request had amsdu=0 -> AND produces false. */
+  mtk::record_pending_addba(tbl, peer_b, 2, 9, 0x789u, false, 200);
+  amsdu = true;
+  assert(mtk::consume_pending_addba(tbl, peer_b, 2, 9, ssn, amsdu));
+  assert(ssn == 0x789u && !amsdu);
+
+  /* Retransmitted ADDBA_REQ with an earlier free slot must update in place
+   * rather than leaving a duplicate entry that defeats dup ADDBA_RESP reject. */
+  mtk::record_pending_addba(tbl, peer_a, 0, 1, 0x010u, true, 300);
+  mtk::record_pending_addba(tbl, peer_b, 0, 7, 0x100u, true, 310);
+  amsdu = true;
+  assert(mtk::consume_pending_addba(tbl, peer_a, 0, 1, ssn, amsdu));
+  mtk::record_pending_addba(tbl, peer_b, 0, 7, 0x105u, true, 320);
+  amsdu = true;
+  assert(mtk::consume_pending_addba(tbl, peer_b, 0, 7, ssn, amsdu));
+  assert(ssn == 0x105u && amsdu);
+  assert(!mtk::consume_pending_addba(tbl, peer_b, 0, 7, ssn, amsdu));
+
+  /* Out-of-range TID (>= 8) must be rejected safely. */
+  mtk::record_pending_addba(tbl, peer_a, 8, 1, 0x100u, true, 400);
+  assert(!mtk::consume_pending_addba(tbl, peer_a, 8, 1, ssn, amsdu));
+}
+
 int main() {
   test_scoped_sniffer();
+  test_pending_addba_matching_and_dup_reject();
   test_multipeer_isolation_and_eviction();
   test_addba_response_front_dedup_and_full_eviction();
   test_rx_stall_tracker_busy_vs_quiet_and_awdl_isolation();

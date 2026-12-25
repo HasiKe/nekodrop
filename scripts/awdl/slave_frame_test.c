@@ -170,7 +170,10 @@ static void check_slave_channel(struct awdl_chan chan, uint8_t expected_legacy_c
 	expect(psf_af->subtype == AWDL_ACTION_PSF, "post-rotation discovery frame subtype is PSF");
 	const uint8_t *pt4_raw = find_tlv_hdr(frame, n_psf, AWDL_SYNCHRONIZATON_PARAMETERS_TLV, &t4_len);
 	const uint8_t *pt12_raw = find_tlv_hdr(frame, n_psf, AWDL_DATA_PATH_STATE_TLV, &t12_len);
+	uint16_t pt7_len = 0;
+	const uint8_t *pt7_raw = find_tlv_hdr(frame, n_psf, AWDL_ENHANCED_DATA_RATE_CAPABILITIES_TLV, &pt7_len);
 	expect(pt4_raw != NULL && pt12_raw != NULL, "slave PSF carries TLV4 and TLV12");
+	expect(pt7_raw != NULL && pt7_len == 8, "slave PSF carries HT Capabilities TLV 7");
 	if (pt4_raw && pt12_raw) {
 		const struct awdl_sync_params_tlv *pt4 = (const struct awdl_sync_params_tlv *) pt4_raw;
 		const struct awdl_data_path_state_tlv *pt12 = (const struct awdl_data_path_state_tlv *) pt12_raw;

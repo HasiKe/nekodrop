@@ -211,7 +211,8 @@
   "hist.sendFailed": "실패",
   "set.mediaTitle": "수신 및 변환",
   "set.mediaFormat": "사진 & 비디오 형식",
-  "set.mediaFormatHint": "호환 모드는 iPhone을 전송하기 전에 JPG / H.264로 변환 할 수 있습니다; 원본은 HEIC / HEVC를 유지합니다.",
+  "set.mediaFormatHint": "호환성: JPEG 및 H.264. 원본: HEIC 및 HEVC. 혼합: 사진은 JPEG, 동영상은 원본 형식.",
+  "set.media.split": "혼합",
   "set.media.compatible": "호환성",
   "set.media.original": "원본",
   "set.autoHeic": "HEIC / 라이브 사진을 위한 자동 JPG 만들기",
@@ -1061,5 +1062,8 @@
   "aid.plusContactKeyClear": "지우기",
   "aid.plusContactKeyInvalid": "유효한 앱 암호를 입력하세요.",
   "aid.plusContactKeyNeeded": "저장된 앱 암호가 없습니다. 먼저 입력하고 저장하세요.",
-  "aid.plusContactKeySaveFailed": "앱 암호를 저장하지 못했습니다"
+  "aid.plusContactKeySaveFailed": "앱 암호를 저장하지 못했습니다",
+  "mta.emptyTitle": "설치된 공유 또는 릴레이 모듈이 없습니다",
+  "mta.emptyHint": "플러그인에서 OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share 또는 릴레이 모듈을 추가한 뒤 여기에서 스위치를 켜세요.",
+  "mta.openPlugins": "플러그인 열기"
 }

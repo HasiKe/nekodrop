@@ -170,7 +170,10 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.firmware = "iwlwifi-so-a0-hr-b0-68.ucode";
       c.ax201_sof_hr2 = is_ax201_sof_hr2(device, subsystem_id, hw_rev, rf_id);
       c.tested = c.ax201_sof_hr2 && device == 0x7AF0;
-      c.name = c.ax201_sof_hr2 ? "Intel(R) Wi-Fi 6 AX201 (SoF/HR2)" : "Intel(R) Wi-Fi 6 AX203/AX201 (So)";
+      if (device == 0x51F0 && subsystem_id == 0x02448086) {
+        c.name = "Intel(R) Wi-Fi 6 AX101";
+        c.vht_1ss = true;
+      } else c.name = c.ax201_sof_hr2 ? "Intel(R) Wi-Fi 6 AX201 (SoF/HR2)" : "Intel(R) Wi-Fi 6 AX203/AX201 (So)";
     } else if (jf) {
       c.firmware = "iwlwifi-so-a0-jf-b0-68.ucode";
       c.name = "Intel(R) Wireless-AC 9560 (So)";

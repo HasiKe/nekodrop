@@ -47,12 +47,26 @@
  * (acked=0) rather than an Apple N1 black hole (acked=1). Values 0 or <= -127
  * mean "RSSI unavailable" and are not suppressed. */
 #define BH_WD_MIN_RSSI_DBM (-68)
+/* Throttled Slave PSF wake bursts for nearby peers when no recent unicast RX
+ * has occurred (so Apple N1 / iOS executes PEER_ADD promptly instead of waiting
+ * 10-20 s on MIF alone). Cooldown is tracked per peer with a 200 ms global floor. */
+#define BH_WD_WAKE_PSF_COOLDOWN_US 15000000ULL
+#define BH_WD_WAKE_GLOBAL_GAP_US 200000ULL
+#define BH_WD_WAKE_RX_SILENCE_US 10000000ULL
+#define BH_WD_WAKE_TOPUP_US 500000ULL
+#define BH_WD_WAKE_IDLE_SLOTS_MAX 2
+#define BH_WD_WAKE_ACTIVE_SLOTS_MIN 4
 
 struct bh_peer_slot {
 	uint8_t mac[6];
 	uint32_t tx_count;
 	uint64_t first_tx_us;
 	uint64_t last_tx_us;
+};
+
+struct bh_wake_slot {
+	uint8_t mac[6];
+	uint64_t last_wake_us;
 };
 
 struct bh_watchdog {
@@ -63,6 +77,8 @@ struct bh_watchdog {
 	uint32_t rotate_count;
 	uint32_t fruitless; /* rotations since the last conversation */
 	uint32_t rx_since_rotate;
+	uint64_t last_wake_global_us;
+	struct bh_wake_slot wake_slots[BH_WD_PEERS];
 	struct bh_peer_slot slots[BH_WD_PEERS];
 	/* Snapshot populated whenever bh_watchdog_on_tx returns 1 (for logging). */
 	uint32_t trigger_tx;
@@ -101,7 +117,95 @@ static inline void bh_watchdog_note_rotated(struct bh_watchdog *wd, uint64_t now
 	wd->rotate_count++;
 	wd->fruitless++;
 	wd->rx_since_rotate = 0;
+	wd->last_wake_global_us = 0;
+	memset(wd->wake_slots, 0, sizeof(wd->wake_slots));
 	bh_watchdog_clear_slots(wd);
+}
+
+static inline struct bh_wake_slot *bh_watchdog_wake_slot(struct bh_watchdog *wd,
+							 const uint8_t peer_mac[6]) {
+	int empty_idx = -1;
+	int oldest_idx = 0;
+	for (int i = 0; i < BH_WD_PEERS; i++) {
+		if (wd->wake_slots[i].last_wake_us != 0 &&
+		    memcmp(wd->wake_slots[i].mac, peer_mac, 6) == 0)
+			return &wd->wake_slots[i];
+		if (wd->wake_slots[i].last_wake_us == 0 && empty_idx < 0)
+			empty_idx = i;
+		if (wd->wake_slots[i].last_wake_us < wd->wake_slots[oldest_idx].last_wake_us)
+			oldest_idx = i;
+	}
+	int idx = (empty_idx >= 0) ? empty_idx : oldest_idx;
+	memset(&wd->wake_slots[idx], 0, sizeof(wd->wake_slots[idx]));
+	memcpy(wd->wake_slots[idx].mac, peer_mac, 6);
+	return &wd->wake_slots[idx];
+}
+
+/* Returns 1 iff a nearby peer waking from deep-idle (<=2 -> >=4 matching slots)
+ * or emitting multicast Data while unicast RX has been quiet (>=10 s) should
+ * trigger a throttled 3.5 s Slave PSF burst for fast Apple PEER_ADD. */
+static inline int bh_watchdog_check_peer_psf_wake(struct bh_watchdog *wd,
+						  const uint8_t peer_mac[6],
+						  uint64_t now_us,
+						  uint64_t psf_burst_until_us,
+						  int prev_slots,
+						  int cur_slots,
+						  int is_mcast_data,
+						  int peer_rssi) {
+	if (!peer_mac)
+		return 0;
+	if (peer_rssi > -127 && peer_rssi < BH_WD_MIN_RSSI_DBM)
+		return 0;
+	if (wd->last_rx_us != 0 && now_us >= wd->last_rx_us &&
+	    (now_us - wd->last_rx_us) < BH_WD_WAKE_RX_SILENCE_US)
+		return 0;
+	int woke = (prev_slots >= 0 && prev_slots <= BH_WD_WAKE_IDLE_SLOTS_MAX &&
+		    cur_slots >= BH_WD_WAKE_ACTIVE_SLOTS_MIN);
+	int active_mcast = (is_mcast_data && cur_slots >= 1 &&
+			    (psf_burst_until_us == 0 ||
+			     now_us + BH_WD_WAKE_TOPUP_US >= psf_burst_until_us));
+	if (!woke && !active_mcast)
+		return 0;
+	if (wd->last_wake_global_us != 0 && now_us >= wd->last_wake_global_us &&
+	    (now_us - wd->last_wake_global_us) < BH_WD_WAKE_GLOBAL_GAP_US)
+		return 0;
+	struct bh_wake_slot *ws = bh_watchdog_wake_slot(wd, peer_mac);
+	if (ws->last_wake_us != 0 && now_us >= ws->last_wake_us &&
+	    (now_us - ws->last_wake_us) < BH_WD_WAKE_PSF_COOLDOWN_US)
+		return 0;
+	ws->last_wake_us = now_us;
+	wd->last_wake_global_us = now_us;
+	return 1;
+}
+
+/* Returns 1 iff initiating reply-expecting unicast TX to a nearby peer after
+ * >= 10 s of unicast RX silence should arm a throttled 3.5 s Slave PSF burst. */
+static inline int bh_watchdog_check_tx_psf_wake(struct bh_watchdog *wd,
+						const uint8_t peer_mac[6],
+						uint64_t now_us,
+						uint64_t psf_burst_until_us,
+						int cur_slots,
+						int peer_rssi) {
+	if (!peer_mac || cur_slots < 1)
+		return 0;
+	if (peer_rssi > -127 && peer_rssi < BH_WD_MIN_RSSI_DBM)
+		return 0;
+	if (wd->last_rx_us != 0 && now_us >= wd->last_rx_us &&
+	    (now_us - wd->last_rx_us) < BH_WD_WAKE_RX_SILENCE_US)
+		return 0;
+	if (psf_burst_until_us != 0 &&
+	    now_us + BH_WD_WAKE_TOPUP_US < psf_burst_until_us)
+		return 0;
+	if (wd->last_wake_global_us != 0 && now_us >= wd->last_wake_global_us &&
+	    (now_us - wd->last_wake_global_us) < BH_WD_WAKE_GLOBAL_GAP_US)
+		return 0;
+	struct bh_wake_slot *ws = bh_watchdog_wake_slot(wd, peer_mac);
+	if (ws->last_wake_us != 0 && now_us >= ws->last_wake_us &&
+	    (now_us - ws->last_wake_us) < BH_WD_WAKE_PSF_COOLDOWN_US)
+		return 0;
+	ws->last_wake_us = now_us;
+	wd->last_wake_global_us = now_us;
+	return 1;
 }
 
 /* Call when a rotation attempt failed so we back off instead of spinning. */

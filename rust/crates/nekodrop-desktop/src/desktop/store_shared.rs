@@ -328,24 +328,7 @@ impl Desktop {
                 if let Some(before) = before_modules {
                     let path = self.core.paths().plugins.with_file_name("modules.json");
                     let after = load_enabled_modules(&path);
-                    let mut patch = json!({});
-                    for (id, key) in [
-                        (Modules::APPLE_ID_PLUS, "AppleIdPlusOn"),
-                        (Modules::FINDER, "FinderLook"),
-                        (Modules::RELAY, "RelayOn"),
-                        (Modules::LOCAL_SEND, "LocalSendOn"),
-                        (Modules::QUICK_SHARE, "QuickShareOn"),
-                        (Modules::HUAWEI, "HuaweiShareOn"),
-                        (Modules::XIAOMI, "XiaomiShareOn"),
-                        (Modules::MTA, "MtaOn"),
-                    ] {
-                        // A fresh account helper installation is not consent.
-                        if before.has(id) != after.has(id)
-                            && (!after.has(id) || id == Modules::APPLE_ID_PLUS || id == Modules::FINDER)
-                        {
-                            patch[key] = json!(false);
-                        }
-                    }
+                    let patch = module_change_settings_patch(&before, &after);
                     if patch != json!({}) {
                         self.core.update_settings(&patch).map_err(err)?;
                     }
@@ -366,5 +349,66 @@ impl Desktop {
             }
             _ => Err("unknown store command".into()),
         }
+    }
+}
+
+fn module_change_settings_patch(
+    before: &nekodrop_core::modules::EnabledModules,
+    after: &nekodrop_core::modules::EnabledModules,
+) -> Value {
+    let mut patch = json!({});
+    for (id, key) in [
+        (Modules::APPLE_ID_PLUS, "AppleIdPlusOn"),
+        (Modules::FINDER, "FinderLook"),
+        (Modules::RELAY, "RelayOn"),
+        (Modules::LOCAL_SEND, "LocalSendOn"),
+        (Modules::QUICK_SHARE, "QuickShareOn"),
+        (Modules::HUAWEI, "HuaweiShareOn"),
+        (Modules::XIAOMI, "XiaomiShareOn"),
+        (Modules::MTA, "MtaOn"),
+        (Modules::MTA_V1, "MtaV1On"),
+    ] {
+        // A fresh account helper installation is not consent.
+        if before.has(id) != after.has(id)
+            && (!after.has(id) || id == Modules::APPLE_ID_PLUS || id == Modules::FINDER)
+        {
+            patch[key] = json!(false);
+        }
+    }
+    patch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekodrop_core::modules::save_enabled_modules;
+
+    fn modules_with(ids: &[&str]) -> nekodrop_core::modules::EnabledModules {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("modules.json");
+        save_enabled_modules(&path, ids).expect("save modules");
+        load_enabled_modules(&path)
+    }
+
+    #[test]
+    fn removing_mta_or_mtav1_turns_off_matching_setting() {
+        let before = modules_with(&["radar", "mta", "mtav1"]);
+        let without_mtav1 = modules_with(&["radar", "mta"]);
+        let without_mta = modules_with(&["radar", "mtav1"]);
+        assert_eq!(
+            module_change_settings_patch(&before, &without_mtav1),
+            json!({"MtaV1On": false})
+        );
+        assert_eq!(
+            module_change_settings_patch(&before, &without_mta),
+            json!({"MtaOn": false})
+        );
+    }
+
+    #[test]
+    fn adding_mtav1_does_not_force_setting_off() {
+        let before = modules_with(&["radar"]);
+        let after = modules_with(&["radar", "mtav1"]);
+        assert_eq!(module_change_settings_patch(&before, &after), json!({}));
     }
 }

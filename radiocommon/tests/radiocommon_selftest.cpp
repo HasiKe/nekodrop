@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #undef NDEBUG
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "dma_runs.h"
 #include "proxy.h"
 #include "radiocommon/radio_json.h"
+#include "rx_ba_reorder.h"
 #include "rx_reorder.h"
 #include "wifi_scan_policy.h"
 
@@ -172,15 +175,197 @@ void test_proxy_instance_selection() {
   assert(idx == 0u);
 }
 
+std::vector<uint8_t> make_qos_frame(uint8_t fc0, const uint8_t peer[6], uint16_t seq, uint8_t tid) {
+  std::vector<uint8_t> f(32, 0u);
+  f[0] = fc0;
+  std::memcpy(f.data() + 10, peer, 6);
+  const uint16_t sc = static_cast<uint16_t>((seq & 0x0fffu) << 4);
+  f[22] = static_cast<uint8_t>(sc & 0xffu);
+  f[23] = static_cast<uint8_t>(sc >> 8);
+  f[24] = static_cast<uint8_t>(tid & 0x0fu);
+  return f;
+}
+
+uint16_t qos_seq(const uint8_t *f) {
+  return static_cast<uint16_t>((static_cast<uint16_t>(f[22] | (f[23] << 8)) >> 4) & 0x0fffu);
+}
+
+void test_rx_ba_reorder_window_shift_and_invariants() {
+  const uint8_t peer[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  mtk::RxBaReorder r;
+  std::vector<uint16_t> out;
+  auto emit = [&](const uint8_t *d, size_t n, uint8_t, int8_t) {
+    assert(n >= 26);
+    out.push_back(qos_seq(d));
+  };
+
+  /* 1. Multi-GB stall reproducer: missing seq 0, buffer seq 1..63, then receive seq 64.
+   *    advance_to(1) + drain_in_order() must immediately emit 1..64 with zero orphans,
+   *    zero timeouts, and zero buffered underflow on subsequent wraps. */
+  r.on_addba(peer, 0, 0, 64, 1000000ULL, emit);
+  for (uint16_t s = 1; s <= 63; ++s) {
+    auto f = make_qos_frame(0x88u, peer, s, 0);
+    assert(r.process(f.data(), f.size(), 149, -45, 1000000ULL + s * 10ULL, emit));
+  }
+  assert(out.empty());
+  auto f64 = make_qos_frame(0x88u, peer, 64, 0);
+  assert(r.process(f64.data(), f64.size(), 149, -45, 1001000ULL, emit));
+  assert(out.size() == 64);
+  for (size_t i = 0; i < 64; ++i) assert(out[i] == static_cast<uint16_t>(i + 1));
+  /* Follow-up flush_expired must NOT fire a spurious timeout or leave stale slots. */
+  r.flush_expired(1200000ULL, emit);
+  assert(r.timeouts() == 0);
+  out.clear();
+  /* Next wrap around seq 65..130 must stay completely in-order. */
+  for (uint16_t s = 65; s <= 130; ++s) {
+    auto f = make_qos_frame(0x88u, peer, s, 0);
+    assert(r.process(f.data(), f.size(), 149, -45, 1200000ULL + s * 10ULL, emit));
+  }
+  assert(out.size() == 66);
+  for (size_t i = 0; i < 66; ++i) assert(out[i] == static_cast<uint16_t>(65 + i));
+  assert(r.timeouts() == 0 && r.resyncs() == 0);
+
+  /* 2. QoS Null (fc0=0xc8) must NOT be consumed or advance/resync the BA window. */
+  out.clear();
+  auto qnull = make_qos_frame(0xc8u, peer, 3000, 0);
+  assert(!r.process(qnull.data(), qnull.size(), 149, -45, 1300000ULL, emit));
+  assert(out.empty() && r.resyncs() == 0);
+  auto f131 = make_qos_frame(0x88u, peer, 131, 0);
+  assert(r.process(f131.data(), f131.size(), 149, -45, 1300100ULL, emit));
+  assert(out.size() == 1 && out[0] == 131 && r.resyncs() == 0);
+
+  /* 3a. Late arrival strictly beyond win_size (33 behind head 133 with win 32)
+   *     must be delivered once without rewinding the active window. */
+  mtk::RxBaReorder rl;
+  rl.set_deliver_late(true);
+  out.clear();
+  rl.on_addba(peer, 0, 100, 32, 2000000ULL, emit);
+  /* Receiving 101..132 advances window past 100 (head=133). */
+  for (uint16_t s = 101; s <= 132; ++s) {
+    auto f = make_qos_frame(0x88u, peer, s, 0);
+    assert(rl.process(f.data(), f.size(), 149, -45, 2000000ULL + s * 10ULL, emit));
+  }
+  assert(out.size() == 32 && rl.resyncs() == 0);
+  out.clear();
+  auto f100_too_late = make_qos_frame(0x88u, peer, 100, 0);
+  assert(rl.process(f100_too_late.data(), f100_too_late.size(), 149, -45, 2010000ULL, emit));
+  assert(rl.late() == 1 && rl.resyncs() == 0 && out.size() == 1);
+  assert(rl.process(f100_too_late.data(), f100_too_late.size(), 149, -45, 2010100ULL, emit));
+  assert(rl.duplicates() == 1 && rl.resyncs() == 0 && out.size() == 1);
+
+  /* 3b. Late delivery within win_size (seq 200 skipped via timeout, arriving 16
+   *     behind head 216 <= win 32) plus retransmitted duplicate: delivered once,
+   *     duplicate dropped without triggering a false backward resync. */
+  mtk::RxBaReorder rl2;
+  rl2.set_deliver_late(true);
+  out.clear();
+  rl2.on_addba(peer, 0, 200, 32, 3000000ULL, emit);
+  auto f201 = make_qos_frame(0x88u, peer, 201, 0);
+  assert(rl2.process(f201.data(), f201.size(), 149, -45, 3000100ULL, emit));
+  rl2.flush_expired(3050000ULL, emit); /* skips 200, emits 201, head=202 */
+  assert(out.size() == 1 && out[0] == 201 && rl2.timeouts() == 1);
+  for (uint16_t s = 202; s <= 215; ++s) {
+    auto f = make_qos_frame(0x88u, peer, s, 0);
+    assert(rl2.process(f.data(), f.size(), 149, -45, 3050000ULL + s * 10ULL, emit));
+  }
+  out.clear();
+  auto f200_late = make_qos_frame(0x88u, peer, 200, 0);
+  /* First arrival of late seq 200 (16 behind head 216 <= win 32): delivered once. */
+  assert(rl2.process(f200_late.data(), f200_late.size(), 149, -45, 3060000ULL, emit));
+  assert(out.size() == 1 && out[0] == 200 && rl2.late() == 1 && rl2.resyncs() == 0);
+  /* Retransmitted duplicate of late seq 200: dropped as duplicate, ZERO false resync. */
+  out.clear();
+  assert(rl2.process(f200_late.data(), f200_late.size(), 149, -45, 3060100ULL, emit));
+  assert(out.empty() && rl2.duplicates() == 1 && rl2.resyncs() == 0);
+
+  /* 4. Deterministic 5,000-frame fuzz across 4096 wraparound (loss, reorder, dup,
+   *    window overflow, QoS Null, periodic flush_expired) must never stall or drop
+   *    delivered non-lost frames due to state corruption. */
+  mtk::RxBaReorder rf;
+  rf.set_deliver_late(true);
+  uint64_t t_us = 5000000ULL;
+  uint32_t rng = 0x13579bdfu;
+  auto next_rng = [&]() -> uint32_t {
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return rng;
+  };
+  out.clear();
+  rf.on_addba(peer, 0, 4050, 64, t_us, emit);
+  uint16_t tx_seq = 4050;
+  std::vector<uint16_t> in_flight;
+  uint64_t emitted_total = 0;
+  uint64_t delivered_inputs = 0;
+  std::array<uint8_t, 4096> emitted_epoch{};
+  uint8_t cur_epoch = 1;
+  for (int step = 0; step < 5000; ++step) {
+    if (step > 0 && (step % 2048) == 0) ++cur_epoch;
+    t_us += 500ULL + (next_rng() % 2000ULL);
+    const uint16_t seq = tx_seq;
+    tx_seq = static_cast<uint16_t>((tx_seq + 1u) & 0x0fffu);
+    const uint32_t rval = next_rng() % 100u;
+    if (rval < 5u) {
+      /* 5% frame loss */
+    } else if (rval < 30u && in_flight.size() < 80u) {
+      in_flight.push_back(seq);
+      ++delivered_inputs;
+    } else {
+      ++delivered_inputs;
+      auto f = make_qos_frame(0x88u, peer, seq, 0);
+      assert(rf.process(f.data(), f.size(), 149, -45, t_us, emit));
+      if ((next_rng() % 10u) == 0u) {
+        /* 10% duplicate */
+        assert(rf.process(f.data(), f.size(), 149, -45, t_us + 5ULL, emit));
+      }
+    }
+    if ((step % 17) == 0) {
+      auto qn = make_qos_frame(0xc8u, peer, static_cast<uint16_t>(next_rng() & 0x0fffu), 0);
+      assert(!rf.process(qn.data(), qn.size(), 149, -45, t_us + 10ULL, emit));
+    }
+    while (!in_flight.empty() && ((next_rng() % 3u) == 0u || in_flight.size() >= 70u)) {
+      const size_t pick = next_rng() % in_flight.size();
+      const uint16_t dseq = in_flight[pick];
+      in_flight.erase(in_flight.begin() + static_cast<std::ptrdiff_t>(pick));
+      auto f = make_qos_frame(0x88u, peer, dseq, 0);
+      assert(rf.process(f.data(), f.size(), 149, -45, t_us + 20ULL, emit));
+    }
+    if ((step % 25) == 0) {
+      rf.flush_expired(t_us + 50000ULL, emit);
+      t_us += 50000ULL;
+    }
+    for (uint16_t eseq : out) {
+      /* No sequence number may be emitted twice within the same half-space epoch. */
+      assert(emitted_epoch[eseq] != cur_epoch);
+      emitted_epoch[eseq] = cur_epoch;
+    }
+    emitted_total += out.size();
+    out.clear();
+  }
+  for (uint16_t dseq : in_flight) {
+    auto f = make_qos_frame(0x88u, peer, dseq, 0);
+    assert(rf.process(f.data(), f.size(), 149, -45, t_us + 100ULL, emit));
+  }
+  rf.flush_expired(t_us + 100000ULL, emit);
+  for (uint16_t eseq : out) {
+    assert(emitted_epoch[eseq] != cur_epoch);
+    emitted_epoch[eseq] = cur_epoch;
+  }
+  emitted_total += out.size();
+  assert(emitted_total >= 4500u && emitted_total <= delivered_inputs);
+  assert(rf.resyncs() == 0);
+}
+
 } // namespace
 
 int main() {
   test_reorder_session_state();
+  test_rx_ba_reorder_window_shift_and_invariants();
   test_wifi_scan_policy();
   test_radio_json_events();
   test_radio_json_commands();
   test_dma_runs_allocator();
   test_proxy_instance_selection();
-  std::printf("PASS: radiocommon_selftest (RxReorder + NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy + RegProxy instance selection)\n");
+  std::printf("PASS: radiocommon_selftest (RxReorder + RxBaReorder + NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy + RegProxy instance selection)\n");
   return 0;
 }

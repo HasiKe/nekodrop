@@ -7,6 +7,11 @@ fn age(now: Instant, t: Instant) -> Duration {
 fn seconds(n: u64) -> Duration {
     Duration::from_secs(n)
 }
+/// Backoff delays (seconds) before relaunching after a transient awdl0 IPv6
+/// setup failure (error 1168 when awdld tears down awdl0 before Tcpip6 binds
+/// during Windows boot). Covers 10 + 20 + 40 = 70 s plus awdld's 10 s wait
+/// per attempt.
+const IPV6_RETRY_DELAYS: [u64; 3] = [10, 20, 40];
 fn bss(v: &Value) -> Option<WifiAp> {
     let ssid = v["ssid"].as_str().map(str::to_owned).or_else(|| {
         Some(String::from_utf8_lossy(&hex::decode(v["ssid_hex"].as_str()?).ok()?).into_owned())
@@ -167,6 +172,8 @@ impl SupervisorInner {
         } else {
             self.rt.retries = 0;
             self.rt.failures = 0;
+            self.rt.ipv6_retries = 0;
+            self.rt.ipv6_retry_at = None;
             self.relaunch()
         }
         self.rt.pending.is_some()
@@ -237,6 +244,16 @@ impl SupervisorInner {
             if !radio || self.wifi != "connected" {
                 self.stop()
             }
+            return;
+        }
+        if self.state == RadioState::On
+            && !self.mode_changing
+            && self.rt.ipv6_retry_at.is_some_and(|t| now >= t)
+        {
+            self.rt.ipv6_retry_at = None;
+            // Full relaunch (rather than restarting awdld alone) keeps pipe/SHM
+            // ring state and supervisor counters consistent across all radio backends.
+            self.relaunch();
             return;
         }
         // RTL8821 family radios can apply PHY/RF tables for ~50 s before they
@@ -590,22 +607,71 @@ impl Supervisor {
         }
         parsed
     }
-    /// awdld found no IPv6 on awdl0: says why in the log, and starts again once mended (#504).
-    fn repair_awdl_ipv6(&self) {
-        let epoch = {
+    /// awdld found no IPv6 on awdl0 (#504): check Windows IPv6 state in the background.
+    /// - `Repaired`: ms_tcpip6 was unticked on awdl0 and re-enabled -> relaunch once.
+    /// - `Unknown`: awdld already closed awdl0 after its 10 s timeout (common during
+    ///   Windows boot before Tcpip6 attaches to Wintun) -> schedule bounded non-blocking
+    ///   relaunch with exponential backoff (10s / 20s / 40s).
+    /// - `Off` / `Bound` (or retries exhausted): keep `RadioState::On` so concurrent Wi-Fi
+    ///   stays intact, surface the message in `detail`, and stop retrying.
+    fn repair_awdl_ipv6(&self, now: Instant) {
+        let (epoch, attempt) = {
             let mut s = self.lock();
-            if std::mem::replace(&mut s.rt.ipv6_checked, true) {
+            if s.rt.ipv6_retries > IPV6_RETRY_DELAYS.len() as u32 {
+                if !s.rt.ipv6_detail {
+                    s.detail = crate::awdl_ipv6::message(crate::awdl_ipv6::Ipv6::Unknown);
+                    s.rt.ipv6_detail = true;
+                    s.rt.ipv6_publish = true;
+                }
                 return;
             }
-            s.rt.epoch
+            if s.rt.ipv6_in_flight
+                || s.rt.ipv6_retry_at.is_some()
+            {
+                return;
+            }
+            s.rt.ipv6_in_flight = true;
+            (s.rt.epoch, s.rt.ipv6_retries)
         };
         let (hw, inner) = (self.hw.clone(), self.inner.clone());
         self.hw.background(Box::new(move || {
             let state = hw.repair_awdl_ipv6();
             let mut s = inner.lock().unwrap_or_else(|e| e.into_inner());
-            s.note(crate::awdl_ipv6::message(state));
-            if state == crate::awdl_ipv6::Ipv6::Repaired && s.rt.epoch == epoch {
-                s.relaunch()
+            if s.rt.epoch != epoch || !s.rt.wanted || s.rt.stopping || !s.rt.ipv6_in_flight {
+                return;
+            }
+            s.rt.ipv6_in_flight = false;
+            let msg = crate::awdl_ipv6::message(state);
+            s.note(msg.clone());
+            match state {
+                crate::awdl_ipv6::Ipv6::Repaired => {
+                    s.rt.ipv6_retries = IPV6_RETRY_DELAYS.len() as u32 + 1;
+                    // Even a late successful repair needs a new awdld.
+                    // Keep the exhausted sentinel until the ready line arrives.
+                    s.relaunch();
+                }
+                crate::awdl_ipv6::Ipv6::Unknown => {
+                    if let Some(&delay) = IPV6_RETRY_DELAYS.get(attempt as usize) {
+                        s.rt.ipv6_retries = attempt + 1;
+                        s.rt.ipv6_retry_at = Some(now + seconds(delay));
+                        s.note(format!(
+                            "AirDrop: awdl0 IPv6 not ready yet; retrying in {delay} s ({}/{})",
+                            attempt + 1,
+                            IPV6_RETRY_DELAYS.len()
+                        ));
+                    } else {
+                        s.rt.ipv6_retries = IPV6_RETRY_DELAYS.len() as u32 + 1;
+                        s.detail = msg;
+                        s.rt.ipv6_detail = true;
+                        s.rt.ipv6_publish = true;
+                    }
+                }
+                crate::awdl_ipv6::Ipv6::Off(_) | crate::awdl_ipv6::Ipv6::Bound => {
+                    s.rt.ipv6_retries = IPV6_RETRY_DELAYS.len() as u32 + 1;
+                    s.detail = msg;
+                    s.rt.ipv6_detail = true;
+                    s.rt.ipv6_publish = true;
+                }
             }
         }));
     }
@@ -656,7 +722,15 @@ impl Supervisor {
             if output.radio {
                 self.ingest_radio_line(&output.line, now);
             } else if crate::awdl_ipv6::is_missing(&output.line) {
-                self.repair_awdl_ipv6();
+                self.repair_awdl_ipv6(now);
+            } else if crate::awdl_ipv6::is_ready(&output.line) {
+                let mut s = self.lock();
+                s.rt.ipv6_retries = 0;
+                s.rt.ipv6_retry_at = None;
+                s.rt.ipv6_in_flight = false;
+                if std::mem::take(&mut s.rt.ipv6_detail) {
+                    s.detail.clear();
+                }
             }
         }
         let (need, check) = {
@@ -757,8 +831,9 @@ impl Supervisor {
             }
         }
         self.log_notes();
+        let force_publish = std::mem::take(&mut self.lock().rt.ipv6_publish);
         let snap = self.snapshot();
-        if snap != before {
+        if force_publish || snap != before {
             self.emit_change(&snap)
         }
     }

@@ -146,7 +146,7 @@ void append_rx_wire(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {
 /* Split an 802.11 QoS Data A-MSDU (QoS Control bit 7 = 0x80) into standard
  * non-A-MSDU QoS Data MPDUs for awdld (owl does not de-aggregate A-MSDUs). */
 void append_rx_deamsdu(const mtk::RxFrame &f, std::vector<uint8_t> &batch) {
-  if (f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u) {
+  if (f.len >= 26 && (f.data[0] & 0xfcu) == 0x88u) {
     const uint16_t fc = static_cast<uint16_t>(f.data[0] | (f.data[1] << 8));
     const size_t qos_off = ((fc & 0x0300u) == 0x0300u) ? 30u : 24u;
     const size_t hdr_len = qos_off + 2u + ((fc & 0x8000u) ? 4u : 0u);
@@ -981,6 +981,7 @@ int main(int argc, char **argv) {
     if (follow_phone) phones.tick(Clock::now(), now_us());
     if (scan.active) {
       timeshare = false;
+      drain_since_us = 0;
       set_alt(0);
       return scan_step();
     }
@@ -1247,11 +1248,12 @@ int main(int argc, char **argv) {
                 }
               }
               /* Coalesce consecutive unicast Data frames to the same peer into an 802.11 QoS
-               * A-MSDU when HW TX BA is active: two (<= 3839 B), or as many as fit 7987 B for
-               * a 5 GHz peer that takes them, where the radio can send that. Zero added
-               * latency: only combines frames already queued in awdl_tx_q. */
+               * A-MSDU when HW TX BA is active and the peer negotiated A-MSDU support: two
+               * (<= 3839 B), or as many as fit 7987 B for a 5 GHz peer that takes them, where
+               * the radio can send that. Zero added latency: only combines frames already queued. */
               size_t amsdu_frames = 0;
-              if (dev.uses_infra_tx_ba() && peer_ba_now && awdl_tx_q.size() >= 2) {
+              if (dev.uses_infra_tx_ba() && dev.peer_tx_ba_amsdu(frame + 4, 0) &&
+                  awdl_tx_q.size() >= 2) {
                 const uint8_t *f2 = nullptr;
                 size_t l2 = 0;
                 mtk::TxParams p2{};
@@ -1375,8 +1377,10 @@ int main(int argc, char **argv) {
     addba_responses.clear();
     std::vector<std::array<uint8_t, 30>> delba_frames;
     rx_batch.clear();
-    const size_t got = dev.poll([&](const mtk::RxFrame &f) {
+    size_t rx_data_got = 0;
+    (void)dev.poll([&](const mtk::RxFrame &f) {
       rx_total++;
+      if (f.len >= 24 && (f.data[0] & 0x0cu) == 0x08u) rx_data_got++;
       note_bss(f);
       if (station_on_air() && f.len >= 20) {
         const RxFrame r{f.data, f.len, f.dbm, f.channel, 0, 0, false};
@@ -1507,10 +1511,12 @@ int main(int argc, char **argv) {
       }
 
       if (!pipe.connected()) return;
-      if (filter_active && f.len >= 22 && std::memcmp(f.data + 16, bssid_filter.data(), 6) != 0) {
+      /* Drop 802.11 Control frames (ACK/CTS/RTS/BA, < 24 B or type==1) before awdld. */
+      if (f.len < 24 || (f.data[0] & 0x0cu) == 0x04u) return;
+      if (filter_active && std::memcmp(f.data + 16, bssid_filter.data(), 6) != 0) {
         return;
       }
-      if (!no_block_ack && awdl_data_here && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
+      if (!no_block_ack && awdl_data_here && f.len >= 26 && (f.data[0] & 0xfcu) == 0x88u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         /* If the peer is reusing a stale RX BA session across a radio restart,
          * send a recipient DELBA so it immediately re-sends ADDBA Request.
@@ -1800,9 +1806,11 @@ int main(int argc, char **argv) {
       rx_stall.reset_baseline(now_us(), liveness_rx, rx_ambient);
     }
 
-    if (got > 0 || did_local || tx_sent > 0) {
+    /* Spin briefly only during active Data bursts, local commands, or a pre-hop
+     * TX BA drain; idle 25 Hz AWDL beacons sleep immediately instead of spinning. */
+    if (rx_data_got > 0 || did_local || tx_sent > 0) {
       last_active_us = now_us();
-    } else if (now_us() - last_active_us < kSpinWindowUs) {
+    } else if (drain_since_us != 0 || now_us() - last_active_us < kSpinWindowUs) {
       SwitchToThread();
     } else {
       Sleep(1);

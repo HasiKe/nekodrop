@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "iwm_fw.h"
 #include "iwmreg.h"
 #include "proxy.h"
+#include "rx_reorder.h"
 
 struct IwmRxFrame {
   const uint8_t *data = nullptr;
@@ -20,6 +22,18 @@ struct IwmRxFrame {
   int8_t rssi_dbm = -100;
   uint32_t rate_n_flags = 0;
   uint64_t tsf = 0;
+};
+
+struct IwmAggStats {
+  uint64_t frames = 0;
+  uint64_t notifs = 0;
+  uint64_t txed = 0;
+  uint64_t acked = 0;
+  uint64_t singles = 0;
+  uint64_t singles_ok = 0;
+  uint64_t singles_fail = 0;
+  uint16_t last_fail_status = 0;
+  uint32_t last_rate = 0;
 };
 
 struct IwmOptions {
@@ -49,6 +63,33 @@ public:
   bool set_channel(uint8_t channel, unsigned width_mhz);
   bool set_mac_address(const uint8_t mac[6]);
   bool set_country(const std::string &alpha2);
+
+  /* RX Block Ack (ADDBA) session management and promiscuous filter toggle.
+   * Must be called outside the poll() callback (sends synchronous FW commands). */
+  bool add_rx_ba(const uint8_t peer[6], unsigned tid, uint16_t ssn, uint16_t window, uint8_t token);
+  bool remove_rx_ba(unsigned tid, const uint8_t *peer = nullptr);
+  void clear_all_rx_ba(bool send_fw_remove);
+  bool set_promiscuous(bool on);
+  bool promiscuous() const { return _promisc; }
+  bool has_rx_ba() const { return _ba_tids != 0; }
+  void note_rx_data_from(const uint8_t peer[6], uint64_t now_us);
+  bool retire_idle_rx_ba(uint64_t now_us, uint64_t idle_limit_us);
+  bool take_closed_rx_ba(uint8_t peer_out[6], uint8_t &tid_out);
+  const RxReorder::Stats &reorder_stats() const { return _reorder.stats(); }
+
+  /* TX A-MPDU (Block Ack transmit) on DQA queue 10 + IWM_LQ_CMD rate table.
+   * Must be called outside the poll() callback. */
+  bool agg_setup(const uint8_t peer[6], bool vht80, bool mimo);
+  bool agg_enable(bool on);
+  bool agg_pause(bool on);
+  bool agg_flush();
+  bool transmit_agg(const uint8_t *qos_frame, size_t len, bool kick = false);
+  void kick_agg();
+  uint16_t agg_seq() const { return _agg_seq; }
+  uint16_t agg_queued() const { return _aggq.queued; }
+  uint16_t agg_queue_cap() const { return 64; }
+  uint32_t ba_epoch() const { return _ba_epoch; }
+  const IwmAggStats &agg_stats() const { return _agg_stats; }
 
   uint32_t tx_resp_count() const { return _tx_resp_count; }
   uint32_t tx_acked_count() const { return _tx_acked_count; }
@@ -153,6 +194,7 @@ private:
   bool post_alive();
   bool enable_ac_txq(uint8_t qid, uint8_t fifo);
   bool enable_txq(uint8_t sta_id, uint8_t qid, uint8_t fifo, uint16_t ssn, uint8_t tid, uint8_t agg);
+  bool disable_txq(uint8_t sta_id, uint8_t qid, uint8_t tid);
   bool setup_and_send_paging();
 
   /* Host commands & RX polling */
@@ -186,6 +228,16 @@ private:
   bool send_time_quota();
   bool disable_beacon_filter();
 
+  /* Peer RX & TX Block Ack helpers (stations 3..8, bound to listener MAC 0) */
+  static constexpr unsigned kPeerSlots = 6;
+  static constexpr uint8_t peer_sta_id(unsigned slot) { return static_cast<uint8_t>(3u + slot); }
+  int peer_station(const uint8_t peer[6], bool for_tx_agg = false);
+  bool peer_drop(unsigned slot, bool emit_delba);
+  bool send_peer_lq_cmd(uint8_t sta_id, bool vht80, bool mimo);
+  void recount_ba();
+  void deliver_rx_frame(const RxFrame &rf);
+  void drain_deferred_rx();
+
   void dump_fw_error();
 
   LogFn _log;
@@ -212,9 +264,11 @@ private:
   uint8_t _cmdqid = IWM_DQA_CMD_QUEUE;
   uint8_t _auxqid = IWM_DQA_AUX_QUEUE;
   uint8_t _monqid = IWM_DQA_INJECT_MONITOR_QUEUE;
+  uint8_t _aggqid = IWM_FIRST_AGG_TX_QUEUE;
   TxRing _cmdq;
   TxRing _auxq;
   TxRing _monq;
+  TxRing _aggq;
 
   DmaBuf _kw_dma;
   DmaBuf _sched_dma;
@@ -291,4 +345,46 @@ private:
   std::array<RxTrace, 4> _rx_trace{};
   unsigned _rx_trace_pos = 0;
   uint32_t _other_notif_logged = 0;
+
+  /* RX Block Ack peer stations, MQ-RX reorder buffer & deferred frames */
+  struct PeerBaSlot {
+    bool used = false;
+    uint8_t addr[6]{};
+    uint8_t valid = 0;
+    uint8_t token[8]{};
+    uint8_t baid[8]{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    uint64_t open_us = 0;
+    uint64_t last_rx_us = 0;
+  };
+  struct ClosedRxBa {
+    uint8_t addr[6]{};
+    uint8_t tid = 0;
+  };
+  struct DeferredRx {
+    bool is_release = false;
+    uint8_t rel_baid = 0;
+    uint16_t rel_nssn = 0;
+    std::vector<uint8_t> bytes;
+    RxFrame meta{};
+    uint32_t reorder_data = 0;
+    bool amsdu = false;
+    bool last_subframe = false;
+  };
+  std::array<PeerBaSlot, kPeerSlots> _peers{};
+  std::deque<ClosedRxBa> _closed_rx_ba;
+  std::deque<DeferredRx> _deferred_rx;
+  RxReorder _reorder;
+  const RxFn *_active_rx_cb = nullptr;
+  bool _mac_added = false;
+  bool _promisc = true;
+  bool _ba_station = false;
+  uint8_t _ba_tids = 0;
+
+  /* TX A-MPDU aggregation state (DQA queue 10, TID 0) */
+  bool _agg_queue_enabled = false;
+  bool _agg_active = false;
+  uint8_t _agg_sta_id = 0;
+  uint16_t _agg_seq = 0;
+  uint32_t _ba_epoch = 0;
+  IwmAggStats _agg_stats{};
 };

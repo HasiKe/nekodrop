@@ -1218,8 +1218,11 @@ where
                 .payload
                 .as_ref()
                 .ok_or_else(|| ReceiveError::new("offer", "sendRequest missing payload"))?;
-            let req: SendRequest = serde_json::from_value(payload.clone())
+            let mut req: SendRequest = serde_json::from_value(payload.clone())
                 .map_err(|e| ReceiveError::new("offer", format!("invalid sendRequest: {e}")))?;
+            if !req.normalize_ids() {
+                return Err(ReceiveError::new("offer", "sendRequest missing taskId and id"));
+            }
             // Ack sendRequest immediately before prompting the user so Android senders
             // do not time out waiting for the ack while the popup is shown.
             ws.send(Message::Text(parsed.make_ack(None).serialize().into()))

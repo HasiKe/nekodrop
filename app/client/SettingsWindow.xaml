@@ -322,6 +322,7 @@
                 <Border DockPanel.Dock="Right" Style="{DynamicResource SegmentBox}" VerticalAlignment="Center" Margin="12,0,0,0">
                   <StackPanel Orientation="Horizontal">
                     <RadioButton x:Name="MediaCompatible" Style="{DynamicResource Segment}" Content="{local:T set.media.compatible}" GroupName="mediafmt"/>
+                    <RadioButton x:Name="MediaSplit" Style="{DynamicResource Segment}" Content="{local:T set.media.split}" GroupName="mediafmt"/>
                     <RadioButton x:Name="MediaOriginal" Style="{DynamicResource Segment}" Content="{local:T set.media.original}" GroupName="mediafmt"/>
                   </StackPanel>
                 </Border>

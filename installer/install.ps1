@@ -1738,5 +1738,22 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
   }
 }
 }
+# A manual service may never get a chance to return a proxy after a power loss.
+# Run the installed engine once, never the installer or an executable in staging.
+Step 'configure one-shot Wi-Fi recovery after an interrupted handoff' {
+  $taskName = 'NekoDrop-WiFi-Recovery'
+  if ($lanShareOnly) {
+    if (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue) {
+      Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+    }
+  } else {
+    $arguments = ($serviceArgs.Trim() + ' --recover-orphan').Trim()
+    $action = New-ScheduledTaskAction -Execute $serviceExe -Argument $arguments
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $trigger.Delay = 'PT30S'
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+  }
+}
 if ($DryRun) { 'Dry run: nothing was changed.' } else { 'nekodrop is installed.'; Stop-Transcript | Out-Null }
 exit 0

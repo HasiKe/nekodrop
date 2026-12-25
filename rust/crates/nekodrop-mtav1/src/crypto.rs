@@ -173,7 +173,9 @@ pub struct FileSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
+    #[serde(default)]
     pub task_id: String,
+    #[serde(default)]
     pub id: String,
     pub sender_id: String,
     pub sender_name: String,
@@ -185,6 +187,38 @@ pub struct SendRequest {
     pub thumbnail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cat_share_text: Option<String>,
+}
+
+impl SendRequest {
+    // MagicOS may send only id. Never invent a remote transfer identifier.
+    pub fn normalize_ids(&mut self) -> bool {
+        if self.task_id.trim().is_empty() {
+            self.task_id.clone_from(&self.id);
+        }
+        if self.id.trim().is_empty() {
+            self.id.clone_from(&self.task_id);
+        }
+        !self.task_id.trim().is_empty()
+    }
+}
+
+#[test]
+fn honor_offer_accepts_either_id_but_not_missing_file_metadata() {
+    let mut payload = serde_json::json!({
+        "senderId":"a","senderName":"phone","fileName":"x","mimeType":"text/plain",
+        "fileCount":1,"totalSize":4
+    });
+    let mut missing: SendRequest = serde_json::from_value(payload.clone()).unwrap();
+    assert!(!missing.normalize_ids());
+    for key in ["id", "taskId"] {
+        let mut offer = payload.clone();
+        offer[key] = serde_json::json!("42");
+        let mut req: SendRequest = serde_json::from_value(offer).unwrap();
+        assert!(req.normalize_ids());
+        assert_eq!((&req.id[..], &req.task_id[..]), ("42", "42"));
+    }
+    payload.as_object_mut().unwrap().remove("totalSize");
+    assert!(serde_json::from_value::<SendRequest>(payload).is_err());
 }
 
 /// `status` WebSocket payload (`type`: 1=ok, 2=error, 3=user refuse).

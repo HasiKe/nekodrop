@@ -614,6 +614,38 @@ bool MtkDevice::alloc_rx_ring(Ring &r, uint32_t reg_base, uint32_t count, std::s
   return true;
 }
 
+void MtkDevice::reinit_tx_ring(Ring &r) {
+  if (r.count == 0 || !r.descs()) return;
+  MtkDesc *d = r.descs();
+  for (uint32_t i = 0; i < r.count; i++) {
+    d[i].buf0 = 0;
+    d[i].ctrl = MT_DMA_CTL_DMA_DONE;
+    d[i].buf1 = 0;
+    d[i].info = 0;
+  }
+  r.head = 0;
+  r.tail = 0;
+  r.rx_reasm.clear();
+  r.rx_reasm_drop = false;
+  program_ring(r, false);
+}
+
+void MtkDevice::reinit_rx_ring(Ring &r) {
+  if (r.count == 0 || !r.descs() || r.bufs.size() < r.count) return;
+  MtkDesc *d = r.descs();
+  for (uint32_t i = 0; i < r.count; i++) {
+    d[i].buf0 = r.bufs[i].pa;
+    d[i].ctrl = field_prep(MT_DMA_CTL_SD_LEN0, static_cast<uint32_t>(DmaPool32::kPageBytes));
+    d[i].buf1 = 0;
+    d[i].info = 0;
+  }
+  r.head = r.count - 1;
+  r.tail = 0;
+  r.rx_reasm.clear();
+  r.rx_reasm_drop = false;
+  program_ring(r, true);
+}
+
 void MtkDevice::program_ring(const Ring &r, bool is_rx) {
   (void)is_rx;
   wr(r.reg_base + 0x0, r.desc_buf.pa);
@@ -669,14 +701,28 @@ bool MtkDevice::dma_enable(std::string &error) {
 }
 
 bool MtkDevice::dma_init(std::string &error) {
-  /* Full rings need ~1065 4 KiB pages (< 5 MiB) below 4 GiB (512 RX data +
-   * 256 TX data + 128 RX MCU WA + MCU/FWDL). On high-RAM PCs where < 4 GiB
-   * physical pages are fragmented (#87), fall back to compact rings (~610
-   * pages, min 720) so the radio still brings up cleanly. */
+  /* Clear any prior ring metadata before _dma.init() releases the previous AWE
+   * mapping via reset(), so a partial allocation failure never leaves dangling
+   * descriptor pointers for recover_from_rx_stall() to dereference. */
+  _rings_ready = false;
+  _tx_data = Ring{};
+  _tx_fwdl = Ring{};
+  _tx_mcu = Ring{};
+  _rx_mcu = Ring{};
+  _rx_mcu_wa = Ring{};
+  _rx_data = Ring{};
+  _tx_ba_bufs.fill(DmaBuf{});
+  _tx_ba_bufs2.fill(DmaBuf{});
+  _long_tx_amsdu = false;
+
+  /* Full rings + 256 TX BA token payload pages need ~1305 4 KiB pages (< 5.2 MiB)
+   * below 4 GiB (512 RX data + 256 TX data + 256 TX BA + 128 RX MCU WA + MCU/FWDL).
+   * On high-RAM PCs where < 4 GiB physical pages are fragmented (#87), fall back to
+   * compact rings (~855 pages, min 920) so the radio still brings up cleanly. */
   uint32_t tx_data_n = 256, rx_mcu_wa_n = 128, rx_data_n = 512;
-  if (!_dma.init(2048, 1250, error)) {
+  if (!_dma.init(2048, 1360, error)) {
     const std::string full_err = error;
-    if (!_dma.init(1024, 720, error)) {
+    if (!_dma.init(1024, 920, error)) {
       error = full_err + "; compact rings fallback failed: " + error;
       /* #192: with Memory Integrity (HVCI) on, Windows left only ~60 lockable
        * pages below 4 GiB. Say so; the bring-up itself is unchanged. */
@@ -724,6 +770,9 @@ bool MtkDevice::dma_init(std::string &error) {
 
   if (!dma_disable(true, error)) return false;
 
+  /* Allocate the 512-entry RX data ring first so its 2-page contiguous descriptor
+   * ring succeeds even when < 4 GiB physical memory is fragmented. */
+  if (!alloc_rx_ring(_rx_data, MT_RX_DATA_RING_BASE, rx_data_n, error)) return false;
   if (!alloc_tx_ring(_tx_data, MT_TX_RING_BASE + MT7921_TXQ_BAND0 * MT_RING_STRIDE, tx_data_n, true,
                      error))
     return false;
@@ -747,11 +796,17 @@ bool MtkDevice::dma_init(std::string &error) {
 
   if (!alloc_rx_ring(_rx_mcu, MT_RX_EVENT_RING_BASE, 16, error)) return false;
   if (!alloc_rx_ring(_rx_mcu_wa, MT_RX_MCU_WA_RING_BASE, rx_mcu_wa_n, error)) return false;
-  if (!alloc_rx_ring(_rx_data, MT_RX_DATA_RING_BASE, rx_data_n, error)) return false;
 
-  /* A second page per TX BA token slot, from what the rings left. Without enough of them
-   * the radio keeps to A-MSDUs of one page. */
-  _long_tx_amsdu = chip_uses_long_tx_amsdu(_chip_id);
+  /* A second page per TX BA token slot, from what the rings left. Check remaining
+   * pages upfront so a tight/compact pool does not strand partial allocations that
+   * trim() cannot release. */
+  _tx_ba_bufs2.fill(DmaBuf{});
+  const bool want_long_amsdu = chip_uses_long_tx_amsdu(_chip_id);
+  _long_tx_amsdu =
+      want_long_amsdu && (_dma.pages_locked() >= _dma.pages_used() + kTxBaTokenSlots);
+  if (want_long_amsdu && !_long_tx_amsdu) {
+    log("no 32-bit DMA pages left for long TX A-MSDUs; sending pairs only");
+  }
   for (size_t i = 0; i < kTxBaTokenSlots && _long_tx_amsdu; i++) {
     _tx_ba_bufs2[i] = _dma.alloc_page();
     if (!_tx_ba_bufs2[i]) {
@@ -761,6 +816,7 @@ bool MtkDevice::dma_init(std::string &error) {
   }
 
   _dma.trim();
+  _rings_ready = true;
   log("WFDMA rings allocated (" + std::to_string(_dma.pages_used()) + " pages used)");
 
   return dma_enable(error);
@@ -1391,6 +1447,7 @@ bool MtkDevice::set_address(const uint8_t address[6]) {
     _peers.fill(PeerEntry{});
     _pending_addba.fill(PendingAddba{});
     _pending_tx_addba.fill(PendingAddba{});
+    _pending_ba_ops.clear();
     _rlm_ch = 0;
     _rlm_width = 0;
   }
@@ -1970,16 +2027,28 @@ bool MtkDevice::recover_from_rx_stall(std::string &error) {
     return false;
   }
   const uint8_t saved_ch = _channel;
-  const unsigned saved_w = _width_mhz;
+  const unsigned saved_w = _width_mhz ? _width_mhz : 80u;
   const std::array<uint8_t, 6> saved_mac = _mac;
 
+  auto restore_saved = [&]() {
+    _mac = saved_mac;
+    _channel = saved_ch;
+    _width_mhz = saved_w;
+  };
+
+  /* Match cold open(): invalidate cached L1 remap, disable L0s, quiesce WFDMA
+   * without pulsing WFDMA0_RST before wfsys_reset(), then reset WFDMA logic
+   * after wfsys_reset() + driver_own(). */
+  _l1_base = 0xffffffffu;
+  set(MT_PCIE_MAC_PM, MT_PCIE_MAC_PM_L0S_DIS);
   std::string stop_err;
-  if (!dma_disable(true, stop_err)) log("rx-stall recovery: " + stop_err);
+  if (!dma_disable(false, stop_err)) log("rx-stall recovery: " + stop_err);
   _dma_running = false;
   _tx_pending_kick = false;
   _fw_loaded = false;
   _rx_path_set = false;
   _sta_iface_up = false;
+  _mcu_seq = 0;
   _deferred_rx.clear();
   _peers.fill(PeerEntry{});
   _pending_addba.fill(PendingAddba{});
@@ -1987,21 +2056,69 @@ bool MtkDevice::recover_from_rx_stall(std::string &error) {
   _tx_ba_tokens.fill(TxTokenSlot{});
   _tx_ba_in_flight = 0;
   _tx_ba_next_slot = 0;
-  _split_amsdu.active = false;
-  _split_amsdu.buf.clear();
+  _split_amsdu = SplitAmsdu{};
   _mac.fill(0);
   _rlm_ch = 0;
   _rlm_width = 0;
 
-  if (!wfsys_reset(error)) return false;
-  if (!driver_own(error)) return false;
-  if (!dma_init(error)) return false;
-  if (!load_firmware(_firmware_dir, error)) return false;
-  if (!mac_init(error)) return false;
-  if (!start_monitor(saved_ch, saved_w, saved_mac.data())) {
-    error = "failed to restore monitor state on ch " + std::to_string(saved_ch);
+  _l1_base = 0xffffffffu;
+  if (!wfsys_reset(error)) {
+    restore_saved();
     return false;
   }
+  if (!driver_own(error)) {
+    restore_saved();
+    return false;
+  }
+
+  /* Reuse the already-locked 32-bit AWE ring buffers in place instead of
+   * allocating a second DMA pool below 4 GiB. */
+  if (_rings_ready) {
+    if (!dma_disable(true, error)) {
+      restore_saved();
+      return false;
+    }
+    plat::sleep_ms(5);
+    reinit_rx_ring(_rx_data);
+    reinit_tx_ring(_tx_data);
+    wr(MT_WFDMA0_TX_RING0_EXT_CTRL, 0x4);
+    reinit_tx_ring(_tx_mcu);
+    reinit_tx_ring(_tx_fwdl);
+    reinit_rx_ring(_rx_mcu);
+    reinit_rx_ring(_rx_mcu_wa);
+    if (!dma_enable(error)) {
+      restore_saved();
+      return false;
+    }
+  } else if (!dma_init(error)) {
+    restore_saved();
+    return false;
+  }
+
+  auto fail_after_dma = [&](const char *msg) -> bool {
+    if (msg && msg[0]) error = msg;
+    std::string halt_err;
+    if (!dma_disable(true, halt_err)) {
+      log("recover_from_rx_stall: dma_disable failed on error path: " + halt_err);
+    }
+    /* Unconditionally mark runtime state down even if dma_disable timed out on
+     * a wedged/off-bus chip so poll()/transmit() never touch half-initialized rings. */
+    _dma_running = false;
+    _tx_pending_kick = false;
+    _fw_loaded = false;
+    _rx_path_set = false;
+    restore_saved();
+    return false;
+  };
+  if (!load_firmware(_firmware_dir, error)) return fail_after_dma(nullptr);
+  if (!mac_init(error)) return fail_after_dma(nullptr);
+  if (!start_monitor(saved_ch, saved_w, saved_mac.data())) {
+    const std::string msg = "failed to restore monitor state on ch " + std::to_string(saved_ch);
+    return fail_after_dma(msg.c_str());
+  }
+  plat::sleep_ms(10);
+  clear(MT_MDP_DCR0, MT_MDP_DCR0_DAMSDU_EN | MT_MDP_DCR0_RX_HDR_TRANS_EN);
+  restore_rx_filter();
   return true;
 }
 
@@ -2039,6 +2156,16 @@ bool MtkDevice::peer_tx_ba_active(const uint8_t mac[6], uint8_t tid) const {
   for (uint8_t wcid = 1; wcid < kApWcid; wcid++) {
     if (_peers[wcid].in_use && std::memcmp(_peers[wcid].mac.data(), mac, 6) == 0) {
       return _peers[wcid].tx_ba_active[tid];
+    }
+  }
+  return false;
+}
+
+bool MtkDevice::peer_tx_ba_amsdu(const uint8_t mac[6], uint8_t tid) const {
+  if (!mac || tid >= 8) return false;
+  for (uint8_t wcid = 1; wcid < kApWcid; wcid++) {
+    if (_peers[wcid].in_use && std::memcmp(_peers[wcid].mac.data(), mac, 6) == 0) {
+      return _peers[wcid].tx_ba_active[tid] && _peers[wcid].tx_ba_amsdu[tid];
     }
   }
   return false;
@@ -2334,6 +2461,7 @@ int MtkDevice::get_or_add_peer_wcid(const uint8_t mac[6]) {
   _peers[chosen].in_use = true;
   std::memcpy(_peers[chosen].mac.data(), mac, 6);
   _peers[chosen].tx_ba_active.fill(false);
+  _peers[chosen].tx_ba_amsdu.fill(false);
   _peers[chosen].rx_ba_active.fill(false);
   _peers[chosen].long_amsdu = false;
   _peers[chosen].long_amsdu_ask_ms = 0;
@@ -2648,6 +2776,7 @@ bool MtkDevice::mcu_set_tx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, u
   }
 
   _peers[wcid].tx_ba_active[tid] = enable;
+  _peers[wcid].tx_ba_amsdu[tid] = enable && amsdu;
   log(std::string(enable ? "HW TX BA enabled" : "HW TX BA disabled") + " wcid=" +
       std::to_string(wcid) + " peer=" + mac_str(mac) + " tid=" + std::to_string(tid) +
       " ssn=" + std::to_string(ssn) + " win=" + std::to_string(winsize) +
@@ -2673,34 +2802,7 @@ void MtkDevice::snoop_rx_ba(const uint8_t *frame, size_t len) {
     const bool amsdu = (params & 1u) != 0;
     const uint8_t tid = static_cast<uint8_t>((params >> 2) & 0x0fu);
     const uint16_t ssn = static_cast<uint16_t>((read_le16(body + 7) >> 4) & 0x0fffu);
-
-    size_t slot = 0;
-    uint64_t oldest_ts = ~0ULL;
-    for (size_t i = 0; i < _pending_addba.size(); i++) {
-      const auto &e = _pending_addba[i];
-      if (e.valid && e.tid == tid && e.token == token &&
-          std::memcmp(e.peer_mac.data(), peer_mac, 6) == 0) {
-        slot = i;
-        break;
-      }
-      if (!e.valid) {
-        slot = i;
-        oldest_ts = 0;
-        break;
-      }
-      if (e.ts_ms < oldest_ts) {
-        oldest_ts = e.ts_ms;
-        slot = i;
-      }
-    }
-    auto &dst = _pending_addba[slot];
-    dst.valid = true;
-    std::memcpy(dst.peer_mac.data(), peer_mac, 6);
-    dst.tid = tid;
-    dst.token = token;
-    dst.ssn = ssn;
-    dst.amsdu = amsdu;
-    dst.ts_ms = now_ms();
+    if (tid < 8) record_pending_addba(_pending_addba, peer_mac, tid, token, ssn, amsdu, now_ms());
   } else if (body[1] == 1u && len >= hdr_len + 9) { /* Incoming ADDBA Response -> TX BA */
     const uint16_t status = read_le16(body + 3);
     if (status != 0u) return;
@@ -2708,35 +2810,70 @@ void MtkDevice::snoop_rx_ba(const uint8_t *frame, size_t len) {
     const uint8_t token = body[2];
     const uint16_t params = read_le16(body + 5);
     const uint8_t tid = static_cast<uint8_t>((params >> 2) & 0x0fu);
+    if (tid >= 8) return;
     const uint16_t raw_win = static_cast<uint16_t>((params >> 6) & 0x03ffu);
     const uint16_t winsize = std::clamp<uint16_t>(raw_win, 1u, 64u);
 
     uint16_t ssn = 0;
     bool amsdu = (params & 1u) != 0;
-    for (auto &e : _pending_tx_addba) {
-      if (e.valid && e.tid == tid && e.token == token &&
-          std::memcmp(e.peer_mac.data(), peer_mac, 6) == 0) {
-        ssn = e.ssn;
-        amsdu = amsdu && e.amsdu;
-        e.valid = false;
-        break;
-      }
-    }
+    /* Ignore retransmitted/unsolicited ADDBA_RESP so a duplicate never clobbers SSN to 0. */
+    // Keep the live token until firmware has actually enabled BA.
+    auto pending = _pending_tx_addba;
+    if (!consume_pending_addba(pending, peer_mac, tid, token, ssn, amsdu)) return;
 
-    const int wcid = get_or_add_peer_wcid(peer_mac);
-    if (wcid > 0) {
-      (void)mcu_set_tx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, ssn, winsize, amsdu, true);
+    if (_pending_ba_ops.size() < 32) {
+      PendingBaOp op{};
+      op.kind = PendingBaOp::Kind::EnableTx;
+      op.token = token;
+      std::memcpy(op.peer_mac.data(), peer_mac, 6);
+      op.tid = tid;
+      op.ssn = ssn;
+      op.winsize = winsize;
+      op.amsdu = amsdu;
+      _pending_ba_ops.push_back(op);
     }
   } else if (body[1] == 2u && len >= hdr_len + 6) { /* DELBA */
     const uint16_t params = read_le16(body + 2);
     const uint8_t initiator = static_cast<uint8_t>((params >> 11) & 1u);
     const uint8_t tid = static_cast<uint8_t>((params >> 12) & 0x0fu);
-    const int wcid = find_peer_wcid(peer_mac);
-    if (wcid > 0) {
-      if (initiator == 1u) {
-        (void)mcu_set_rx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, 0, 0, false, false);
-      } else {
-        (void)mcu_set_tx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, 0, 0, false, false);
+    if (tid >= 8) return;
+    if (_pending_ba_ops.size() < 32) {
+      PendingBaOp op{};
+      op.kind = (initiator == 1u) ? PendingBaOp::Kind::DisableRx : PendingBaOp::Kind::DisableTx;
+      std::memcpy(op.peer_mac.data(), peer_mac, 6);
+      op.tid = tid;
+      _pending_ba_ops.push_back(op);
+    }
+  }
+}
+
+void MtkDevice::flush_pending_ba_ops() {
+  if (_pending_ba_ops.empty() || !_dma_running) return;
+  std::deque<PendingBaOp> ops;
+  ops.swap(_pending_ba_ops);
+  for (const auto &op : ops) {
+    if (op.kind == PendingBaOp::Kind::EnableTx) {
+      auto pending = _pending_tx_addba;
+      uint16_t ssn = 0;
+      bool amsdu = op.amsdu;
+      if (!consume_pending_addba(pending, op.peer_mac.data(), op.tid, op.token, ssn, amsdu)
+          || ssn != op.ssn) continue;
+      const int wcid = get_or_add_peer_wcid(op.peer_mac.data());
+      if (wcid > 0 && mcu_set_tx_ba(static_cast<uint8_t>(wcid), op.peer_mac.data(), op.tid, ssn,
+                                    op.winsize, amsdu, true)) {
+        consume_pending_addba(_pending_tx_addba, op.peer_mac.data(), op.tid, op.token, ssn, amsdu);
+      }
+    } else if (op.kind == PendingBaOp::Kind::DisableRx) {
+      const int wcid = find_peer_wcid(op.peer_mac.data());
+      if (wcid > 0 && _peers[wcid].rx_ba_active[op.tid]) {
+        (void)mcu_set_rx_ba(static_cast<uint8_t>(wcid), op.peer_mac.data(), op.tid, 0, 0, false,
+                            false);
+      }
+    } else {
+      const int wcid = find_peer_wcid(op.peer_mac.data());
+      if (wcid > 0 && _peers[wcid].tx_ba_active[op.tid]) {
+        (void)mcu_set_tx_ba(static_cast<uint8_t>(wcid), op.peer_mac.data(), op.tid, 0, 0, false,
+                            false);
       }
     }
   }
@@ -2758,34 +2895,9 @@ void MtkDevice::snoop_tx_ba(const uint8_t *frame, size_t len) {
     const bool amsdu = (params & 1u) != 0;
     const uint8_t tid = static_cast<uint8_t>((params >> 2) & 0x0fu);
     const uint16_t ssn = static_cast<uint16_t>((read_le16(body + 7) >> 4) & 0x0fffu);
-
-    size_t slot = 0;
-    uint64_t oldest_ts = ~0ULL;
-    for (size_t i = 0; i < _pending_tx_addba.size(); i++) {
-      const auto &e = _pending_tx_addba[i];
-      if (e.valid && e.tid == tid && e.token == token &&
-          std::memcmp(e.peer_mac.data(), peer_mac, 6) == 0) {
-        slot = i;
-        break;
-      }
-      if (!e.valid) {
-        slot = i;
-        oldest_ts = 0;
-        break;
-      }
-      if (e.ts_ms < oldest_ts) {
-        oldest_ts = e.ts_ms;
-        slot = i;
-      }
+    if (tid < 8) {
+      record_pending_addba(_pending_tx_addba, peer_mac, tid, token, ssn, amsdu, now_ms());
     }
-    auto &dst = _pending_tx_addba[slot];
-    dst.valid = true;
-    std::memcpy(dst.peer_mac.data(), peer_mac, 6);
-    dst.tid = tid;
-    dst.token = token;
-    dst.ssn = ssn;
-    dst.amsdu = amsdu;
-    dst.ts_ms = now_ms();
   } else if (body[1] == 1u && len >= hdr_len + 9) { /* Outgoing ADDBA Response -> RX BA */
     const uint16_t status = read_le16(body + 3);
     if (status != 0u) return;
@@ -2793,20 +2905,13 @@ void MtkDevice::snoop_tx_ba(const uint8_t *frame, size_t len) {
     const uint8_t token = body[2];
     const uint16_t params = read_le16(body + 5);
     const uint8_t tid = static_cast<uint8_t>((params >> 2) & 0x0fu);
+    if (tid >= 8) return;
     const uint16_t raw_win = static_cast<uint16_t>((params >> 6) & 0x03ffu);
     const uint16_t winsize = std::clamp<uint16_t>(raw_win, 1u, 64u);
 
     uint16_t ssn = 0;
     bool amsdu = (params & 1u) != 0;
-    for (auto &e : _pending_addba) {
-      if (e.valid && e.tid == tid && e.token == token &&
-          std::memcmp(e.peer_mac.data(), peer_mac, 6) == 0) {
-        ssn = e.ssn;
-        amsdu = amsdu && e.amsdu;
-        e.valid = false;
-        break;
-      }
-    }
+    if (!consume_pending_addba(_pending_addba, peer_mac, tid, token, ssn, amsdu)) return;
 
     const int wcid = get_or_add_peer_wcid(peer_mac);
     if (wcid > 0) {
@@ -2817,11 +2922,15 @@ void MtkDevice::snoop_tx_ba(const uint8_t *frame, size_t len) {
     const uint8_t initiator = static_cast<uint8_t>((params >> 11) & 1u);
     const uint8_t tid = static_cast<uint8_t>((params >> 12) & 0x0fu);
     const int wcid = find_peer_wcid(peer_mac);
-    if (wcid > 0) {
+    if (wcid > 0 && tid < 8) {
       if (initiator == 0u) {
-        (void)mcu_set_rx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, 0, 0, false, false);
+        if (_peers[wcid].rx_ba_active[tid]) {
+          (void)mcu_set_rx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, 0, 0, false, false);
+        }
       } else {
-        (void)mcu_set_tx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, 0, 0, false, false);
+        if (_peers[wcid].tx_ba_active[tid]) {
+          (void)mcu_set_tx_ba(static_cast<uint8_t>(wcid), peer_mac, tid, 0, 0, false, false);
+        }
       }
     }
   }
@@ -2960,7 +3069,7 @@ uint16_t MtkDevice::tx_rate_cck(unsigned mbps_x2) { return cck_rate_val(mbps_x2)
 uint16_t MtkDevice::tx_rate_ht(unsigned mcs) { return ht_rate_val(static_cast<uint8_t>(mcs)); }
 
 int MtkDevice::queue_tx_frame(const uint8_t *frame, size_t len, const uint32_t txd[8], bool kick) {
-  if (!_dma_running || !frame || len < 10 || len > DmaPool32::kPageBytes) return -1;
+  if (!_dma_running || !frame || len < 10 || len > MT_TXD_LEN_MASK) return -1;
 
   tx_ring_reclaim(_tx_data);
   const uint32_t next = (_tx_data.head + 1) % _tx_data.count;
@@ -3002,7 +3111,7 @@ int MtkDevice::queue_tx_frame(const uint8_t *frame, size_t len, const uint32_t t
 
 int MtkDevice::transmit_raw(const uint8_t *frame, size_t len, uint16_t rate_val, uint8_t omac,
                             bool no_ack, bool force_altx) {
-  if (!_dma_running || !frame || len < 10 || len > DmaPool32::kPageBytes) return -1;
+  if (!_dma_running || !frame || len < 10 || len > MT_TXD_LEN_MASK) return -1;
   const uint16_t fc = static_cast<uint16_t>(frame[0] | (frame[1] << 8));
   const uint8_t fc_type = static_cast<uint8_t>((fc >> 2) & 0x3u);
   const uint8_t fc_stype = static_cast<uint8_t>((fc >> 4) & 0xfu);
@@ -3043,7 +3152,7 @@ int MtkDevice::transmit_raw(const uint8_t *frame, size_t len, uint16_t rate_val,
 }
 
 int MtkDevice::transmit_sta(const uint8_t *frame, size_t len, uint8_t wcid, uint8_t omac) {
-  if (!_dma_running || !frame || len < 26 || len > DmaPool32::kPageBytes) return -1;
+  if (!_dma_running || !frame || len < 26 || len > MT_TXD_LEN_MASK) return -1;
   const uint16_t fc = static_cast<uint16_t>(frame[0] | (frame[1] << 8));
   const uint8_t fc_type = static_cast<uint8_t>((fc >> 2) & 0x3u);
   const uint8_t fc_stype = static_cast<uint8_t>((fc >> 4) & 0xfu);
@@ -3090,14 +3199,16 @@ void MtkDevice::kick_tx() {
 
 bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &params, bool kick) {
   if (!_dma_running || !frame || len < 16) return false;
-  if (len > (_long_tx_amsdu ? kLongAmsduBytes : DmaPool32::kPageBytes)) return false;
+  if (len > (_long_tx_amsdu ? kLongAmsduBytes : static_cast<size_t>(MT_TXD_LEN_MASK))) return false;
 
-  /* Configure hardware RX Block Ack before transmitting ADDBA Response / DELBA. */
-  snoop_tx_ba(frame, len);
-
+  /* Check TX ring space before snooping BA management frames so a full ring
+   * never mutates HW BA state or consumes _pending_addba on a dropped transmit. */
   tx_ring_reclaim(_tx_data);
   const uint32_t next = (_tx_data.head + 1) % _tx_data.count;
   if (next == _tx_data.tail) return false;
+
+  /* Configure hardware RX Block Ack before transmitting ADDBA Response / DELBA. */
+  snoop_tx_ba(frame, len);
 
   const uint32_t idx = _tx_data.head;
   const uint16_t fc = static_cast<uint16_t>(frame[0] | (frame[1] << 8));
@@ -3139,7 +3250,7 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
    * so high-rate SHM bursts never overwrite in-flight A-MPDU payloads. */
   const bool paced = use_tx_ba && uses_infra_tx_ba();
   const bool two_segments = paced && _long_tx_amsdu && len > kTxFirstSegBytes;
-  if (len > DmaPool32::kPageBytes && !two_segments) return false;
+  if (len > MT_TXD_LEN_MASK && !two_segments) return false;
   size_t ba_slot = 0;
   uint16_t token = 0;
   if (paced) {
@@ -3158,7 +3269,9 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
     _tx_ba_tokens[ba_slot].in_flight = true;
     _tx_ba_tokens[ba_slot].ts_ms = now_ms();
     _tx_ba_tokens[ba_slot].long_amsdu_wcid =
-        len > kPairAmsduBytes ? static_cast<uint8_t>(wlan_idx) : uint8_t{0};
+        (len > kPairAmsduBytes && wlan_idx < MT792X_WTBL_RESERVED)
+            ? static_cast<uint8_t>(wlan_idx)
+            : uint8_t{0};
     _tx_ba_in_flight++;
     token = static_cast<uint16_t>(kTxBaTokenBase + ba_slot);
   } else {
@@ -3388,7 +3501,7 @@ bool MtkDevice::parse_rx_packet(const uint8_t *buf, size_t len, RxFrame &out) {
   out.len = frame_len;
   out.dbm = dbm;
   out.channel = rx_ch;
-  if (out.len >= 26 && rxv0 != 0 && (out.data[0] & 0x8cu) == 0x88u) _last_rxv0 = rxv0;
+  if (out.len >= 26 && rxv0 != 0 && (out.data[0] & 0xfcu) == 0x88u) _last_rxv0 = rxv0;
   return out.len >= 16;
 }
 
@@ -3412,9 +3525,12 @@ void MtkDevice::handle_tx_free(const uint8_t *data, size_t len) { /* mt7921_mac_
       const size_t slot = static_cast<size_t>(msdu - kTxBaTokenBase);
       if (_tx_ba_tokens[slot].in_flight) {
         _tx_ba_tokens[slot].in_flight = false;
+        const uint8_t wcid = _tx_ba_tokens[slot].long_amsdu_wcid;
+        _tx_ba_tokens[slot].long_amsdu_wcid = 0;
         if (_tx_ba_in_flight > 0) --_tx_ba_in_flight;
-        if (const uint8_t wcid = _tx_ba_tokens[slot].long_amsdu_wcid)
+        if (wcid > 0 && wcid < MT792X_WTBL_RESERVED) {
           _peers[wcid].long_guard.note(stat == 0, now_ms());
+        }
       }
     }
     if (_on_tx_status) _on_tx_status(msdu, stat == 0, tries);
@@ -3426,7 +3542,12 @@ void MtkDevice::reap_tx_tokens(uint64_t now) {
   for (auto &slot : _tx_ba_tokens) {
     if (slot.in_flight && now >= slot.ts_ms && (now - slot.ts_ms) >= kTxTokenTimeoutMs) {
       slot.in_flight = false;
+      const uint8_t wcid = slot.long_amsdu_wcid;
+      slot.long_amsdu_wcid = 0;
       if (_tx_ba_in_flight > 0) --_tx_ba_in_flight;
+      if (wcid > 0 && wcid < MT792X_WTBL_RESERVED) {
+        _peers[wcid].long_guard.note(false, now);
+      }
     }
   }
 }
@@ -3467,12 +3588,14 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
     for (const auto &f : deferred) deliver({f.frame.data(), f.frame.size(), f.dbm, f.channel});
   }
   auto drain_rx = [&](Ring &ring) {
+    uint32_t committed_head = ring.head;
     int uncommited = 0;
     for (int budget = 0; budget < 256; budget++) {
       if (!rx_ring_pop(ring, _rx_pkt_buf, false)) break;
       uncommited++;
       if (uncommited >= 32) {
         rx_ring_commit(ring);
+        committed_head = ring.head;
         uncommited = 0;
       }
       RxFrame f;
@@ -3482,14 +3605,20 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
         handle_rx_meta(_rx_pkt_buf.data(), _rx_pkt_buf.size());
       }
     }
-    if (uncommited > 0) rx_ring_commit(ring);
+    /* Commit unconditionally whenever ring.head advanced, even if rx_ring_pop
+     * returned false after consuming an empty/partial/dropped descriptor. */
+    if (ring.head != committed_head) rx_ring_commit(ring);
   };
   /* Ring 0 usually carries async events and TX-free reports. */
   drain_rx(_rx_mcu);
   tx_ring_reclaim(_tx_data);
-  /* MT7921/MT7922 delivers 802.11 frames on both RX ring 2 (data) and ring 4 (MCU/mgmt). */
-  drain_rx(_rx_data);
+  /* Drain Ring 4 (mgmt/ADDBA_REQ/DELBA/BAR) before Ring 2 (Data) so same-poll
+   * ADDBA_REQ + first Data frame arrive in protocol order without reorder stalls. */
   drain_rx(_rx_mcu_wa);
+  drain_rx(_rx_data);
+  /* Execute deferred RX-snooped BA MCU updates after all drain_rx() loops finish so
+   * mcu_wait_response() never re-entrantly mutates RX ring state underneath drain_rx(). */
+  flush_pending_ba_ops();
   const uint64_t now = now_ms();
   reap_tx_tokens(now);
   if (_split_amsdu.active && now >= _split_amsdu.ts_ms && (now - _split_amsdu.ts_ms) > 100u) {
@@ -3501,7 +3630,7 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
 
 bool MtkDevice::close() {
   bool clean = true;
-  if (_dma_running && _proxy.is_open()) {
+  if ((_dma_running || _rings_ready) && _proxy.is_open()) {
     // After sleep the chip can lose the L1 mapping even though this process
     // retained its cached base. Re-select the window before hand-back (#620).
     _l1_base = 0xffffffffu;
@@ -3546,6 +3675,7 @@ bool MtkDevice::close() {
   _rx_path_set = false;
   _sta_iface_up = false;
   _deferred_rx.clear();
+  _pending_ba_ops.clear();
   _peers.fill(PeerEntry{});
   _pending_addba.fill(PendingAddba{});
   _pending_tx_addba.fill(PendingAddba{});
@@ -3556,6 +3686,7 @@ bool MtkDevice::close() {
   _split_amsdu.buf.clear();
   _rlm_ch = 0;
   _rlm_width = 0;
+  _rings_ready = false;
   return clean;
 }
 

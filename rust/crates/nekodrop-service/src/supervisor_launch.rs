@@ -34,7 +34,13 @@ impl Supervisor {
                 return Ok(());
             }
             s.state = RadioState::Starting;
+            // A new launch after terminal failure gets its own budget.
+            // Scheduled retries, including the one repair restart, keep theirs.
+            if s.rt.ipv6_detail {
+                s.rt.ipv6_retries = 0;
+            }
             s.detail.clear();
+            s.rt.ipv6_detail = false;
             s.rt.generation += 1;
             s.rt.station = false;
             s.rt.retained = false;

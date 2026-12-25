@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-use crate::{card, known_networks::dpapi, storage::*, wlan::*, wlan_ipv4, wlan_user_data::*};
+use crate::{card, known_networks::dpapi, storage::*, wlan::*, wlan_user_data::*};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -369,7 +369,7 @@ pub fn restore_and_connect(
     while !cancel() && start.elapsed().as_secs() < 60 {
         if let Some(id) = card::network_interface_id(instance) {
             if restored != Some(id) {
-                wlan_ipv4::restore(base, id, cancel);
+                crate::recovery::restore_settings(base, instance, id, cancel);
                 restored = Some(id)
             }
             if interfaces().iter().any(|a| a.0 == id) {

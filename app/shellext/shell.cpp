@@ -11,6 +11,8 @@
 #include <shobjidl.h>
 #include <shlwapi.h>
 #include <string>
+#include <utility>
+#include <vector>
 #include <new>
 
 // {79AAAA41-782F-4AF2-B937-4A587C77FABE}, also in AppxManifest.xml.
@@ -74,6 +76,40 @@ static void quote(std::wstring &cmd, const std::wstring &arg)
     cmd += L'"';
 }
 
+// CreateProcessW enforces a 32,767 UTF-16 code-unit ceiling on lpCommandLine.
+// Split large multi-file selections below that ceiling so right-click sending
+// hundreds of files does not fail with ERROR_FILENAME_EXCED_RANGE.
+static constexpr size_t kMaxBatchCommandChars = 30000;
+
+static std::vector<std::wstring> build_command_batches(
+    const std::wstring &app,
+    const std::vector<std::wstring> &paths,
+    size_t max_chars = kMaxBatchCommandChars)
+{
+    std::vector<std::wstring> batches;
+    if (paths.empty()) return batches;
+
+    std::wstring prefix;
+    quote(prefix, app);
+    prefix += L" --send";
+
+    std::wstring current = prefix;
+    size_t in_batch = 0;
+    for (const auto &path : paths) {
+        std::wstring arg;
+        quote(arg, path);
+        if (in_batch > 0 && current.size() + arg.size() > max_chars) {
+            batches.push_back(std::move(current));
+            current = prefix;
+            in_batch = 0;
+        }
+        current += arg;
+        in_batch++;
+    }
+    if (in_batch > 0) batches.push_back(std::move(current));
+    return batches;
+}
+
 class SendCommand final : public IExplorerCommand {
     LONG _refs = 1;
 public:
@@ -134,28 +170,36 @@ public:
         if (!items) return E_INVALIDARG;
         DWORD count = 0;
         if (FAILED(items->GetCount(&count))) return E_FAIL;
-        std::wstring cmd;
-        quote(cmd, exe());
-        cmd += L" --send";
+
+        std::vector<std::wstring> paths;
+        paths.reserve(count);
         for (DWORD i = 0; i < count; i++) {
             IShellItem *item = nullptr;
             if (FAILED(items->GetItemAt(i, &item))) continue;
             LPWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                quote(cmd, path);
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                paths.emplace_back(path);
                 CoTaskMemFree(path);
             }
             item->Release();
         }
-        STARTUPINFOW si = {sizeof si};
-        PROCESS_INFORMATION pi = {};
+        if (paths.empty()) return S_OK;
+
         std::wstring app = exe();
-        if (!CreateProcessW(app.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
-            return HRESULT_FROM_WIN32(GetLastError());
-        // The client brings its own window forward; let it.
-        AllowSetForegroundWindow(pi.dwProcessId);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        auto batches = build_command_batches(app, paths);
+        for (size_t i = 0; i < batches.size(); i++) {
+            STARTUPINFOW si = {sizeof si};
+            PROCESS_INFORMATION pi = {};
+            if (!CreateProcessW(app.c_str(), &batches[i][0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+                return HRESULT_FROM_WIN32(GetLastError());
+            // The client brings its own window forward; let it.
+            if (i == 0) AllowSetForegroundWindow(pi.dwProcessId);
+            // Serialize multi-batch forwarding so subsequent chunks preserve order
+            // without delaying past the client's short auto-dispatch window.
+            if (i + 1 < batches.size()) WaitForSingleObject(pi.hProcess, 150);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
         return S_OK;
     }
     IFACEMETHODIMP GetFlags(EXPCMDFLAGS *flags) override

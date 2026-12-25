@@ -352,7 +352,9 @@ mod tests {
     fn l10n_self_test_and_formatting() {
         let (langs, count) = L::self_test().expect("all 10 locales valid");
         assert_eq!(langs, 10);
-        assert_eq!(count, 1063);
+        assert_eq!(count, 1067);
+        assert_eq!(L::t_for("en", "set.media.split"), "Mixed");
+        assert_eq!(L::t_for("zh", "set.media.split"), "混合");
         assert_eq!(L::t_for("en", "send.unconfirmed"),
             "No final receipt. Check with the receiver before sending again.");
         assert_eq!(L::t_for("zh", "send.unconfirmed"),

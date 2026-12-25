@@ -118,11 +118,7 @@ impl WindowsHardwareBackend {
         .map_err(|e| format!("{}: {e}", exe.display()))
     }
     fn bind_key(c: &CardInfo) -> &str {
-        if c.profile.chip == crate::card_catalog::ChipKind::QcaWcn7850 {
-            &c.instance_id
-        } else {
-            &c.hardware_id
-        }
+        &c.instance_id
     }
     fn bind(&self, c: &CardInfo, inf: &Path, proxy: bool) -> Result<()> {
         let key = Self::bind_key(c);
@@ -130,11 +126,8 @@ impl WindowsHardwareBackend {
             return Err("driver bind pending".into());
         }
         let path = inf.to_str().ok_or("invalid INF")?;
-        if c.profile.chip == crate::card_catalog::ChipKind::QcaWcn7850 {
-            card::bind_instance(&c.instance_id, path, None).map_err(|e| e.to_string())?;
-        } else {
-            card::bind(&c.hardware_id, path, None).map_err(|e| e.to_string())?;
-        }
+        // Never use a hardware-wide update: a second identical NIC may be online.
+        card::bind_instance(&c.instance_id, path, None).map_err(|e| e.to_string())?;
         for _ in 0..if proxy { 300 } else { 50 } {
             let observed = self.find(Some(&c.instance_id));
             if if proxy {
@@ -270,12 +263,13 @@ impl HardwareBackend for WindowsHardwareBackend {
         if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
             return Err("invalid proxy INF".into());
         }
+        crate::recovery::prepare(&self.data, c).map_err(|e| format!("Wi-Fi snapshot: {e}"))?;
         self.bind(c, &self.root.join("driver").join(name), true)
     }
     fn bind_vendor(&self, c: &CardInfo, inf: &str) -> Result<()> {
         let root =
             PathBuf::from(std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?).join("INF");
-        let mut p = PathBuf::from(inf);
+        let mut p = crate::recovery::vendor_for(&self.data, c).unwrap_or_else(|| PathBuf::from(inf));
         if !p.is_file() {
             p = card::find_vendor_inf_in_store(&c.profile).into()
         }
@@ -329,7 +323,11 @@ impl HardwareBackend for WindowsHardwareBackend {
         } else {
             ""
         };
-        wlan_backup::restore_and_connect(&self.data, &c.instance_id, p, mac, r, reconnect, cancel)
+        let ok = wlan_backup::restore_and_connect(&self.data, &c.instance_id, p, mac, r, reconnect, cancel);
+        if ok && !cancel() {
+            crate::recovery::complete(&self.data, &c.instance_id);
+        }
+        ok
     }
     fn sync_wake(&self, c: &CardInfo, cancel: &dyn Fn() -> bool) {
         wlan_wake::sync(&self.data, &c.instance_id, &wlan_wake::Cim, cancel)

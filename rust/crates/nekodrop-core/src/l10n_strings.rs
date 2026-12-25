@@ -214,8 +214,9 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("hist.sendFailed", "发送失败", "Failed"),
     ("set.mediaTitle", "收到文件后", "Receiving & conversion"),
     ("set.mediaFormat", "照片与视频格式", "Photo & video format"),
-    ("set.mediaFormatHint", "兼容模式由 iPhone 转为 JPG 或 H.264，原格式保留 HEIC 或 HEVC。", "Compatible mode lets iPhone convert to JPG / H.264 before sending; Original keeps HEIC / HEVC."),
+    ("set.mediaFormatHint", "兼容：JPEG 和 H.264。原格式：HEIC 和 HEVC。混合：照片转为 JPEG，视频保留原格式。", "Compatible: JPEG and H.264. Original: HEIC and HEVC. Mixed: JPEG photos and original videos."),
     ("set.media.compatible", "兼容 (JPG)", "Compatible"),
+    ("set.media.split", "混合", "Mixed"),
     ("set.media.original", "原格式 (HEIC)", "Original"),
     ("set.autoHeic", "为 HEIC 和实况照片生成 JPG", "Auto-create JPG for HEIC / Live Photos"),
     ("set.autoHeicHint", "在原文件旁另存一份 JPG，需安装 Windows HEIF 扩展。", "Saves a sibling .jpg copy when .heic or a Live Photo arrives for easier Windows preview and copy (uses Windows HEIF extension; original is kept)."),
@@ -1065,4 +1066,7 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("mtav1.onHint", "识别 vivo、iQOO、荣耀、魅族、联想等旧版互传联盟（v1）设备并自动跳过已支持 OPPO 互传的重复项；在按需模式下支持与手机双向收发文件。", "Discover vivo, iQOO, Honor, Meizu, Lenovo and other legacy MTA v1 devices, deduplicating phones that already support OPPO Share, and send or receive files in On-Demand mode."),
     ("mtav1.concurrentHint", "当前为同时模式，无线网卡由 nekodrop 接管，无法使用 Wi-Fi Direct；请切到「按需」模式后再使用互传联盟 v1。", "Concurrent mode holds the Wi-Fi adapter so Wi-Fi Direct is unavailable; switch to On-Demand mode to use MTA v1."),
     ("mtav1.tag", "互传联盟 v1", "MTA v1"),
+    ("mta.emptyTitle", "尚未安装互传或中继模块", "No sharing or relay modules installed"),
+    ("mta.emptyHint", "请先在「插件」页面安装 OPPO 互传、互传联盟 v1、小米互传、LocalSend、Quick Share、华为分享或中继模块，再回到此处开启对应开关。", "Add OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share, or Relay in Plugins, then turn on their switches here."),
+    ("mta.openPlugins", "前往插件管理", "Open Plugins"),
 ];

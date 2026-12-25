@@ -118,7 +118,7 @@ pub struct SettingsData {
     pub max_receive_percent: u64,
     pub interface_index: u32,
     pub preserve_timestamps: bool,
-    pub original_media: bool,
+    pub media_mode: crate::receiver::MediaMode,
 }
 
 pub type Settings = Arc<Mutex<SettingsData>>;
@@ -452,7 +452,7 @@ pub(crate) mod tests {
             max_receive_percent: 30,
             interface_index: 0,
             preserve_timestamps: true,
-            original_media: false,
+            media_mode: crate::receiver::MediaMode::Compatible,
         }));
         (Incoming::new(events, settings), buf)
     }

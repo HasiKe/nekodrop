@@ -17,6 +17,7 @@ mod process_runner;
 mod radio_backends;
 mod radio_launch_dump;
 mod radio_plugin_host;
+mod recovery;
 mod service_log;
 mod station_dns;
 mod storage;
@@ -202,7 +203,20 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if args.iter().any(|a| a == "--recover-orphan") {
+        return match recovery::boot(&default_data_dir()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                tracing::error!("boot recovery failed: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     if args.iter().any(|a| a == "--give-back") {
+        let Ok(_lease) = recovery::lease(&default_data_dir(), std::time::Duration::from_secs(90)) else {
+            return ExitCode::FAILURE;
+        };
         return run_give_back();
     }
 
@@ -256,6 +270,11 @@ async fn run_service_loop(
     external_stop: Option<tokio::sync::watch::Receiver<bool>>,
     mut wake: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
 ) -> std::io::Result<()> {
+    let _lease = tokio::task::spawn_blocking(|| {
+        recovery::lease(&default_data_dir(), std::time::Duration::from_secs(100))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let cfg_path = default_config_path();
     let cfg = ServiceConfig::load(&cfg_path);
     let plugins = RadioPluginHost::load(
