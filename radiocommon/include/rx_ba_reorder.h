@@ -30,11 +30,8 @@ public:
    * may have ended it, or numbered on from elsewhere, while we were away). */
   static constexpr uint64_t kIdleResyncUs = 5000000; /* 5 s */
   static constexpr size_t kMaxSessions = 8;
-  /* How far behind the window start a skipped frame may still come in.
-   * Keep <= kMaxWin (and clamped to s->win_size) so a retransmitted duplicate
-   * of an already-emitted late frame stays inside the duplicate region instead
-   * of exceeding s->win_size and triggering a false backward resync. */
-  static constexpr uint16_t kLateSpan = kMaxWin;
+  // Keep known gaps separate from duplicates of a late delivery.
+  static constexpr uint16_t kLateSpan = 1024;
 
   struct BufferedFrame {
     bool present = false;
@@ -54,6 +51,7 @@ public:
     uint64_t oldest_us = 0;
     uint64_t last_used_us = 0;
     std::array<BufferedFrame, kMaxWin> slots{};
+    std::bitset<4096> delivered_late{};
     std::bitset<4096> skipped{}; /* numbers the window moved past without their frame */
   };
 
@@ -75,6 +73,7 @@ public:
     s->buffered = 0;
     s->oldest_us = 0;
     s->last_used_us = now_us;
+    s->delivered_late.reset();
     s->skipped.reset();
   }
 
@@ -84,6 +83,7 @@ public:
     if (!s) return;
     flush_all(*s, emit);
     s->active = false;
+    s->delivered_late.reset();
     s->skipped.reset();
   }
 
@@ -123,10 +123,14 @@ public:
     const bool idle = s->last_used_us && now_us - s->last_used_us > kIdleResyncUs;
     s->last_used_us = now_us;
     uint16_t diff = seq_diff(seq, s->head_seq);
-    const uint16_t late_span = s->win_size < kLateSpan ? s->win_size : kLateSpan;
-
-    if (_deliver_late && !idle && diff >= 2048u && s->skipped.test(seq) &&
-        seq_diff(s->head_seq, seq) <= late_span) {
+    const bool recent_gap = _deliver_late && !idle && diff >= 2048u &&
+                            seq_diff(s->head_seq, seq) <= kLateSpan;
+    if (recent_gap && s->delivered_late.test(seq)) {
+      _duplicates++;
+      return true;
+    }
+    if (recent_gap && s->skipped.test(seq)) {
+      s->delivered_late.set(seq);
       s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
       _late++;
@@ -138,6 +142,7 @@ public:
      * dropping those cut the TID off for 4096 frames (see iwx_rx_ba.h). */
     if (idle || (diff >= 2048u && seq_diff(s->head_seq, seq) > s->win_size)) {
       flush_all(*s, emit);
+      s->delivered_late.reset();
       s->skipped.reset();
       s->head_seq = seq;
       diff = 0;
@@ -146,6 +151,7 @@ public:
 
     /* Fast path: exact next sequence number. */
     if (diff == 0) {
+      s->delivered_late.reset(seq);
       s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
       s->head_seq = static_cast<uint16_t>((s->head_seq + 1u) & 0x0fffu);
@@ -172,6 +178,7 @@ public:
 
     /* Check again in case window shift moved head_seq onto seq. */
     if (seq == s->head_seq) {
+      s->delivered_late.reset(seq);
       s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
       s->head_seq = static_cast<uint16_t>((s->head_seq + 1u) & 0x0fffu);
@@ -226,6 +233,7 @@ public:
       }
       if (best_diff < s.win_size) {
         for (uint16_t d = 0; d < best_diff; d++) {
+          s.delivered_late.reset((s.head_seq + d) & 0x0fffu);
           s.skipped.set(static_cast<uint16_t>((s.head_seq + d) & 0x0fffu));
         }
         s.head_seq = static_cast<uint16_t>((s.head_seq + best_diff) & 0x0fffu);
@@ -247,6 +255,7 @@ public:
       s.active = false;
       s.buffered = 0;
       s.oldest_us = 0;
+      s.delivered_late.reset();
       s.skipped.reset();
       for (auto &sl : s.slots) {
         sl.present = false;
@@ -299,6 +308,7 @@ private:
       } else {
         s.skipped.set(s.head_seq);
       }
+      s.delivered_late.reset(s.head_seq);
       s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
     }
   }
@@ -313,6 +323,7 @@ private:
       slot.present = false;
       s.skipped.reset(s.head_seq);
       s.buffered--;
+      s.delivered_late.reset(s.head_seq);
       s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
       drained = true;
     }

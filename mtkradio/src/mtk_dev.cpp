@@ -2817,11 +2817,14 @@ void MtkDevice::snoop_rx_ba(const uint8_t *frame, size_t len) {
     uint16_t ssn = 0;
     bool amsdu = (params & 1u) != 0;
     /* Ignore retransmitted/unsolicited ADDBA_RESP so a duplicate never clobbers SSN to 0. */
-    if (!consume_pending_addba(_pending_tx_addba, peer_mac, tid, token, ssn, amsdu)) return;
+    // Keep the live token until firmware has actually enabled BA.
+    auto pending = _pending_tx_addba;
+    if (!consume_pending_addba(pending, peer_mac, tid, token, ssn, amsdu)) return;
 
     if (_pending_ba_ops.size() < 32) {
       PendingBaOp op{};
       op.kind = PendingBaOp::Kind::EnableTx;
+      op.token = token;
       std::memcpy(op.peer_mac.data(), peer_mac, 6);
       op.tid = tid;
       op.ssn = ssn;
@@ -2850,10 +2853,15 @@ void MtkDevice::flush_pending_ba_ops() {
   ops.swap(_pending_ba_ops);
   for (const auto &op : ops) {
     if (op.kind == PendingBaOp::Kind::EnableTx) {
+      auto pending = _pending_tx_addba;
+      uint16_t ssn = 0;
+      bool amsdu = op.amsdu;
+      if (!consume_pending_addba(pending, op.peer_mac.data(), op.tid, op.token, ssn, amsdu)
+          || ssn != op.ssn) continue;
       const int wcid = get_or_add_peer_wcid(op.peer_mac.data());
-      if (wcid > 0) {
-        (void)mcu_set_tx_ba(static_cast<uint8_t>(wcid), op.peer_mac.data(), op.tid, op.ssn,
-                            op.winsize, op.amsdu, true);
+      if (wcid > 0 && mcu_set_tx_ba(static_cast<uint8_t>(wcid), op.peer_mac.data(), op.tid, ssn,
+                                    op.winsize, amsdu, true)) {
+        consume_pending_addba(_pending_tx_addba, op.peer_mac.data(), op.tid, op.token, ssn, amsdu);
       }
     } else if (op.kind == PendingBaOp::Kind::DisableRx) {
       const int wcid = find_peer_wcid(op.peer_mac.data());

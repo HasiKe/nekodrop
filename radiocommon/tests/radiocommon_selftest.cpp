@@ -235,7 +235,7 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
   assert(out.size() == 1 && out[0] == 131 && r.resyncs() == 0);
 
   /* 3a. Late arrival strictly beyond win_size (33 behind head 133 with win 32)
-   *     must NOT be delivered late; it falls into backward resync instead. */
+   *     must be delivered once without rewinding the active window. */
   mtk::RxBaReorder rl;
   rl.set_deliver_late(true);
   out.clear();
@@ -249,7 +249,9 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
   out.clear();
   auto f100_too_late = make_qos_frame(0x88u, peer, 100, 0);
   assert(rl.process(f100_too_late.data(), f100_too_late.size(), 149, -45, 2010000ULL, emit));
-  assert(rl.late() == 0 && rl.resyncs() == 1);
+  assert(rl.late() == 1 && rl.resyncs() == 0 && out.size() == 1);
+  assert(rl.process(f100_too_late.data(), f100_too_late.size(), 149, -45, 2010100ULL, emit));
+  assert(rl.duplicates() == 1 && rl.resyncs() == 0 && out.size() == 1);
 
   /* 3b. Late delivery within win_size (seq 200 skipped via timeout, arriving 16
    *     behind head 216 <= win 32) plus retransmitted duplicate: delivered once,

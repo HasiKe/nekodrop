@@ -286,6 +286,7 @@ private:
   static constexpr size_t kTxFirstSegBytes = 4092u; /* a TXP segment holds at most 4095 */
   using PendingAddba = PendingAddbaEntry;
   struct PendingBaOp {
+    uint8_t token = 0;
     enum class Kind : uint8_t { EnableTx, DisableRx, DisableTx } kind = Kind::EnableTx;
     std::array<uint8_t, 6> peer_mac{};
     uint8_t tid = 0;

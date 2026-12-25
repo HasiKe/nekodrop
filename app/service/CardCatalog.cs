@@ -378,6 +378,8 @@ public static class CardCatalog
         if (TryParseBusId(instanceId, out var bus, out var vendor, out var device))
         {
             if (IsRtl8821NonWlanFunction(instanceId)) return null;
+            if (MatchesPrefixId(instanceId, @"PCI\VEN_8086&DEV_51F0&SUBSYS_02448086"))
+                return Intel("51F0", "AX101 (experimental)");
             if (MatchesPrefixId(instanceId, Ax201SofHrId)) return Ax201SofHr;
             if (MatchesPrefixId(instanceId, Ax201SofHr7A70Id)) return Ax201SofHr7A70;
             if (Ax211BzId.IsMatch(instanceId)) return Ax211Bz;

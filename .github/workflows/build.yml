@@ -323,6 +323,21 @@ jobs:
       - name: Fetch dependencies (winawdl/devourer sources and WDK)
         shell: pwsh
         run: .\scripts\fetch-deps.ps1
+      - name: AWDL discovery, shared BA window and Windows recovery checks
+        shell: pwsh
+        run: |
+          ./scripts/build-awdl.ps1 -MinGW "$PWD\third_party\winlibs\mingw64\bin"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S radiocommon -B build/common-ci -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/common-ci --config Release --target radiocommon_selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/common-ci/Release/radiocommon_selftest.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($name in 'restore','install','setup-tap','uninstall') {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File "./installer/$name.ps1" -SelfTest
+            if ($LASTEXITCODE) { throw "$name checks failed" }
+          }
       - name: Intel and MediaTek offline radio checks
         shell: pwsh
         run: |

@@ -935,6 +935,9 @@ pub fn classify_instance_id_with_plugins(
         if is_rtl8821_non_wlan_function(instance_id) {
             return None;
         }
+        if matches_prefix_id(instance_id, r"PCI\VEN_8086&DEV_51F0&SUBSYS_02448086") {
+            return Some(intel("51F0", "AX101 (experimental)"));
+        }
         if matches_prefix_id(instance_id, AX201_SOF_HR_ID) {
             return Some(ax201_sof_hr_profile());
         }
@@ -1433,6 +1436,14 @@ mod tests {
         let profiles = builtin_profiles();
         assert!(match_profile(&profiles, r"PCI\VEN_8086&DEV_E440&SUBSYS_01148086").is_some());
         assert!(match_profile(&profiles, r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086").is_some());
+    }
+
+    #[test]
+    fn ax101_is_specific_to_the_reported_subsystem() {
+        let ax = match_active(r"PCI\VEN_8086&DEV_51F0&SUBSYS_02448086&REV_01\3&1").unwrap();
+        assert_eq!(ax.family_name, "AX101 (experimental)");
+        let other = match_active(r"PCI\VEN_8086&DEV_51F0&SUBSYS_00948086").unwrap();
+        assert_eq!(other.family_name, "AX210 / AX211 / AX411");
     }
 
     #[test]

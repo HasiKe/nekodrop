@@ -513,7 +513,8 @@ function Select-VendorInfPackage(
     if (($ProxyInfNames -contains $leaf) -or ($nekodropInfs -contains $leaf)) { continue }
     if (-not (& $PathExists $path)) { continue }
     $txt = & $ReadInfText $path
-    if (Test-NekodropInfContent "$txt") { continue }
+    if ([string]::IsNullOrWhiteSpace("$txt") -or (Test-NekodropInfContent "$txt")) { continue }
+    if ($HardwareId -and "$txt" -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { continue }
     return $path
   }
 
@@ -543,7 +544,7 @@ function Select-VendorInfPackage(
           $infText = "$(& $ReadInfText $infPath)"
         }
       }
-      if ($null -ne $infText -and
+      if ([string]::IsNullOrWhiteSpace($infText) -or
           $infText -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { return $false }
     }
     return $true
@@ -778,6 +779,8 @@ if ($SelfTest) {
     'C:\Windows\INF\oem60.inf' = '[Realtek.NTamd64] %Desc%=Install,PCI\VEN_10EC&DEV_8125'
     'C:\Windows\INF\oem61.inf' = '[Realtek.NTamd64] %Desc%=Install,USB\VID_0BDA&PID_C820&MI_02'
   }
+  $missingPick = Select-VendorInfPackage @() $win11Store '0BDA' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'USB\VID_0BDA&PID_C820&MI_02'
+  if ($missingPick) { $fail += 'unreadable Win11 INF selected without hardware ID evidence' }
   $win11Pick = Select-VendorInfPackage @() $win11Store '0BDA' 'C:\Windows' { param($p) $win11Files.ContainsKey($p) } { param($p) $win11Files[$p] } -HardwareId 'USB\VID_0BDA&PID_C820&MI_02'
   if ($win11Pick -ne 'C:\Windows\INF\oem61.inf') { $fail += "Windows 11 XML store picked wrong INF (Ethernet over Wi-Fi): got '$win11Pick'" }
 

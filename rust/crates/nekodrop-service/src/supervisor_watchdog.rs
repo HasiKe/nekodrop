@@ -617,9 +617,16 @@ impl Supervisor {
     fn repair_awdl_ipv6(&self, now: Instant) {
         let (epoch, attempt) = {
             let mut s = self.lock();
+            if s.rt.ipv6_retries > IPV6_RETRY_DELAYS.len() as u32 {
+                if !s.rt.ipv6_detail {
+                    s.detail = crate::awdl_ipv6::message(crate::awdl_ipv6::Ipv6::Unknown);
+                    s.rt.ipv6_detail = true;
+                    s.rt.ipv6_publish = true;
+                }
+                return;
+            }
             if s.rt.ipv6_in_flight
                 || s.rt.ipv6_retry_at.is_some()
-                || s.rt.ipv6_retries > IPV6_RETRY_DELAYS.len() as u32
             {
                 return;
             }
@@ -630,7 +637,7 @@ impl Supervisor {
         self.hw.background(Box::new(move || {
             let state = hw.repair_awdl_ipv6();
             let mut s = inner.lock().unwrap_or_else(|e| e.into_inner());
-            if s.rt.epoch != epoch || !s.rt.wanted || s.rt.stopping {
+            if s.rt.epoch != epoch || !s.rt.wanted || s.rt.stopping || !s.rt.ipv6_in_flight {
                 return;
             }
             s.rt.ipv6_in_flight = false;
@@ -639,13 +646,9 @@ impl Supervisor {
             match state {
                 crate::awdl_ipv6::Ipv6::Repaired => {
                     s.rt.ipv6_retries = IPV6_RETRY_DELAYS.len() as u32 + 1;
-                    if attempt == 0 {
-                        s.relaunch();
-                    } else {
-                        s.detail = msg;
-                        s.rt.ipv6_detail = true;
-                        s.rt.ipv6_publish = true;
-                    }
+                    // Even a late successful repair needs a new awdld.
+                    // Keep the exhausted sentinel until the ready line arrives.
+                    s.relaunch();
                 }
                 crate::awdl_ipv6::Ipv6::Unknown => {
                     if let Some(&delay) = IPV6_RETRY_DELAYS.get(attempt as usize) {

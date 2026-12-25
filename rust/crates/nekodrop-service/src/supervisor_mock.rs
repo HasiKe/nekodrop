@@ -373,6 +373,29 @@ fn awdl_ipv6_is_mended_once() {
     missing();
     s.tick(t + sec(4));
     assert_eq!(count("repair-ipv6"), 1);
+    assert!(!s.lock().detail.is_empty());
+}
+
+#[cfg_attr(test, test)]
+fn late_ipv6_repair_relaunches_once() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let count = || h.state().ops.iter().filter(|o| *o == "awdld").count();
+    let started = count();
+    s.lock().rt.ipv6_retries = 1;
+    {
+        let mut m = h.state();
+        let generation = m.generation;
+        m.lines.push(Output {
+            generation, radio: false,
+            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
+        });
+    }
+    s.tick(t + sec(1));
+    h.line("ready on channel 6");
+    s.tick(t + sec(2));
+    s.tick(t + sec(3));
+    assert_eq!(count(), started + 1);
 }
 
 /// Transient boot-time error 1168 (awdl0 already torn down by awdld -> Ipv6::Unknown):
@@ -2012,6 +2035,7 @@ pub fn selftest() {
     sleep_and_wake();
     sleep_wipes_the_card();
     awdl_ipv6_is_mended_once();
+    late_ipv6_repair_relaunches_once();
     awdl_ipv6_unknown_retries_with_backoff_and_resets_on_ready();
     awdl_ipv6_unknown_stops_after_budget_and_sets_detail();
     awdl_ipv6_off_and_bound_do_not_retry();

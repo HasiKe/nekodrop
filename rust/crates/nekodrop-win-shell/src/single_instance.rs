@@ -143,7 +143,7 @@ pub fn acquire_or_forward_with_global(
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
-            let _ = forward_args_to_pipe(pipe_name, args);
+            forward_args_to_pipe(pipe_name, args)?;
             return Ok(SingleInstanceOutcome::ForwardedToExisting);
         }
         let global_handle = if let Some(global_name) = global_mutex_name {
@@ -195,12 +195,12 @@ pub fn forward_args_to_pipe(pipe_name: &str, args: &[String]) -> io::Result<()> 
     let bytes = payload.as_bytes();
 
     let mut last_err = io::Error::new(io::ErrorKind::TimedOut, "pipe connect timed out");
-    for attempt in 0..3 {
+    for attempt in 0..40 {
         if attempt > 0 {
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(125));
         }
         unsafe {
-            let _ = WaitNamedPipeW(pipe_w.as_ptr(), 4000);
+            let _ = WaitNamedPipeW(pipe_w.as_ptr(), 125);
             let handle = CreateFileW(
                 pipe_w.as_ptr(),
                 FILE_GENERIC_WRITE,
@@ -224,7 +224,7 @@ pub fn forward_args_to_pipe(pipe_name: &str, args: &[String]) -> io::Result<()> 
             );
             let _ = FlushFileBuffers(handle);
             CloseHandle(handle);
-            if ok != 0 {
+            if ok != 0 && written as usize == bytes.len() {
                 return Ok(());
             }
             last_err = io::Error::last_os_error();
@@ -233,16 +233,13 @@ pub fn forward_args_to_pipe(pipe_name: &str, args: &[String]) -> io::Result<()> 
     Err(last_err)
 }
 
-/// Builds a Named Pipe SDDL granting read/write to `sid` and setting a Medium
-/// Mandatory Integrity Label (`S:(ML;;NW;;;ME)`) so Medium-IL Explorer context
-/// menu invocations (`nekodrop.exe --send ...`) can forward arguments even when
-/// the running primary UI instance is elevated (High IL) (#45).
+/// Only the current user; preserve the primary's default integrity boundary.
 fn arg_pipe_sddl(sid: &str) -> String {
-    format!("D:(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)")
+    format!("D:(A;;GRGW;;;{sid})")
 }
 
 /// Starts a background listener on `\\.\pipe\<pipe_name>` allowing connections from the
-/// current user's SID even across UAC integrity boundaries (#45).
+/// current user's SID at the primary's integrity level.
 pub fn spawn_arg_pipe_listener<F>(
     pipe_name: String,
     stop: Arc<AtomicBool>,
@@ -303,7 +300,7 @@ where
                     }
                 }
                 if pipe == INVALID_HANDLE_VALUE {
-                    thread::sleep(Duration::from_millis(500));
+                    thread::sleep(Duration::from_millis(125));
                     continue;
                 }
 
@@ -387,9 +384,9 @@ mod tests {
     }
 
     #[test]
-    fn arg_pipe_sddl_allows_medium_integrity_forwarding() {
+    fn arg_pipe_sddl_preserves_primary_integrity() {
         let sddl = arg_pipe_sddl("S-1-5-21-1-2-3-1001");
-        assert_eq!(sddl, "D:(A;;GRGW;;;S-1-5-21-1-2-3-1001)S:(ML;;NW;;;ME)");
+        assert_eq!(sddl, "D:(A;;GRGW;;;S-1-5-21-1-2-3-1001)");
 
         // Explicitly verify Windows parses the SDDL (spawn_arg_pipe_listener falls back to null on failure).
         let live_sid = current_user_sid().expect("current_user_sid should succeed on Windows");

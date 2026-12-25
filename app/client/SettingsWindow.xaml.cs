@@ -73,7 +73,7 @@ public partial class SettingsWindow : Window
             "contacts" => AutoAcceptContacts,
             _ => AutoAcceptOff,
         }).IsChecked = true;
-        (s.MediaFormat == "original" ? MediaOriginal : MediaCompatible).IsChecked = true;
+        (s.MediaFormat == "original" ? MediaOriginal : s.MediaFormat == "split" ? MediaSplit : MediaCompatible).IsChecked = true;
         AutoConvertHeicBox.IsChecked = s.AutoConvertHeic;
         AutoCopyTextBox.IsChecked = s.AutoCopyReceivedText;
         SortReceivedFilesBox.IsChecked = s.SortReceivedFiles;
@@ -600,7 +600,7 @@ public partial class SettingsWindow : Window
         s.CustomSaveFolder = _customFolder;
         s.AutoAcceptMode = AutoAcceptEveryone.IsChecked == true ? "everyone" : AutoAcceptContacts.IsChecked == true ? "contacts" : "off";
         s.Ask = s.AutoAcceptMode != "everyone";
-        var mediaFormat = MediaOriginal.IsChecked == true ? "original" : "compatible";
+        var mediaFormat = MediaOriginal.IsChecked == true ? "original" : MediaSplit.IsChecked == true ? "split" : "compatible";
         var mediaChanged = mediaFormat != s.MediaFormat;
         s.MediaFormat = mediaFormat;
         s.AutoConvertHeic = AutoConvertHeicBox.IsChecked == true;
