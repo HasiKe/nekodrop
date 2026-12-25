@@ -724,6 +724,9 @@ fn send_args(args:&[String])->(bool,Vec<String>){
 }
 fn main() {
     let mut launch = std::env::args().skip(1).collect::<Vec<_>>();
+    if launch.first().map(String::as_str) == Some("--wifi-category") {
+        std::process::exit(if wireless::apply_category(&launch) { 0 } else { 1 });
+    }
     match commands::handle(&mut launch) {
         Ok(true) => return,
         Ok(false) => {}

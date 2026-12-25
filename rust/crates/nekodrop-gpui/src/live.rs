@@ -1016,6 +1016,12 @@ async fn run(
     // A protocol "ready" event does not imply the desktop restarted (#626).
     // These best-effort lifecycle markers carry no arguments or user data.
     engine_log.enqueue("desktop: runtime started");
+    // Check immediately on startup, then recover an exited watcher without
+    // waiting for the next Windows sign-in or toggling the plugin.
+    let mut check_clash = tokio::time::interval(Duration::from_secs(15));
+    check_clash.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let watcher_sid = nekodrop_win_shell::single_instance::current_user_sid();
+    let mut watcher_check: Option<tokio::task::AbortHandle> = None;
     let mut check_receiver = tokio::time::interval(Duration::from_secs(60));
     check_receiver.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut repair: Option<tokio::task::AbortHandle> = None;
@@ -1046,6 +1052,16 @@ async fn run(
     loop {
         let input = tokio::select! {
                  Some(_)=requests.join_next(), if !requests.is_empty()=>continue,
+                 _=check_clash.tick(), if !updating && !cfg!(test)=>{
+                     if watcher_check.as_ref().is_some_and(|job| !job.is_finished()) { continue; }
+                     let Some(sid) = watcher_sid.clone() else { continue };
+                     let path = module_file.clone();
+                     let setting = settings.clash_link.clone();
+                     watcher_check = Some(requests.spawn_blocking(move || {
+                         nekodrop_win_platform::clash_tun::resume_missing_watcher(&path, &setting, &sid);
+                     }));
+                     continue;
+                 },
                  _=check_receiver.tick(), if settings.xiaomi_share_on=>{
                      // A successful sender sign-in may still lack a receiver certificate.
                      // Registration is rate limited by ensure_receive. Never race a QR login.

@@ -16,6 +16,9 @@ struct Sim {
     // SetupAPI can succeed while the vendor driver reports Code 10.
     bind_succeeds_but_stopped: bool,
     busy: bool,
+    native_private: bool,
+    categories: Vec<bool>,
+    category_resets: u8,
     current: Option<WlanNetwork>,
     silent: bool,
     no_gateway: bool,
@@ -129,6 +132,19 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn manual(&self, _: &str, _: &str) {
         self.record("manual")
+    }
+    fn native_private(&self, _: Uuid, _: &WlanNetwork) -> bool {
+        self.state().native_private
+    }
+    fn tap_category(&self, _: Uuid, private: bool) -> crate::network_category::Category {
+        use crate::network_category::Category;
+        let mut sim = self.state();
+        sim.categories.push(private);
+        if private && sim.category_resets > 0 {
+            sim.category_resets -= 1;
+            return Category::Confirming;
+        }
+        if private { Category::Private } else { Category::Public }
     }
     fn native(&self, _: &CardInfo) -> Native {
         self.record("current");
@@ -1208,7 +1224,7 @@ fn control_contract() {
     let snapshot = s.snapshot();
     assert_eq!(snapshot["channelWidth"], 0);
     assert_eq!(snapshot["supportedWidths"], json!([20, 40, 80]));
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
     assert_eq!(snapshot["keepBleBeaconDuringTransfer"], false);
     assert_eq!(
         snapshot.as_object().unwrap().len(),
@@ -2103,4 +2119,96 @@ pub fn selftest() {
     rtl_fragmented_dma();
     retry_and_cancel();
     control_contract()
+}
+
+#[test]
+fn category_follows_handoff_and_expires_on_disconnect() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().native_private = true;
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(),
+        bssid: "02:11:22:33:44:55".into(),
+        security: "WPA2-Personal".into(),
+        passphrase: Some("password".into()),
+        channel: 36,
+        ..Default::default()
+    });
+    boot(&s, &h, t);
+    assert!(s.snapshot()["wifiCategory"].is_null());
+    h.line("event: wifi connected");
+    s.tick(t + sec(1));
+    let view = s.snapshot()["wifiCategory"].clone();
+    assert_eq!(view["mode"], "auto");
+    assert_eq!(view["actual"], "private");
+    let choose = |mode: &str, ticket: Value| {
+        let command = json!({"do":"wifi-category","ticket":ticket,"mode":mode});
+        s.handle_command(1, &command)[0]["ok"] == true
+    };
+    assert!(!choose("public", json!("not-the-current-connection")));
+    assert!(choose("public", view["ticket"].clone()));
+    s.tick(t + sec(2));
+    assert_eq!(s.snapshot()["wifiCategory"]["actual"], "public");
+    assert!(choose("auto", view["ticket"].clone()));
+    s.tick(t + sec(3));
+    assert_eq!(s.snapshot()["wifiCategory"]["actual"], "private");
+    s.handle_command(1, &json!({"do":"wifi-disconnect"}));
+    assert!(!choose("private", view["ticket"].clone()));
+    s.tick(t + sec(4));
+    assert_eq!(h.state().categories, vec![true, false, true, false]);
+    assert!(s.snapshot()["wifiCategory"].is_null());
+}
+
+#[test]
+fn category_rechecks_after_tun_profile_reclassification() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().native_private = true;
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(),
+        bssid: "02:11:22:33:44:55".into(),
+        security: "WPA2-Personal".into(),
+        passphrase: Some("password".into()),
+        channel: 36,
+        ..Default::default()
+    });
+    // First write succeeds but Windows changes it back before the next read.
+    h.state().category_resets = 2;
+    boot(&s, &h, t);
+    h.line("event: wifi connected");
+    for n in 1..=2 {
+        s.tick(t + sec(n));
+        assert_eq!(s.snapshot()["wifiCategory"]["actual"], "pending");
+    }
+    s.tick(t + sec(3));
+    assert_eq!(s.snapshot()["wifiCategory"]["actual"], "private");
+    // Enforce the retry cap if another policy keeps reverting the profile.
+    h.state().category_resets = 4;
+    for n in 4..=6 { s.tick(t + sec(n)); }
+    assert_eq!(s.snapshot()["wifiCategory"]["actual"], "unavailable");
+    s.tick(t + sec(7));
+    assert_eq!(h.state().categories.len(), 6);
+    let view = s.snapshot()["wifiCategory"].clone();
+    let cmd = json!({"do":"wifi-category","ticket":view["ticket"],"mode":"public"});
+    assert_eq!(s.handle_command(1, &cmd)[0]["ok"], true);
+    s.tick(t + sec(8));
+    assert_eq!(s.snapshot()["wifiCategory"]["actual"], "public");
+    assert_eq!(h.state().categories.last(), Some(&false));
+}
+
+#[test]
+fn category_releases_unconfirmed_private_on_disconnect() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().native_private = true;
+    h.state().category_resets = 1;
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(), bssid: "02:11:22:33:44:55".into(),
+        security: "WPA2-Personal".into(), passphrase: Some("password".into()),
+        channel: 36, ..Default::default()
+    });
+    boot(&s, &h, t);
+    h.line("event: wifi connected");
+    s.tick(t + sec(1));
+    assert_eq!(s.snapshot()["wifiCategory"]["actual"], "pending");
+    s.handle_command(1, &json!({"do":"wifi-disconnect"}));
+    s.tick(t + sec(2));
+    assert_eq!(h.state().categories, vec![true, false]);
 }

@@ -59,6 +59,8 @@ mod mock;
 mod watchdog;
 #[path = "supervisor_wifi.rs"]
 mod wifi;
+#[path = "supervisor_category.rs"]
+mod category;
 #[path = "supervisor_windows.rs"]
 mod windows;
 pub use mock::selftest;
@@ -96,6 +98,10 @@ pub trait HardwareBackend: Send + Sync {
     fn candidates(&self) -> Vec<CardCandidate>;
     fn manual(&self, hw: &str, model: &str);
     fn native(&self, c: &CardInfo) -> Native;
+    fn native_private(&self, _id: Uuid, _net: &WlanNetwork) -> bool { false }
+    fn tap_category(&self, _id: Uuid, _private: bool) -> crate::network_category::Category {
+        crate::network_category::Category::Unavailable
+    }
     fn wired(&self) -> bool;
     fn backup(&self, c: &CardInfo) -> Result<()>;
     /// Ensures required firmware blobs for `c` exist on disk before taking the card.
@@ -151,6 +157,7 @@ enum Work {
     Switch(bool),
 }
 struct SupervisorRuntime {
+    category: category::State,
     epoch: u64,
     generation: u64,
     pending: Option<Work>,
@@ -229,6 +236,7 @@ impl SupervisorRuntime {
     fn new(known: KnownNetworks, now: Instant) -> Self {
         Self {
             epoch: 0,
+            category: Default::default(),
             generation: 0,
             pending: None,
             wanted: false,
@@ -593,6 +601,9 @@ impl SupervisorInner {
         let keep_ble_beacon_during_transfer = self.active_profile.as_ref().is_some_and(|p| {
             crate::card_catalog::keep_ble_beacon_during_transfer(p, &self.active_instance_id)
         });
+        let known = self.rt.known.all().iter().map(|k| {
+            json!({"ssid": k.ssid, "auto": k.auto_connect, "hidden": k.hidden})
+        }).collect::<Vec<_>>();
         json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
@@ -623,6 +634,7 @@ impl SupervisorInner {
             "manualCard": self.config.manual_card,
             "manualModel": self.config.manual_model,
             "wifi": self.wifi,
+            "wifiCategory": self.category_view(),
             "stationTapId": self.config.station_tap_id.filter(|_|self.rt.station),
             "detail": self.detail,
             "deaf": self.state==RadioState::On&&self.rx_deaf.is_deaf(),
@@ -631,7 +643,7 @@ impl SupervisorInner {
             "wifiError": self.wifi_error,
             "concurrentFallback": self.concurrent_fallback,
             "networks": self.networks(),
-            "known": self.rt.known.all().iter().map(|k|json!({"ssid":k.ssid,"auto":k.auto_connect,"hidden":k.hidden})).collect::<Vec<_>>(),
+            "known": known,
         })
     }
 }
@@ -1080,6 +1092,11 @@ impl Supervisor {
                 let request = json!({"ssid":ssid,"password":cmd["password"],"auto":cmd["auto"],"hidden":cmd["hidden"]});
                 let why = s.connect(&request, None, now);
                 replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],"error":why}))
+            }
+            "wifi-category" => {
+                // This verb is restricted to administrators in control_pipe.
+                let ok = s.choose_category(cmd);
+                replies.push(json!({"event":"wifi-category","ok":ok}));
             }
             "wifi-auto" => {
                 if on.unwrap_or(true) {

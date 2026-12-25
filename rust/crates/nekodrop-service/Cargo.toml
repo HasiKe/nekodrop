@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+windows = { version = "0.61", features = ["Win32_Networking_NetworkListManager", "Win32_System_Com", "Win32_System_Ole"] }
 hex.workspace = true
 nekodrop-contracts.workspace = true
 regex.workspace = true

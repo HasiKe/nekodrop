@@ -221,6 +221,20 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn manual(&self, hw: &str, model: &str) {
         card::set_manual_selection(hw, model)
     }
+    fn native_private(&self, id: Uuid, net: &WlanNetwork) -> bool {
+        use crate::network_category::{profile, Category};
+        profile(id, None) == Category::Private && wlan::current(false, Some(id))
+            .is_some_and(|current| current.ssid == net.ssid && current.bssid == net.bssid
+                && current.security == net.security && !current.open)
+    }
+    fn tap_category(&self, id: Uuid, private: bool) -> crate::network_category::Category {
+        use crate::network_category::{profile, Category};
+        let Some(tap) = tap_net::station_tap_find(Some(id)) else { return Category::Unavailable };
+        // Never promote a station waiting for DHCP or lacking a gateway.
+        let ready = tap.pair().is_some();
+        let result = profile(id, Some(private && ready));
+        if private && !ready { Category::Unavailable } else { result }
+    }
     fn native(&self, c: &CardInfo) -> Native {
         let id = c.network_interface_id;
         let (current, current_denied) = id.map_or((None, false), |i| {

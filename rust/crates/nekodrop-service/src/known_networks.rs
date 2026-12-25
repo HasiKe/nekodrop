@@ -145,6 +145,8 @@ mod date {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct KnownNetworkEntry {
+    #[serde(skip_serializing_if = "crate::network_category::Preference::empty")]
+    pub category: crate::network_category::Preference,
     pub ssid: String,
     pub passphrase: Option<String>,
     pub psk_hex: Option<String>,
@@ -193,13 +195,44 @@ impl KnownNetworks {
         }
     }
     fn save(&self) {
-        if let Some(p) = &self.path {
-            if let Err(e) = (self.protect)(&serde_json::to_vec(&self.entries).unwrap(), true)
-                .and_then(|bytes| atomic(p, &bytes))
-            {
-                tracing::warn!("network save failed: {e}")
-            }
+        if let Err(e) = self.persist() {
+            tracing::warn!("network save failed: {e}")
         }
+    }
+    fn persist(&self) -> io::Result<()> {
+        if let Some(p) = &self.path {
+            let bytes = (self.protect)(&serde_json::to_vec(&self.entries)?, true)?;
+            atomic(p, &bytes)?;
+        }
+        Ok(())
+    }
+    pub fn learn_windows_category(&mut self, net: &wlan::WlanNetwork, private: bool) -> bool {
+        let Some(i) = self.entries.iter().position(|e| e.ssid == net.ssid) else {
+            return true;
+        };
+        let entry = &self.entries[i];
+        let mut pref = entry.category.clone();
+        pref.learn(net, private && crate::network_category::matches_saved(entry, net));
+        if entry.category == pref {
+            return true;
+        }
+        self.entries[i].category = pref;
+        if self.persist().is_err() {
+            // Never roll back to an obsolete automatic Private observation.
+            self.entries[i].category.learn(net, false);
+            return false;
+        }
+        true
+    }
+
+    pub fn set_category(&mut self, ssid: &str, category: crate::network_category::Preference) -> bool {
+        let Some(i) = self.entries.iter().position(|e| e.ssid == ssid) else { return false };
+        let old = std::mem::replace(&mut self.entries[i].category, category);
+        if self.persist().is_err() {
+            self.entries[i].category = old;
+            return false;
+        }
+        true
     }
     pub fn find(&self, s: &str) -> Option<&KnownNetworkEntry> {
         self.entries.iter().find(|e| e.ssid == s)
@@ -237,6 +270,9 @@ impl KnownNetworks {
     ) {
         let e = self.entry(s);
         if pass.is_some() || psk.is_some() || open {
+            if e.open != open || e.passphrase != pass || e.psk_hex != psk {
+                e.category.revoke_private();
+            }
             e.passphrase = pass;
             e.psk_hex = psk;
             e.open = open

@@ -12,6 +12,7 @@ mod control_parser;
 mod control_pipe;
 mod icmp;
 mod known_networks;
+mod network_category;
 mod passive_wake_gate;
 mod process_runner;
 mod radio_backends;
