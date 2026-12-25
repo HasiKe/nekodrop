@@ -486,6 +486,13 @@ bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
     }
   }
 
+  /* All firmware, CE, DP, RX, and DP-TX DMA rings are permanently allocated by this point;
+   * return every unused AWE page back to Windows before entering the steady-state serve loop. */
+  if (const size_t trimmed = ctx.dma.trim_unused(); trimmed > 0u) {
+    emit(log, "radio: dma pool trimmed: released " + std::to_string(trimmed) + " pages (" +
+                  std::to_string((trimmed * 4u) / 1024u) + " MiB)");
+  }
+
   std::atomic<bool> loop_done{false};
   auto stopping = [&]() -> bool { return stop_flag.load() || loop_done.load(); };
 
