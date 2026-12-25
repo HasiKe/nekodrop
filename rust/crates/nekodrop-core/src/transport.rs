@@ -823,7 +823,7 @@ mod tests {
         misleading.interface_name = "Wi-Fi".into();
         assert_eq!(protocol_network("xiaomi", &[misleading], "@wifi"), Network::default());
         let mut vpn = native.clone();
-        vpn.description = "Meta Tunnel".into();
+        vpn.description = "WireGuard Tunnel".into();
         assert_eq!(protocol_network("xiaomi", &[vpn], "@wifi"), Network::default());
         assert_eq!(protocol_network("localsend", &[ethernet.clone(), native.clone()], "@wifi"),
             ("10.10.0.2".into(), 24));
