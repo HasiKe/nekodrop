@@ -202,8 +202,10 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
             "0".to_string()
         },
     ));
-    if options.media_format == "original" {
-        env.push(("NEKODROP_MEDIA_MODE".to_string(), "original".to_string()));
+    match options.media_format.trim().to_ascii_lowercase().as_str() {
+        "original" => env.push(("NEKODROP_MEDIA_MODE".to_string(), "original".to_string())),
+        "split" => env.push(("NEKODROP_MEDIA_MODE".to_string(), "split".to_string())),
+        _ => {}
     }
     if options.apple_id_on {
         if let Some(dir) = options.identity_dir.as_deref() {
@@ -845,6 +847,12 @@ mod tests {
         assert!(spec
             .env
             .contains(&("NEKODROP_RECEIVE".into(), "everyone".into())));
+
+        opts.media_format = "split".into();
+        let split_spec = build_launch_spec(binary.clone(), &opts);
+        assert!(split_spec
+            .env
+            .contains(&("NEKODROP_MEDIA_MODE".into(), "split".into())));
 
         opts.ask = true;
         opts.media_format = "compatible".into();
