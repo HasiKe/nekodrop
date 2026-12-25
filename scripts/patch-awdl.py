@@ -210,9 +210,40 @@ patch_once(
     'awdl0 IPv6 address notification diagnostics',
 )
 
-# 3. frame_fixup.h & frame_fixup.c: optional AWDL TLV 12 Wi-Fi 6 HE80 capability (-H)
+# 3. owl tx.c, frame_fixup.h, frame_fixup.c, frame_fixup_test.c:
+#    - Emit HT Capabilities TLV (7) on BOTH PSF and MIF (Apple AWDL-6) with
+#      Apple-compatible 5 GHz HT caps (0x016f, ampdu_params=0x13).
+#    - Fix 2-stream HT TLV 7 wire corruption: expand 8-byte 1SS TLV to a valid
+#      9-byte 2SS TLV (ff ff 00 00) instead of overwriting unknown2 in place.
+#    - Clear SGI40 when short GI is disabled; advertise VHT RX LDPC + RX STBC 1.
+#    - Optional experimental AWDL TLV 12 Wi-Fi 6 HE80 capability (-H).
+owl_tx_c = root / 'upstream' / 'owl' / 'src' / 'tx.c'
+patch_once(
+    owl_tx_c,
+    'ht_capabilities = htole16(0x016f)',
+    '\t/* TODO extract capabilities from nl80211 (nl80211_band_attr) */\n'
+    '\ttlv->ht_capabilities = htole16(0x11ce);\n'
+    '\ttlv->ampdu_params = 0x1b;\n'
+    '\ttlv->rx_mcs = 0xff; /* one stream, all MCS */\n',
+    '\t/* Match Apple 5 GHz HT caps: RX LDPC, 40 MHz, SMPS off, SGI20/40, RX STBC 1, 3839B A-MSDU */\n'
+    '\ttlv->ht_capabilities = htole16(0x016f);\n'
+    '\ttlv->ampdu_params = 0x13;\n'
+    '\ttlv->rx_mcs = 0xff; /* frame_fixup expands to 9-byte 2SS when -s 2 */\n',
+    'owl tx.c Apple-compatible 5 GHz HT capabilities (0x016f, 0x13)',
+)
+patch_once(
+    owl_tx_c,
+    '/* Emit HT/VHT capabilities on both PSF and MIF (Apple AWDL-6) */',
+    '\tif (type == AWDL_ACTION_MIF)\n'
+    '\t\tptr += awdl_init_ht_capabilities_tlv(ptr, state);\n',
+    '\t/* Emit HT/VHT capabilities on both PSF and MIF (Apple AWDL-6) */\n'
+    '\tptr += awdl_init_ht_capabilities_tlv(ptr, state);\n',
+    'owl tx.c emit HT TLV 7 on both PSF and MIF',
+)
+
 frame_fixup_h = root / 'awdl' / 'win' / 'frame_fixup.h'
 frame_fixup_c = root / 'awdl' / 'win' / 'frame_fixup.c'
+frame_fixup_test_c = root / 'awdl' / 'tests' / 'frame_fixup_test.c'
 patch_once(
     frame_fixup_h,
     'frame_fixup_set_he',
@@ -221,6 +252,17 @@ patch_once(
     '/* Optional experimental Wi-Fi 6 HE80 flag in AWDL Data Path State TLV (12). */\n'
     'void frame_fixup_set_he(int enable);\n',
     'frame_fixup_set_he declaration',
+)
+patch_once(
+    frame_fixup_c,
+    'VHT_INFO_RX_LDPC',
+    '#define VHT_INFO_MAX_AMPDU 0x03800000u\n'
+    '#define VHT_INFO_SHORT_GI_80MHZ 0x00000020u\n',
+    '#define VHT_INFO_MAX_AMPDU 0x03800000u\n'
+    '#define VHT_INFO_RX_LDPC 0x00000010u\n'
+    '#define VHT_INFO_SHORT_GI_80MHZ 0x00000020u\n'
+    '#define VHT_INFO_RX_STBC_1 0x00000100u\n',
+    'frame_fixup.c VHT RX LDPC & RX STBC 1 bits',
 )
 patch_once(
     frame_fixup_c,
@@ -233,6 +275,51 @@ patch_once(
     '\tannounce_he = enable ? 1 : 0;\n'
     '}\n',
     'frame_fixup_set_he definition',
+)
+patch_once(
+    frame_fixup_c,
+    'VHT_INFO_RX_LDPC | VHT_INFO_RX_STBC_1',
+    '\tunsigned info = VHT_INFO_MAX_AMPDU | (announce_short_gi ? VHT_INFO_SHORT_GI_80MHZ : 0);\n',
+    '\tunsigned info = VHT_INFO_MAX_AMPDU | VHT_INFO_RX_LDPC | VHT_INFO_RX_STBC_1 |\n'
+    '\t\t\t(announce_short_gi ? VHT_INFO_SHORT_GI_80MHZ : 0);\n',
+    'frame_fixup.c VHT info 0x03800130 (LDPC + RX STBC 1 + SGI80 + 1MiB)',
+)
+patch_once(
+    frame_fixup_c,
+    'write_le16(frame + found + 1, 9u);',
+    '\tif (announce_width_mhz < 40)\n'
+    '\t\tannounced &= ~HT_CAPABILITIES_40MHZ;\n'
+    '\tif (announce_short_gi)\n'
+    '\t\tannounced |= HT_CAPABILITIES_SHORT_GI_20MHZ;\n'
+    '\twrite_le16(caps, announced);\n'
+    '\tif (announce_two_streams && value_len > HT_SECOND_STREAM_RATES_OFFSET)\n'
+    '\t\tvalue[HT_SECOND_STREAM_RATES_OFFSET] = HT_ALL_RATES;\n',
+    '\tif (announce_width_mhz < 40)\n'
+    '\t\tannounced &= ~HT_CAPABILITIES_40MHZ;\n'
+    '\tif (announce_short_gi)\n'
+    '\t\tannounced |= HT_CAPABILITIES_SHORT_GI_20MHZ;\n'
+    '\telse\n'
+    '\t\tannounced &= ~(HT_CAPABILITIES_SHORT_GI_20MHZ | 0x0040u);\n'
+    '\twrite_le16(caps, announced);\n'
+    '\t/* Grow 8-byte 1SS HT TLV to valid 9-byte 2SS HT TLV (ff ff 00 00) instead\n'
+    '\t * of overwriting unknown2 in place and leaving a truncated 1-byte trailer. */\n'
+    '\tif (announce_two_streams) {\n'
+    '\t\tif (value_len == 8 && length + 1 <= capacity) {\n'
+    '\t\t\tint tlv_end = found + TLV_HEADER_LEN + value_len;\n'
+    '\t\t\tmemmove(frame + tlv_end + 1, frame + tlv_end, (size_t) (length - tlv_end));\n'
+    '\t\t\twrite_le16(frame + found + 1, 9u);\n'
+    '\t\t\tvalue[5] = HT_ALL_RATES;\n'
+    '\t\t\tvalue[6] = HT_ALL_RATES;\n'
+    '\t\t\tvalue[7] = 0;\n'
+    '\t\t\tvalue[8] = 0;\n'
+    '\t\t\tlength += 1;\n'
+    '\t\t\tend += 1;\n'
+    '\t\t} else if (value_len >= 9) {\n'
+    '\t\t\tvalue[5] = HT_ALL_RATES;\n'
+    '\t\t\tvalue[6] = HT_ALL_RATES;\n'
+    '\t\t}\n'
+    '\t}\n',
+    'frame_fixup.c 9-byte 2SS HT TLV growth and SGI40 clear',
 )
 patch_once(
     frame_fixup_c,
@@ -260,6 +347,92 @@ patch_once(
     '\twrite_vht_tlv(frame + length);\n'
     '\treturn length + VHT_TLV_LEN;\n',
     'TLV 12 HE80 ext_flags patch',
+)
+patch_once(
+    frame_fixup_test_c,
+    'expands to 9 bytes with 2-byte trailer',
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(1, 1, 20);\n'
+    '\tframe_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(frame[caps] == 0xAC && frame[caps + 1] == 0x01,\n'
+    '\t       "the short guard interval at 20 MHz can be announced");\n'
+    '\texpect(frame[caps + 3] == 0xFF && frame[caps + 4] == 0xFF && frame[caps + 5] == 0,\n'
+    '\t       "and so can the rates of a second stream");\n'
+    '\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(0, 0, 40);\n'
+    '\texpect(frame_fixup_sent(frame, sent, sizeof(frame)) == sent && frame[caps] == 0xCE &&\n'
+    '\t\t       frame[caps + 1] == 0x11,\n'
+    '\t       "a radio tuned to 40 MHz keeps OWL\'s 40 MHz capabilities");\n'
+    '\n'
+    '\tstatic const uint8_t vht_two_streams[] = {17,\t14,   0, 191, 12,   0x20, 0x00, 0x80, 0x03,\n'
+    '\t\t\t\t\t\t  0xFA, 0xFF, 0, 0,   0xFA, 0xFF, 0,\t0};\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(1, 1, 80);\n'
+    '\tint grown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(grown == sent + (int) sizeof(vht_two_streams) &&\n'
+    '\t\t       memcmp(frame + sent, vht_two_streams, sizeof(vht_two_streams)) == 0,\n'
+    '\t       "at 80 MHz the frame gains VHT capabilities for two streams");\n'
+    '\texpect(frame[caps] == 0xEE && frame[caps + 1] == 0x11, "and keeps the 40 MHz ones");\n'
+    '\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(0, 0, 80);\n'
+    '\tgrown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(grown == sent + 17 && frame[sent + 5] == 0x00 && frame[sent + 9] == 0xFE &&\n'
+    '\t\t       frame[sent + 13] == 0xFE,\n'
+    '\t       "one stream and the long guard interval are announced as such");\n',
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(1, 1, 20);\n'
+    '\tint grown20 = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(grown20 == sent + 1 && frame[caps - 4] == 9 && frame[caps - 3] == 0,\n'
+    '\t       "2-stream HT TLV expands to 9 bytes with 2-byte trailer");\n'
+    '\texpect(frame[caps] == 0xAC && frame[caps + 1] == 0x01,\n'
+    '\t       "the short guard interval at 20 MHz can be announced");\n'
+    '\texpect(frame[caps + 3] == 0xFF && frame[caps + 4] == 0xFF &&\n'
+    '\t\t       frame[caps + 5] == 0 && frame[caps + 6] == 0,\n'
+    '\t       "and so can the rates of a second stream");\n'
+    '\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(0, 0, 40);\n'
+    '\texpect(frame_fixup_sent(frame, sent, sizeof(frame)) == sent && frame[caps] == 0x8E &&\n'
+    '\t\t       frame[caps + 1] == 0x11,\n'
+    '\t       "a radio tuned to 40 MHz keeps 40 MHz capabilities while clearing SGI40 when disabled");\n'
+    '\n'
+    '\tstatic const uint8_t vht_two_streams[] = {17,\t14,   0, 191, 12,   0x30, 0x01, 0x80, 0x03,\n'
+    '\t\t\t\t\t\t  0xFA, 0xFF, 0, 0,   0xFA, 0xFF, 0,\t0};\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(1, 1, 80);\n'
+    '\tint grown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(grown == sent + 1 + (int) sizeof(vht_two_streams) &&\n'
+    '\t\t       memcmp(frame + sent + 1, vht_two_streams, sizeof(vht_two_streams)) == 0,\n'
+    '\t       "at 80 MHz the frame gains 9-byte 2SS HT TLV plus VHT LDPC/STBC capabilities");\n'
+    '\texpect(frame[caps] == 0xEE && frame[caps + 1] == 0x11, "and keeps the 40 MHz ones");\n'
+    '\n'
+    '\t/* Mid-frame HT TLV followed by TLV 12 (Data Path State) + TLV 21 + HE80=1 */\n'
+    '\tstatic const uint8_t dp_tlv[] = {12, 16, 0, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00};\n'
+    '\tstatic const uint8_t tail_ver[] = {21, 2, 0, 0xA2, 0x02};\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tint dp_start = sent;\n'
+    '\tsent = add(frame, sent, dp_tlv, sizeof(dp_tlv));\n'
+    '\tint ver_start = sent;\n'
+    '\tsent = add(frame, sent, tail_ver, sizeof(tail_ver));\n'
+    '\tframe_fixup_announce(1, 1, 80);\n'
+    '\tframe_fixup_set_he(1);\n'
+    '\tgrown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\tframe_fixup_set_he(0);\n'
+    '\texpect(grown == sent + 1 + (int) sizeof(vht_two_streams) &&\n'
+    '\t\t       frame[dp_start + 1] == 12 && frame[dp_start + 1 + 3 + 14] == 0x01 &&\n'
+    '\t\t       memcmp(frame + ver_start + 1, tail_ver, sizeof(tail_ver)) == 0 &&\n'
+    '\t\t       memcmp(frame + sent + 1, vht_two_streams, sizeof(vht_two_streams)) == 0,\n'
+    '\t       "mid-frame 2SS HT growth shifts TLV 12/21 cleanly, sets HE80 bit, and appends VHT");\n'
+    '\n'
+    '\tsent = add(frame, start_frame(frame, 0), ht_tlv, sizeof(ht_tlv));\n'
+    '\tframe_fixup_announce(0, 0, 80);\n'
+    '\tgrown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(grown == sent + 17 && frame[sent + 5] == 0x10 && frame[sent + 6] == 0x01 &&\n'
+    '\t\t       frame[sent + 9] == 0xFE && frame[sent + 13] == 0xFE,\n'
+    '\t       "one stream and the long guard interval keep VHT LDPC/STBC without SGI80");\n',
+    'frame_fixup_test.c verify 9-byte 2SS HT TLV, mid-frame shift + HE80, and VHT LDPC/STBC caps',
 )
 
 # 4. main.c: parse -H (HE80) and -M <mtu> CLI flags
@@ -2251,7 +2424,7 @@ patch_once(
 #      does not take an idle iPhone for a black hole (bh_watchdog.h, #537).
 patch_once(
     owl_core_c,
-    'int peer_slots = 0;',
+    'peer_slots, (int) peer->last_rssi',
     '\tif (!bh_watchdog_on_tx(&g_bh_wd, peer->addr.ether_addr_octet, now, peer->last_update,\n'
     '\t\t\t       (int) peer->last_rssi))\n',
     '\t/* Our own sequence has the same channel in every slot. */\n'
@@ -2470,4 +2643,313 @@ patch_once(
     'target_link_libraries(peer_aging_test PRIVATE awdl)\n'
     'target_link_options(peer_aging_test PRIVATE -static)\n',
     'CMakeLists.txt add peer_aging_test',
+)
+
+# 18. OWL election iterator leak fix, immediate first-peer sync/election, and
+#     throttled 3.5 s Slave PSF wake bursts for fast Apple PEER_ADD on peer
+#     arrival, deep-idle slot wake (<=2 -> >=4), multicast mDNS, and outbound
+#     unicast after >=10 s RX silence (zero idle MAC rotation; keeps #537 guard).
+patch_once(
+    owl_election_c,
+    'awdl_peers_it_free(it);',
+    '\t\t/* accept: otherwise */\n'
+    '\t\tmaster_state = peer_state;\n'
+    '\t}\n'
+    '\n'
+    '\tif (state != master_state) { /* adopt new master */\n',
+    '\t\t/* accept: otherwise */\n'
+    '\t\tmaster_state = peer_state;\n'
+    '\t}\n'
+    '\tawdl_peers_it_free(it);\n'
+    '\n'
+    '\tif (state != master_state) { /* adopt new master */\n',
+    'owl election.c free peer iterator in awdl_election_run',
+)
+patch_once(
+    owl_rx_c,
+    'Immediate election on first valid peer',
+    '\twhile ((len = read_tlv(frame, 0, &tlv_type, &tlv_len, &tlv_value)) > 0) {\n'
+    '\t\tconst struct buf *tlv_buf = buf_new_const(tlv_value, tlv_len);\n'
+    '\t\tif (!tlv_buf)\n'
+    '\t\t\treturn RX_UNEXPECTED_VALUE;\n'
+    '\t\tint result = awdl_handle_tlv(peer, tlv_type, tlv_buf, state, tsft);\n'
+    '\t\tif (state->tlv_cb)\n'
+    '\t\t\tstate->tlv_cb(peer, tlv_type, tlv_buf, state, state->tlv_cb_data);\n'
+    '\t\tbuf_free(tlv_buf);\n'
+    '\t\tif (result < 0) {\n'
+    '\t\t\tlog_warn("awdl_action: parsing error %s", awdl_tlv_as_str(tlv_type));\n'
+    '\t\t\treturn RX_UNEXPECTED_FORMAT;\n'
+    '\t\t}\n'
+    '\t\tbuf_strip(frame, len);\n'
+    '\t}\n'
+    '\n'
+    '\tif (buf_len(frame) > 0) {\n'
+    '\t\tlog_debug("awdl_action: unexpected bytes (%d) at end of frame", buf_len(frame));\n'
+    '\t\treturn RX_UNEXPECTED_FORMAT;\n'
+    '\t}\n'
+    '\n'
+    '\tif (subtype == AWDL_ACTION_MIF)\n'
+    '\t\tpeer->sent_mif = 1;\n'
+    '\n'
+    '\t/* update peer info after parsing all TLVs */\n'
+    '\tawdl_peer_add(state->peers.peers, src, tsft, state->peer_cb, state->peer_cb_data);\n',
+    '\tint has_sync = 0;\n'
+    '\tuint16_t sync_next_aw = 0, sync_aw_counter = 0;\n'
+    '\twhile ((len = read_tlv(frame, 0, &tlv_type, &tlv_len, &tlv_value)) > 0) {\n'
+    '\t\tif (tlv_type == AWDL_SYNCHRONIZATON_PARAMETERS_TLV && tlv_len >= 31) {\n'
+    '\t\t\tsync_next_aw = (uint16_t) (tlv_value[1] | (tlv_value[2] << 8));\n'
+    '\t\t\tsync_aw_counter = (uint16_t) (tlv_value[29] | (tlv_value[30] << 8));\n'
+    '\t\t\thas_sync = 1;\n'
+    '\t\t}\n'
+    '\t\tconst struct buf *tlv_buf = buf_new_const(tlv_value, tlv_len);\n'
+    '\t\tif (!tlv_buf)\n'
+    '\t\t\treturn RX_UNEXPECTED_VALUE;\n'
+    '\t\tint result = awdl_handle_tlv(peer, tlv_type, tlv_buf, state, tsft);\n'
+    '\t\tif (result >= 0 && state->tlv_cb)\n'
+    '\t\t\tstate->tlv_cb(peer, tlv_type, tlv_buf, state, state->tlv_cb_data);\n'
+    '\t\tbuf_free(tlv_buf);\n'
+    '\t\tif (result < 0) {\n'
+    '\t\t\tlog_warn("awdl_action: parsing error %s", awdl_tlv_as_str(tlv_type));\n'
+    '\t\t\treturn RX_UNEXPECTED_FORMAT;\n'
+    '\t\t}\n'
+    '\t\tbuf_strip(frame, len);\n'
+    '\t}\n'
+    '\n'
+    '\tif (buf_len(frame) > 0) {\n'
+    '\t\tlog_debug("awdl_action: unexpected bytes (%d) at end of frame", buf_len(frame));\n'
+    '\t\treturn RX_UNEXPECTED_FORMAT;\n'
+    '\t}\n'
+    '\n'
+    '\tif (subtype == AWDL_ACTION_MIF)\n'
+    '\t\tpeer->sent_mif = 1;\n'
+    '\n'
+    '\t/* update peer info after parsing all TLVs */\n'
+    '\tint was_valid = peer->is_valid;\n'
+    '\tawdl_peer_add(state->peers.peers, src, tsft, state->peer_cb, state->peer_cb_data);\n'
+    '\n'
+    '\t/* Immediate election on first valid peer transition so our AW clock locks\n'
+    '\t * before the first SYN instead of waiting up to 1 s for awdl_clean_peers. */\n'
+    '\tif (!was_valid && peer->is_valid &&\n'
+    '\t    awdl_election_is_sync_master(&state->election, &state->self_address)) {\n'
+    '\t\tawdl_election_run(&state->election, &state->peers);\n'
+    '\t\tuint64_t eaw_tu = (uint64_t) state->sync.presence_mode * state->sync.aw_period;\n'
+    '\t\tif (has_sync && sync_next_aw <= eaw_tu &&\n'
+    '\t\t    awdl_election_is_sync_master(&state->election, &peer->addr))\n'
+    '\t\t\tawdl_sync_update_last(tsft, sync_next_aw, sync_aw_counter, &state->sync);\n'
+    '\t}\n',
+    'owl rx.c immediate election/sync on first valid peer and valid-only tlv_cb',
+)
+patch_once(
+    owl_peers_h,
+    'signed char last_slots;',
+    '\tsigned char last_rssi;\n',
+    '\tsigned char last_rssi;\n'
+    '\tsigned char last_slots;\n',
+    'owl peers.h track previous matching channel slots per peer',
+)
+patch_once(
+    owl_peers_c,
+    'peer->last_slots = -1;',
+    '\tpeer->last_rssi = 0;\n',
+    '\tpeer->last_rssi = 0;\n'
+    '\tpeer->last_slots = -1;\n',
+    'owl peers.c initialize last_slots=-1 for new peer',
+)
+patch_once(
+    owl_core_c,
+    'awdl_maybe_peer_psf_wake(',
+    'static struct bh_watchdog g_bh_wd;\n'
+    'static uint64_t g_psf_burst_until_us;\n',
+    '#define AWDL_PSF_BURST_US 3500000ULL\n'
+    '\n'
+    'static struct bh_watchdog g_bh_wd;\n'
+    'static uint64_t g_psf_burst_until_us;\n'
+    'static int g_new_peer_psf_pending;\n'
+    'static struct ether_addr g_new_peer_mac;\n'
+    'static int g_new_peer_rssi;\n'
+    'static int g_wake_psf_pending;\n'
+    'static struct ether_addr g_wake_psf_mac;\n'
+    'static int g_wake_psf_rssi;\n'
+    'static int g_wake_psf_prev_slots;\n'
+    'static int g_wake_psf_cur_slots;\n'
+    '\n'
+    'static int awdl_peer_matching_slots(const struct awdl_state *awdl_state,\n'
+    '\t\t\t\t    const struct awdl_peer *peer) {\n'
+    '\tconst struct awdl_channel_state *own = &awdl_state->channel;\n'
+    '\tint slots = 0;\n'
+    '\tfor (int i = 0; i < AWDL_CHANSEQ_LENGTH; i++) {\n'
+    '\t\tuint8_t own_ch = awdl_chan_num(own->sequence[i], own->enc);\n'
+    '\t\tif (own_ch != 0 && own_ch == awdl_chan_num(peer->sequence[i], own->enc))\n'
+    '\t\t\tslots++;\n'
+    '\t}\n'
+    '\treturn slots;\n'
+    '}\n'
+    '\n'
+    'static void awdl_on_peer_tlv(struct awdl_peer *peer, uint8_t type,\n'
+    '\t\t\t     const struct buf *val, struct awdl_state *awdl_state, void *arg) {\n'
+    '\t(void) val;\n'
+    '\t(void) arg;\n'
+    '\tif (type != AWDL_CHAN_SEQ_TLV || !peer || !awdl_state)\n'
+    '\t\treturn;\n'
+    '\tint cur_slots = awdl_peer_matching_slots(awdl_state, peer);\n'
+    '\tint prev_slots = (int) peer->last_slots;\n'
+    '\t/* Preserve deep-idle low watermark across a 2->3->4 staircase wake. */\n'
+    '\tif (!(cur_slots == 3 && prev_slots >= 0 && prev_slots <= BH_WD_WAKE_IDLE_SLOTS_MAX))\n'
+    '\t\tpeer->last_slots = (signed char) cur_slots;\n'
+    '\tif (prev_slots >= 0 && prev_slots <= BH_WD_WAKE_IDLE_SLOTS_MAX &&\n'
+    '\t    cur_slots >= BH_WD_WAKE_ACTIVE_SLOTS_MIN) {\n'
+    '\t\tg_wake_psf_pending = 1;\n'
+    '\t\tg_wake_psf_mac = peer->addr;\n'
+    '\t\tg_wake_psf_rssi = (int) peer->last_rssi;\n'
+    '\t\tg_wake_psf_prev_slots = prev_slots;\n'
+    '\t\tg_wake_psf_cur_slots = cur_slots;\n'
+    '\t}\n'
+    '}\n'
+    '\n'
+    'static void awdl_maybe_peer_psf_wake(struct daemon_state *state, uint64_t now,\n'
+    '\t\t\t\t     const struct ether_addr *mac, int prev_slots,\n'
+    '\t\t\t\t     int cur_slots, int is_mcast_data, int rssi,\n'
+    '\t\t\t\t     const char *reason) {\n'
+    '\tif (state->awdl_state.election.height == 0)\n'
+    '\t\treturn;\n'
+    '\tif (!bh_watchdog_check_peer_psf_wake(&g_bh_wd, mac->ether_addr_octet, now,\n'
+    '\t\t\t\t\t     g_psf_burst_until_us, prev_slots, cur_slots,\n'
+    '\t\t\t\t\t     is_mcast_data, rssi))\n'
+    '\t\treturn;\n'
+    '\tif (now + AWDL_PSF_BURST_US > g_psf_burst_until_us)\n'
+    '\t\tg_psf_burst_until_us = now + AWDL_PSF_BURST_US;\n'
+    '\tif (awdl_chan_num(state->awdl_state.channel.current, state->awdl_state.channel.enc) > 0) {\n'
+    '\t\tawdl_send_action(state, AWDL_ACTION_PSF);\n'
+    '\t\tawdl_send_action(state, AWDL_ACTION_MIF);\n'
+    '\t}\n'
+    '\tlog_info("peer wake (%s, peer %s, slots %d->%d, rssi=%d): armed 3.5 s Slave PSF burst",\n'
+    '\t\t reason, ether_ntoa(mac), prev_slots, cur_slots, rssi);\n'
+    '}\n',
+    'owl core.c Slave PSF wake helpers and tlv_cb',
+)
+patch_once(
+    owl_core_c,
+    'g_new_peer_psf_pending = 1;',
+    'static void awdl_neighbor_add(struct awdl_peer *p, void *_io_state) {\n'
+    '\tstruct io_state *io_state = _io_state;\n'
+    '\tneighbor_add_rfc4291(io_state->host_ifindex, &p->addr);\n'
+    '}\n',
+    'static void awdl_neighbor_add(struct awdl_peer *p, void *_io_state) {\n'
+    '\tstruct io_state *io_state = _io_state;\n'
+    '\tneighbor_add_rfc4291(io_state->host_ifindex, &p->addr);\n'
+    '\tg_new_peer_psf_pending = 1;\n'
+    '\tg_new_peer_mac = p->addr;\n'
+    '\tg_new_peer_rssi = (int) p->last_rssi;\n'
+    '}\n',
+    'owl core.c arm throttled Slave PSF wake on new peer arrival',
+)
+patch_once(
+    owl_core_c,
+    'bh_watchdog_check_tx_psf_wake(',
+    '\t/* Our own sequence has the same channel in every slot. */\n'
+    '\tconst struct awdl_channel_state *own = &state->awdl_state.channel;\n'
+    '\tint peer_slots = 0;\n'
+    '\tfor (int i = 0; i < AWDL_CHANSEQ_LENGTH; i++)\n'
+    '\t\tif (awdl_chan_num(peer->sequence[i], own->enc) == awdl_chan_num(own->sequence[i], own->enc))\n'
+    '\t\t\tpeer_slots++;\n'
+    '\tif (!bh_watchdog_on_tx(&g_bh_wd, peer->addr.ether_addr_octet, now, peer->last_update,\n'
+    '\t\t\t       peer_slots, (int) peer->last_rssi))\n'
+    '\t\treturn;\n',
+    '\tint peer_slots = awdl_peer_matching_slots(&state->awdl_state, peer);\n'
+    '\tif (state->awdl_state.election.height > 0 &&\n'
+    '\t    bh_watchdog_check_tx_psf_wake(&g_bh_wd, peer->addr.ether_addr_octet, now,\n'
+    '\t\t\t\t\t  g_psf_burst_until_us, peer_slots, (int) peer->last_rssi)) {\n'
+    '\t\tif (now + AWDL_PSF_BURST_US > g_psf_burst_until_us)\n'
+    '\t\t\tg_psf_burst_until_us = now + AWDL_PSF_BURST_US;\n'
+    '\t\tif (awdl_chan_num(state->awdl_state.channel.current, state->awdl_state.channel.enc) > 0) {\n'
+    '\t\t\tawdl_send_action(state, AWDL_ACTION_PSF);\n'
+    '\t\t\tawdl_send_action(state, AWDL_ACTION_MIF);\n'
+    '\t\t}\n'
+    '\t\tlog_info("outbound unicast wake (peer %s, slots=%d, rssi=%d): armed 3.5 s Slave PSF burst",\n'
+    '\t\t         ether_ntoa(&peer->addr), peer_slots, (int) peer->last_rssi);\n'
+    '\t}\n'
+    '\tif (!bh_watchdog_on_tx(&g_bh_wd, peer->addr.ether_addr_octet, now, peer->last_update,\n'
+    '\t\t\t       peer_slots, (int) peer->last_rssi))\n'
+    '\t\treturn;\n',
+    'owl core.c arm throttled Slave PSF burst on outbound unicast after RX silence',
+)
+patch_once(
+    owl_core_c,
+    'int did_new_peer_burst = 0;',
+    '\tfor (struct buf **packet = packets; packet < data.next; packet++) {\n'
+    '\t\tif (result == RX_OK) {\n'
+    '\t\t\tif (buf_len(*packet) >= ETHER_LENGTH &&\n'
+    '\t\t\t    memcmp(buf_data(*packet), state->awdl_state.self_address.ether_addr_octet,\n'
+    '\t\t\t           ETHER_ADDR_LEN) == 0) {\n'
+    '\t\t\t\tg_psf_burst_until_us = 0;\n'
+    '\t\t\t\tbh_watchdog_on_rx(&g_bh_wd, clock_time_us());\n'
+    '\t\t\t}\n'
+    '\t\t\thost_send(&state->io, buf_data(*packet), buf_len(*packet));\n'
+    '\t\t}\n'
+    '\t\tbuf_free(*packet);\n'
+    '\t}\n',
+    '\tint did_new_peer_burst = 0;\n'
+    '\tif (g_new_peer_psf_pending) {\n'
+    '\t\tg_new_peer_psf_pending = 0;\n'
+    '\t\tif (result == RX_OK) {\n'
+    '\t\t\tdid_new_peer_burst = 1;\n'
+    '\t\t\tawdl_maybe_peer_psf_wake(state, clock_time_us(), &g_new_peer_mac,\n'
+    '\t\t\t\t\t\t 0, BH_WD_WAKE_ACTIVE_SLOTS_MIN, 0,\n'
+    '\t\t\t\t\t\t g_new_peer_rssi, "new_peer");\n'
+    '\t\t}\n'
+    '\t}\n'
+    '\tif (g_wake_psf_pending) {\n'
+    '\t\tg_wake_psf_pending = 0;\n'
+    '\t\tif (result == RX_OK && !did_new_peer_burst)\n'
+    '\t\t\tawdl_maybe_peer_psf_wake(state, clock_time_us(), &g_wake_psf_mac,\n'
+    '\t\t\t\t\t\t g_wake_psf_prev_slots, g_wake_psf_cur_slots, 0,\n'
+    '\t\t\t\t\t\t g_wake_psf_rssi, "slot_wake");\n'
+    '\t}\n'
+    '\tfor (struct buf **packet = packets; packet < data.next; packet++) {\n'
+    '\t\tif (result == RX_OK) {\n'
+    '\t\t\tif (buf_len(*packet) >= ETHER_LENGTH) {\n'
+    '\t\t\t\tconst uint8_t *eth = buf_data(*packet);\n'
+    '\t\t\t\tif (memcmp(eth, state->awdl_state.self_address.ether_addr_octet,\n'
+    '\t\t\t\t           ETHER_ADDR_LEN) == 0) {\n'
+    '\t\t\t\t\tg_psf_burst_until_us = 0;\n'
+    '\t\t\t\t\tbh_watchdog_on_rx(&g_bh_wd, clock_time_us());\n'
+    '\t\t\t\t} else if ((eth[0] & 0x01u) != 0u) {\n'
+    '\t\t\t\t\tstruct ether_addr src_mac;\n'
+    '\t\t\t\t\tmemcpy(src_mac.ether_addr_octet, eth + ETHER_SRC_OFFSET, ETHER_ADDR_LEN);\n'
+    '\t\t\t\t\tstruct awdl_peer *src_peer = NULL;\n'
+    '\t\t\t\t\tif (awdl_peer_get(state->awdl_state.peers.peers, &src_mac, &src_peer) == PEERS_OK && src_peer) {\n'
+    '\t\t\t\t\t\tint cur_slots = awdl_peer_matching_slots(&state->awdl_state, src_peer);\n'
+    '\t\t\t\t\t\tawdl_maybe_peer_psf_wake(state, clock_time_us(), &src_mac,\n'
+    '\t\t\t\t\t\t\t\t\t cur_slots, cur_slots, 1,\n'
+    '\t\t\t\t\t\t\t\t\t (int) src_peer->last_rssi, "mcast_data");\n'
+    '\t\t\t\t\t}\n'
+    '\t\t\t\t}\n'
+    '\t\t\t}\n'
+    '\t\t\thost_send(&state->io, buf_data(*packet), buf_len(*packet));\n'
+    '\t\t}\n'
+    '\t\tbuf_free(*packet);\n'
+    '\t}\n',
+    'owl core.c fire throttled Slave PSF wake bursts on new peer, slot wake, or multicast Data',
+)
+patch_once(
+    owl_core_c,
+    'state->awdl_state.tlv_cb = awdl_on_peer_tlv;',
+    '\tstate->awdl_state.peer_remove_cb = awdl_neighbor_remove;\n'
+    '\tstate->awdl_state.peer_remove_cb_data = (void *) &state->io;\n',
+    '\tstate->awdl_state.peer_remove_cb = awdl_neighbor_remove;\n'
+    '\tstate->awdl_state.peer_remove_cb_data = (void *) &state->io;\n'
+    '\tstate->awdl_state.tlv_cb = awdl_on_peer_tlv;\n'
+    '\tstate->awdl_state.tlv_cb_data = (void *) state;\n',
+    'owl core.c register awdl_on_peer_tlv callback in awdl_init',
+)
+patch_once(
+    owl_core_c,
+    'g_psf_burst_until_us = 0;\n\tg_new_peer_psf_pending = 0;',
+    '\tbh_watchdog_init(&g_bh_wd, winawdl_bh_rotation_enabled());\n'
+    '\tg_psf_burst_until_us = 0;\n',
+    '\tbh_watchdog_init(&g_bh_wd, winawdl_bh_rotation_enabled());\n'
+    '\tg_psf_burst_until_us = 0;\n'
+    '\tg_new_peer_psf_pending = 0;\n'
+    '\tg_wake_psf_pending = 0;\n',
+    'owl core.c reset PSF wake pending flags in awdl_init',
 )
