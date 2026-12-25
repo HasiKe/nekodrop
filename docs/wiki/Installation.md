@@ -33,13 +33,13 @@
 
 ## 第一次启动会发生什么
 
-默认模式是 **同时上网和 AirDrop（推荐）**。在支持并发模式的网卡上：
+默认模式是 **上网和 AirDrop 同时用**。在支持并发模式的网卡上：
 
 - nekodrop 会从厂商驱动手里接管网卡，然后**自动连回 Windows 原来连着的 Wi-Fi**（从 Windows 读取已保存的 SSID 与密码，无需重新输入）。
 - 之后 **Windows 任务栏的 Wi-Fi 图标会消失**，这是正常的。以后换 Wi-Fi，请点 nekodrop 左侧栏底部或托盘菜单里的 **Wi-Fi** 面板。
 - 切换过程会断网几秒钟。
 
-如果你的网卡 [只支持按需](Supported-Cards)（BE200、MT7921、MT7927 和所有 Realtek PCIe / USB 网卡），或者当前 Wi-Fi 类型并发模式暂不支持（802.1X 企业网、WEP/TKIP 等），nekodrop 会自动改用 **传文件时临时接管网卡**，Windows 自带 Wi-Fi 照常工作。
+如果你的网卡 [只支持按需](Supported-Cards)（BE200、MT7921、MT7927 和所有 Realtek PCIe / USB 网卡），或者当前 Wi-Fi 类型并发模式暂不支持（802.1X 企业网、WEP/TKIP 等），nekodrop 会自动改用 **传文件时才开 AirDrop**，Windows 自带 Wi-Fi 照常工作。
 
 不确定选哪个模式？看 [两种模式](Modes-Concurrent-vs-On-Demand)。
 

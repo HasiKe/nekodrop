@@ -19,7 +19,7 @@ nekodrop 是一个开源的 Windows 软件：**用笔记本（或台式机）自
 | 知道我的网卡能不能用 | [支持的网卡](Supported-Cards) |
 | 安装 nekodrop | [安装](Installation) |
 | 收发第一个文件 | [收发文件](Sending-and-Receiving) |
-| 搞懂「同时上网和 AirDrop」和「传文件时临时接管网卡」有什么区别 | [两种模式：同时 vs 按需](Modes-Concurrent-vs-On-Demand) |
+| 搞懂「上网和 AirDrop 同时用」和「传文件时才开 AirDrop」有什么区别 | [两种模式：同时 vs 按需](Modes-Concurrent-vs-On-Demand) |
 | 了解它到底是怎么工作的 | [工作原理](How-It-Works) |
 | 让开了「仅限联系人」的 iPhone 也能看到电脑 | [Apple ID 与仅限联系人](Apple-ID-Contacts-Only) |
 | 和安卓手机或 LocalSend 互传 | [安卓互传与 LocalSend](Android-and-LocalSend) |

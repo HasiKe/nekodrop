@@ -6,13 +6,13 @@
 
 | 想做什么 | 怎么做 | nekodrop 还在吗 |
 |---|---|---|
-| 暂时用回 Windows 的 Wi-Fi | 托盘或设置 → **联网方式** → **暂停 AirDrop**（或 **传文件时临时接管网卡**） | 在，随时切回来 |
+| 暂时用回 Windows 的 Wi-Fi | 托盘或设置 → **联网方式** → **关闭 AirDrop**（或 **传文件时才开 AirDrop**） | 在，随时切回来 |
 | 出问题了，强制把网卡还给 Windows | 开始菜单 → **nekodrop - restore Windows Wi-Fi** | 在，但服务被关掉了 |
 | 彻底删除 nekodrop | Windows 设置 → 应用 → nekodrop → 卸载 | 不在了 |
 
-## 暂停 AirDrop（最轻）
+## 关闭 AirDrop（最轻）
 
-托盘或设置 → **联网方式** → **暂停 AirDrop**。网卡交还给原厂驱动（MT7925 已通过 nekodrop 联网时会保留当前连接），Windows 自己重新连 Wi-Fi，附近设备看不到你。想再用时切回来即可。
+托盘或设置 → **联网方式** → **关闭 AirDrop**。网卡交还给原厂驱动（MT7925 已通过 nekodrop 联网时会保留当前连接），Windows 自己重新连 Wi-Fi，附近设备看不到你。想再用时切回来即可。
 
 ## 一键还原：nekodrop - restore Windows Wi-Fi
 

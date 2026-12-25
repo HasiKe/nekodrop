@@ -47,8 +47,8 @@ The same rules apply to every adapter supported by nekodrop. The watcher uses th
 | nekodrop mode | Proxy outbound interface |
 |---|---|
 | Wi-Fi and AirDrop together | Select the connected station TAP when the card provides one. |
-| Take the card when sharing | Restore the original setting when Wi-Fi goes back to Windows. |
-| Pause AirDrop | Keep the TAP while Wi-Fi stays connected through it. Restore the original setting if the TAP goes away. |
+| AirDrop only when sharing | Restore the original setting when Wi-Fi goes back to Windows. |
+| AirDrop off | Keep the TAP while Wi-Fi stays connected through it. Restore the original setting if the TAP goes away. |
 
 Cards without a station TAP keep the proxy's existing setting. Changes to the core's runtime `interface-name` apply to new connections. A native driver handoff can still interrupt Wi-Fi until Windows reconnects.
 

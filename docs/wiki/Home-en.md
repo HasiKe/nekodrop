@@ -19,7 +19,7 @@ This wiki explains, in plain language, what nekodrop does, how to install it, wh
 | Check whether my Wi-Fi card works | [Supported cards](Supported-Cards-en) |
 | Install nekodrop | [Installation](Installation-en) |
 | Send and receive my first file | [Sending and receiving](Sending-and-Receiving-en) |
-| Understand "Wi-Fi and AirDrop together" vs "Take the card when sharing" | [Modes: Concurrent vs On demand](Modes-Concurrent-vs-On-Demand-en) |
+| Understand "Wi-Fi and AirDrop together" vs "AirDrop only when sharing" | [Modes: Concurrent vs On demand](Modes-Concurrent-vs-On-Demand-en) |
 | Learn how it actually works | [How it works](How-It-Works-en) |
 | Be visible to iPhones set to Contacts Only | [Apple ID and Contacts Only](Apple-ID-Contacts-Only-en) |
 | Share with Android phones or LocalSend | [Android and LocalSend](Android-and-LocalSend-en) |
