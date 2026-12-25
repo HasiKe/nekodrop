@@ -131,6 +131,7 @@ nekodrop 启动一分钟后检查 GitHub 新版本，之后每 6 小时检查一
 
 - **OPPO 互传（MTA v1 / v2）**：与同一 Wi-Fi 下的 OPPO / 一加 / 真我手机双向收发，通过蓝牙发现。并发模式下安卓 → 电脑速度很快；电脑 → 安卓在不回应 `ADDBA` 的路由器上较慢，传大文件可切按需或走有线/副网卡。
 - **小米互传（澎湃 OS / MIUI）**：可选同账号（扫码登录一次）或所有人（免登录）模式，建立原生 Lyra / mDNS 双向收发。自动接收遵循全局设置：仅「全部」会自动接收所有人模式的来件。免登录二维码回退继续保留。纯局域网运行，即使没有支持 AWDL 的网卡（如 Intel AC 3165）也能单独使用。
+  双网卡连接不同子网时，可用 [`XiaomiInterface` 固定小米互传使用的接口](XIAOMI-NETWORK-INTERFACE.md)，避免重新启用有线网络后选错子网。
 - **Google Quick Share**：与 Pixel、三星等内置 Quick Share 的安卓设备在同一局域网内双向互传（支持多网卡 LAN 与 BLE/RFCOMM），无需手机装软件。收发前核对验证码，支持文件与网页链接。
 - **华为分享（Huawei Share，实验性）**：与华为 / 鸿蒙手机和平板局域网双向收发，基于 [anDrop](https://github.com/TakeruF/androp)（GPL-3.0）在独立进程 `nekodrop-huaweishare.exe` 中运行，并发模式下优先走 station TAP。
 - **LocalSend v2**：与运行 [LocalSend](https://localsend.org/) 的任意设备（Android、iOS、macOS、Windows、Linux）在同一局域网内通过 mTLS（端口 `53317`）双向收发文件与链接，设备直接显示在雷达上。注意不要与官方 LocalSend 同机同时运行以免端口冲突。
