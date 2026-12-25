@@ -1061,5 +1061,8 @@
   "aid.plusContactKeyClear": "Effacer",
   "aid.plusContactKeyInvalid": "Saisissez un mot de passe d’application valide.",
   "aid.plusContactKeyNeeded": "Aucun mot de passe d’application n’est enregistré. Saisissez-en un et enregistrez-le d’abord.",
-  "aid.plusContactKeySaveFailed": "Impossible d’enregistrer le mot de passe d’application"
+  "aid.plusContactKeySaveFailed": "Impossible d’enregistrer le mot de passe d’application",
+  "mta.emptyTitle": "Aucun module de partage ou de relais installé",
+  "mta.emptyHint": "Ajoutez OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share ou Relais dans Plugins, puis activez leurs interrupteurs ici.",
+  "mta.openPlugins": "Ouvrir Plugins"
 }

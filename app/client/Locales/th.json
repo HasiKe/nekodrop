@@ -1061,5 +1061,8 @@
   "aid.plusContactKeyClear": "ล้าง",
   "aid.plusContactKeyInvalid": "กรอกรหัสผ่านเฉพาะแอปที่ถูกต้อง",
   "aid.plusContactKeyNeeded": "ยังไม่ได้บันทึกรหัสผ่านเฉพาะแอป ให้กรอกและบันทึกก่อน",
-  "aid.plusContactKeySaveFailed": "บันทึกรหัสผ่านเฉพาะแอปไม่ได้"
+  "aid.plusContactKeySaveFailed": "บันทึกรหัสผ่านเฉพาะแอปไม่ได้",
+  "mta.emptyTitle": "ยังไม่ได้ติดตั้งโมดูลแชร์หรือส่งต่อ",
+  "mta.emptyHint": "เพิ่ม OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share หรือโมดูลส่งต่อในหน้าปลั๊กอิน แล้วเปิดสวิตช์ที่นี่",
+  "mta.openPlugins": "เปิดปลั๊กอิน"
 }

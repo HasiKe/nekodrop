@@ -1061,5 +1061,8 @@
   "aid.plusContactKeyClear": "クリア",
   "aid.plusContactKeyInvalid": "有効なアプリ用パスワードを入力してください。",
   "aid.plusContactKeyNeeded": "アプリ用パスワードが保存されていません。先に入力して保存してください。",
-  "aid.plusContactKeySaveFailed": "アプリ用パスワードを保存できませんでした"
+  "aid.plusContactKeySaveFailed": "アプリ用パスワードを保存できませんでした",
+  "mta.emptyTitle": "共有・リレーモジュールがインストールされていません",
+  "mta.emptyHint": "「プラグイン」で OPPO Share、MTA v1、Xiaomi Share、LocalSend、Quick Share、Huawei Share、またはリレーを追加してから、ここで各スイッチをオンにしてください。",
+  "mta.openPlugins": "プラグインを開く"
 }

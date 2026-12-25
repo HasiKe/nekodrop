@@ -29,6 +29,47 @@ const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
     "AppleIdPlusNoHeaderFallback",
     "AppleIdPlusAppPasswordContacts",
 ];
+const SHARING_MODULES: [&str; 7] = [
+    "mta",
+    "mtav1",
+    "localsend",
+    "quickshare",
+    "huaweishare",
+    "xiaomi",
+    "relay",
+];
+
+fn has_sharing_content(available: &[&str], installed: &serde_json::Value) -> bool {
+    SHARING_MODULES.iter().any(|m| available.contains(m))
+        || installed["plugins"]
+            .as_array()
+            .is_some_and(|plugins| plugins.iter().any(|p| p["category"] == "protocol"))
+}
+
+fn show_sharing_empty_state(
+    demo: bool,
+    available: &[&str],
+    installed: &serde_json::Value,
+) -> bool {
+    !demo && !installed.is_null() && !has_sharing_content(available, installed)
+}
+
+fn option_required_module(index: usize) -> Option<&'static str> {
+    match index {
+        1 => Some("localsend"),
+        2 => Some("quickshare"),
+        3 => Some("huaweishare"),
+        4 => Some("xiaomi"),
+        5 => Some("mta"),
+        MTA_V1_OPTION => Some(nekodrop_core::modules::Modules::MTA_V1),
+        FLOAT_OPTION => Some("dragfloat"),
+        PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION => {
+            Some(nekodrop_core::modules::Modules::APPLE_ID_PLUS)
+        }
+        _ => None,
+    }
+}
+
 /// Wrapped-text height estimate for the GPUI `Div` rows: CJK glyphs are about
 /// one em wide, Latin about 0.55 em. Used to grow fixed description boxes when
 /// another locale's text needs more lines than the Chinese original.
@@ -113,14 +154,7 @@ impl Ui {
             }
         }
         for (i, (old, new)) in self.state.options.iter().zip(&self.options).enumerate() {
-            let required = match i {
-                1 => Some("localsend"), 2 => Some("quickshare"), 3 => Some("huaweishare"),
-                4 => Some("xiaomi"), 5 => Some("mta"), FLOAT_OPTION => Some("dragfloat"),
-                PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION => {
-                    Some(nekodrop_core::modules::Modules::APPLE_ID_PLUS)
-                }
-                _ => None,
-            };
+            let required = option_required_module(i);
             if old != new && required.is_none_or(|m| self.state.available.contains(&m)) {
                 patch[KEYS[i]] = json!(new)
             }
@@ -359,6 +393,43 @@ impl Ui {
                         list = list.child(card);
                         top += height + 10.;
                     }
+                }
+                if show_sharing_empty_state(
+                    self.demo,
+                    &self.state.available,
+                    &self.prefs.installed,
+                ) {
+                    let mut empty = forms::Group::new();
+                    let title = L::t("mta.emptyTitle");
+                    let hint = thai::wrap(cx, L::t("mta.emptyHint"), 488., 12.);
+                    let btn_label = L::t("mta.openPlugins");
+                    let detail = forms::height(cx, &hint, 488.);
+                    let btn_w = forms::grid(
+                        pages::measure_text(cx, &btn_label, 12., FontWeight::SEMIBOLD) + 28.,
+                    )
+                    .clamp(120., 260.);
+                    empty.append(
+                        92. + detail,
+                        div()
+                            .child(strong(txt(32., 22., 488., title, 13., INK)))
+                            .child(forms::note(32., 36., 488., detail, hint))
+                            .child(click(
+                                button(32., 48. + detail, btn_w, 32., btn_label, true),
+                                80601,
+                                cx,
+                                |s, w, cx| {
+                                    s.prefs.shop.select_protocol_category();
+                                    if let Some(parent) = s.nav.parent.clone() {
+                                        w.defer(cx, move |w, cx| {
+                                            let _ = parent.update(cx, |ui, cx| ui.navigate(Some(4), w, cx));
+                                        });
+                                    } else {
+                                        s.select_tab(4, cx);
+                                    }
+                                },
+                            )),
+                    );
+                    list = empty.place(list, &mut top);
                 }
                 list = list.h(px(top + 10.));
             }
@@ -1145,4 +1216,54 @@ fn chip(x: f32, y: f32, w: f32, h: f32, t: String, primary: bool) -> Div {
         .overflow_hidden()
         .px(px(4.))
         .child(label(t, 12., if primary { ON_ACCENT } else { INK }).min_w_0().truncate())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn sharing_content_requires_protocol_or_relay_module_or_plugin() {
+        assert!(!has_sharing_content(&["radar"], &json!({})));
+        assert!(!has_sharing_content(
+            &["radar"],
+            &json!({"plugins": [{"id": "x", "category": "tool"}]}),
+        ));
+        assert!(has_sharing_content(&["radar", "mtav1"], &json!({})));
+        assert!(has_sharing_content(&["radar", "relay"], &json!({})));
+        assert!(has_sharing_content(
+            &["radar"],
+            &json!({"plugins": [{"id": "x", "category": "protocol"}]}),
+        ));
+    }
+
+    #[::core::prelude::v1::test]
+    fn empty_state_waits_for_installed_plugins_to_load() {
+        assert!(!show_sharing_empty_state(
+            false,
+            &["radar"],
+            &serde_json::Value::Null,
+        ));
+        assert!(show_sharing_empty_state(
+            false,
+            &["radar"],
+            &json!({"plugins": []}),
+        ));
+        assert!(!show_sharing_empty_state(
+            true,
+            &["radar"],
+            &json!({"plugins": []}),
+        ));
+        assert!(!show_sharing_empty_state(
+            false,
+            &["radar"],
+            &json!({"plugins": [{"id": "x", "category": "protocol"}]}),
+        ));
+    }
+
+    #[::core::prelude::v1::test]
+    fn option_save_gate_covers_mtav1() {
+        assert_eq!(option_required_module(5), Some("mta"));
+        assert_eq!(option_required_module(MTA_V1_OPTION), Some("mtav1"));
+    }
 }

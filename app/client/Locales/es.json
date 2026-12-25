@@ -1061,5 +1061,8 @@
   "aid.plusContactKeyClear": "Borrar",
   "aid.plusContactKeyInvalid": "Escribe una contraseña de app válida.",
   "aid.plusContactKeyNeeded": "No hay ninguna contraseña de app guardada. Escribe y guarda una primero.",
-  "aid.plusContactKeySaveFailed": "No se pudo guardar la contraseña de app"
+  "aid.plusContactKeySaveFailed": "No se pudo guardar la contraseña de app",
+  "mta.emptyTitle": "No hay módulos de intercambio o retransmisión instalados",
+  "mta.emptyHint": "Añade OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share o Relay en Complementos y luego activa sus interruptores aquí.",
+  "mta.openPlugins": "Abrir Complementos"
 }

@@ -1061,5 +1061,8 @@
   "aid.plusContactKeyClear": "Очистити",
   "aid.plusContactKeyInvalid": "Введіть дійсний пароль застосунку.",
   "aid.plusContactKeyNeeded": "Збереженого пароля застосунку немає. Спочатку введіть і збережіть його.",
-  "aid.plusContactKeySaveFailed": "Не вдалося зберегти пароль застосунку"
+  "aid.plusContactKeySaveFailed": "Не вдалося зберегти пароль застосунку",
+  "mta.emptyTitle": "Модулі обміну та пересилання не встановлено",
+  "mta.emptyHint": "Додайте OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share або модуль пересилання в розділі «Плагіни», а потім увімкніть їхні перемикачі тут.",
+  "mta.openPlugins": "Відкрити плагіни"
 }
