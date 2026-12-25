@@ -1035,7 +1035,7 @@
   "store.item.mtav1.hint": "Enviar y recibir archivos con teléfonos vivo, Honor, Meizu y otros MTA v1 heredados (experimental, bajo demanda)",
   "mtav1.on": "Activar Mutual Transfer Alliance (v1)",
   "mtav1.onHint": "Detecta dispositivos vivo, iQOO, Honor, Meizu, Lenovo y otros MTA v1 heredados, omitiendo duplicados que ya admiten OPPO Share, y permite enviar o recibir archivos en modo bajo demanda.",
-  "mtav1.concurrentHint": "El modo simultáneo retiene el adaptador Wi-Fi y bloquea Wi-Fi Direct; cambia al modo Bajo demanda para usar MTA v1.",
+  "mtav1.concurrentHint": "Wi-Fi Direct necesita el adaptador Wi-Fi. Cambia al modo bajo demanda para usar MTA v1.",
   "mtav1.tag": "MTA v1",
   "aid.plusNoFallback": "Desactivar el respaldo de encabezados de solicitud",
   "aid.plusNoFallbackHint": "Mantiene el perfil seleccionado en lugar de probar perfiles de cliente más antiguos. Recomendado para cuentas FIDO o ADP.",
@@ -1065,5 +1065,9 @@
   "aid.plusContactKeySaveFailed": "No se pudo guardar la contraseña de app",
   "mta.emptyTitle": "No hay módulos de intercambio o retransmisión instalados",
   "mta.emptyHint": "Añade OPPO Share, MTA v1, Xiaomi Share, LocalSend, Quick Share, Huawei Share o Relay en Complementos y luego activa sus interruptores aquí.",
-  "mta.openPlugins": "Abrir Complementos"
+  "mta.openPlugins": "Abrir Complementos",
+  "mode.dedicated": "Solo AirDrop (tarjeta Wi-Fi dedicada)",
+  "mode.dedicated.short": "Solo AirDrop (tarjeta dedicada)",
+  "mode.dedicated.hint": "nekodrop mantiene la tarjeta Wi-Fi de forma continua para un AirDrop instantáneo sin demoras de cambio. Ideal para PC con Ethernet o una segunda tarjeta; el Wi-Fi de Windows en esta tarjeta permanecerá desconectado.",
+  "wifi.dedicatedMode": "Esta tarjeta está dedicada solo a AirDrop (sin conexión Wi-Fi). Cambia al modo Simultáneo o Bajo demanda en Ajustes si deseas usarla para Wi-Fi."
 }

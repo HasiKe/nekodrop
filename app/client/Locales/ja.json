@@ -1035,7 +1035,7 @@
   "store.item.mtav1.hint": "vivo、Honor、Meizu などの旧 MTA v1 端末との双方向ファイル送受信に対応（実験的・オンデマンド）",
   "mtav1.on": "Mutual Transfer Alliance (v1) を有効にする",
   "mtav1.onHint": "vivo、iQOO、Honor、Meizu、Lenovo などの旧 MTA v1 端末を検出し（OPPO Share 対応端末の重複を除外）、オンデマンドモードでファイルの送受信ができます。",
-  "mtav1.concurrentHint": "同時接続モードでは Wi-Fi アダプターが占有されるため Wi-Fi Direct を使用できません。MTA v1 を使うにはオンデマンドモードに切り替えてください。",
+  "mtav1.concurrentHint": "Wi-Fi Direct には無線 LAN アダプターが必要です。MTA v1 を使うにはオンデマンドモードに切り替えてください。",
   "mtav1.tag": "MTA v1",
   "aid.plusNoFallback": "リクエスト ヘッダーのフォールバックを無効にする",
   "aid.plusNoFallbackHint": "古いクライアント プロファイルを試さず、選択したプロファイルを使用します。FIDO または ADP アカウントに推奨します。",
@@ -1065,5 +1065,9 @@
   "aid.plusContactKeySaveFailed": "アプリ用パスワードを保存できませんでした",
   "mta.emptyTitle": "共有・リレーモジュールがインストールされていません",
   "mta.emptyHint": "「プラグイン」で OPPO Share、MTA v1、Xiaomi Share、LocalSend、Quick Share、Huawei Share、またはリレーを追加してから、ここで各スイッチをオンにしてください。",
-  "mta.openPlugins": "プラグインを開く"
+  "mta.openPlugins": "プラグインを開く",
+  "mode.dedicated": "AirDrop 専用（Wi-Fi カードを占有）",
+  "mode.dedicated.short": "AirDrop 専用（カード占有）",
+  "mode.dedicated.hint": "Wi-Fi カードを常に nekodrop が占有し、切り替え待ちなしで AirDrop を待機させます。有線 LAN や別のアダプターがある PC 向けです。このカードでの Windows Wi-Fi はオフラインになります。",
+  "wifi.dedicatedMode": "現在「AirDrop 専用」モードのため、このカードは AirDrop 専用で使われています（Wi-Fi 未接続）。このカードで Wi-Fi に接続するには、設定で「同時」または「オンデマンド」に切り替えてください。"
 }

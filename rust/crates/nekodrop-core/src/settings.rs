@@ -77,6 +77,7 @@ pub const KNOWN_SETTINGS_KEYS: &[&str] = &[
     "HuaweiShareOn",
     "XiaomiShareOn",
     "XiaomiMode",
+    "XiaomiInterface",
     "RelayOn",
     "RelayRules",
     "PluginsOff",
@@ -177,6 +178,8 @@ pub struct Settings {
     pub huawei_share_on: bool,
     pub xiaomi_share_on: bool,
     pub xiaomi_mode: String,
+    /// Empty selects a LAN automatically; otherwise Xiaomi sharing waits for this interface.
+    pub xiaomi_interface: String,
     pub relay_on: bool,
     pub relay_rules: Vec<RelayRuleData>,
     /// Installed third-party plugins the user turned off in the plugin store.
@@ -255,6 +258,7 @@ impl Default for Settings {
             huawei_share_on: false,
             xiaomi_share_on: false,
             xiaomi_mode: "account".to_string(),
+            xiaomi_interface: String::new(),
             relay_on: false,
             relay_rules: Vec::new(),
             plugins_off: Vec::new(),

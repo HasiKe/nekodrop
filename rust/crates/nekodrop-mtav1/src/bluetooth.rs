@@ -32,7 +32,7 @@ use std::io::{self, BufRead};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -57,47 +57,6 @@ const V2_CACHE_TTL: Duration = Duration::from_secs(120);
 const V1_CACHE_TTL: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_CONCURRENT_PROBES: usize = 2;
-const XIAOMI_P2P_WARM_TTL: Duration = Duration::from_secs(60);
-const XIAOMI_WARMUP_WAIT: Duration = Duration::from_millis(9900);
-const XIAOMI_WARMUP_POLL_TIMEOUT: Duration = Duration::from_millis(4500);
-const XIAOMI_WARMUP_POLL_INTERVAL: Duration = Duration::from_millis(150);
-const STAGE2_GATT_GRACE: Duration = Duration::from_millis(150);
-
-static XIAOMI_P2P_WARM_CACHE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-
-fn xiaomi_warm_cache() -> &'static Mutex<HashMap<String, Instant>> {
-    XIAOMI_P2P_WARM_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn xiaomi_warmup_cache_key(peer_name: &str, ble_address: u64) -> String {
-    let trimmed = peer_name.trim();
-    if trimmed.is_empty() {
-        format!("addr:{ble_address:012x}")
-    } else {
-        trimmed.to_ascii_lowercase()
-    }
-}
-
-fn is_warm_in_cache(cache: &HashMap<String, Instant>, key: &str, now: Instant) -> bool {
-    cache
-        .get(key)
-        .is_some_and(|seen| now.saturating_duration_since(*seen) < XIAOMI_P2P_WARM_TTL)
-}
-
-fn record_warm_in_cache(cache: &mut HashMap<String, Instant>, key: &str, now: Instant) {
-    cache.retain(|_, seen| now.saturating_duration_since(*seen) < XIAOMI_P2P_WARM_TTL);
-    cache.insert(key.to_owned(), now);
-}
-
-fn invalidate_warm_in_cache(cache: &mut HashMap<String, Instant>, key: &str) -> bool {
-    cache.remove(key).is_some()
-}
-
-fn generate_warmup_ssid() -> String {
-    let suffix = generate_random_ssid();
-    format!("DIRECT-WU-{}", &suffix[suffix.len().saturating_sub(6)..])
-}
-
 fn sleep_cancellable(dur: Duration, cancel: &AtomicBool) -> std::result::Result<(), String> {
     let deadline = Instant::now() + dur;
     loop {
@@ -279,7 +238,6 @@ struct PeerRecord {
     addr_type: Option<BluetoothAddressType>,
     name: String,
     model: String,
-    brand: &'static str,
     unsupported: bool,
 }
 
@@ -339,8 +297,8 @@ fn asked_files_payload(file_name: &str, file_count: usize) -> Vec<String> {
 fn run_receive_job(ctx: ReceiveContext, ask_rx: mpsc::Receiver<bool>) {
     let _ = init_winrt_mta();
     eprintln!(
-        "mtav1: rx incoming P2pInfo id={} ssid={} port={}",
-        ctx.rx_id, ctx.p2p.ssid, ctx.p2p.port
+        "mtav1: rx incoming P2pInfo id={} ssid_len={} port={}",
+        ctx.rx_id, ctx.p2p.ssid.len(), ctx.p2p.port
     );
     struct BusyGuard {
         rx_id: String,
@@ -748,42 +706,46 @@ fn read_device_info_from_char(
     serde_json::from_slice(&raw).map_err(|e| format!("parse DeviceInfo: {e}"))
 }
 
+/// A single live group per transfer. Never send placeholder credentials or
+/// derive the address from another Wi-Fi Direct virtual interface.
+struct GroupOffer {
+    ssid: String,
+    psk: String,
+    mac: String,
+    port: u16,
+    freq: Option<u32>,
+}
+
 fn build_p2p_payload(
     peer_info: &DeviceInfo,
-    sender_id: &str,
-    ssid: &str,
-    psk: &str,
-    local_mac: &str,
-    port: u16,
+    group: &GroupOffer,
 ) -> std::result::Result<(Vec<u8>, bool), String> {
+    if group.ssid.is_empty() || group.ssid.len() > 32
+        || !(8..=63).contains(&group.psk.len()) || group.port == 0 || group.mac.is_empty()
+    {
+        return Err("Wi-Fi Direct group credentials unavailable".into());
+    }
+    if peer_info.state != 0 {
+        return Err("MTA receiver busy".into());
+    }
     let negotiated = match peer_info.key.as_deref() {
         Some(pk) if !pk.trim().is_empty() => Some(BleSecurity::new_compatible_with_peer(pk)?),
         _ => None,
     };
-    let compat = peer_info.cat_share.map(|_| CATSHARE_COMPAT_VERSION);
-    let p2p_info = match &negotiated {
-        Some((sec, cipher)) => P2pInfo {
-            id: Some(sender_id.to_owned()),
-            ssid: cipher.encrypt(ssid),
-            psk: cipher.encrypt(psk),
-            mac: cipher.encrypt(local_mac),
-            port,
-            frequency: None,
-            freq: None,
-            key: Some(sec.encoded_public_key()),
-            cat_share: compat,
-        },
-        None => P2pInfo {
-            id: Some(sender_id.to_owned()),
-            ssid: ssid.to_owned(),
-            psk: psk.to_owned(),
-            mac: local_mac.to_owned(),
-            port,
-            frequency: None,
-            freq: None,
-            key: None,
-            cat_share: compat,
-        },
+    let encode = |s: &str| match &negotiated {
+        Some((_, cipher)) => cipher.encrypt(s),
+        None => s.to_owned(),
+    };
+    let p2p_info = P2pInfo {
+        id: Some(generate_sender_id()),
+        ssid: encode(&group.ssid),
+        psk: encode(&group.psk),
+        mac: encode(&group.mac),
+        port: group.port,
+        frequency: None,
+        freq: group.freq,
+        key: negotiated.as_ref().map(|(sec, _)| sec.encoded_public_key()),
+        cat_share: peer_info.cat_share.map(|_| CATSHARE_COMPAT_VERSION),
     };
     let p2p_bytes =
         serde_json::to_vec(&p2p_info).map_err(|e| format!("serialize P2pInfo: {e}"))?;
@@ -890,13 +852,9 @@ impl OpenGattHandles {
 
         let pdu = session.as_ref().and_then(|s| s.MaxPduSize().ok());
         eprintln!(
-            "mtav1: gatt DeviceInfo state={} has_key={} cat_share={:?} mac={} pdu={pdu:?}",
-            peer_info.state,
-            peer_info.key.is_some(),
-            peer_info.cat_share,
-            peer_info.mac
+            "mtav1: gatt DeviceInfo state={} has_key={} cat_share={:?} pdu={pdu:?}",
+            peer_info.state, peer_info.key.is_some(), peer_info.cat_share
         );
-        eprintln!("mtav1: gatt persistent session opened ble={ble_address:012x} pdu={pdu:?}");
 
         Ok(Self {
             ble_address,
@@ -920,25 +878,12 @@ impl OpenGattHandles {
         Ok(())
     }
 
-    fn write_p2p(
-        &self,
-        sender_id: &str,
-        ssid: &str,
-        psk: &str,
-        local_mac: &str,
-        port: u16,
-    ) -> std::result::Result<(), String> {
+    fn write_p2p(&self, group: &GroupOffer) -> std::result::Result<(), String> {
         let pdu = self.session.as_ref().and_then(|s| s.MaxPduSize().ok());
-        let (p2p_bytes, encrypted) =
-            build_p2p_payload(&self.peer_info, sender_id, ssid, psk, local_mac, port)?;
+        let (p2p_bytes, encrypted) = build_p2p_payload(&self.peer_info, group)?;
         eprintln!(
-            "mtav1: gatt writing CHAR_P2P ssid_len={} psk_len={} mac={} port={} bytes={} encrypted={} pdu={pdu:?}",
-            ssid.len(),
-            psk.len(),
-            local_mac,
-            port,
-            p2p_bytes.len(),
-            encrypted
+            "mtav1: gatt writing CHAR_P2P ssid_len={} psk_len={} freq={:?} bytes={} encrypted={encrypted} pdu={pdu:?}",
+            group.ssid.len(), group.psk.len(), group.freq, p2p_bytes.len()
         );
         write_p2p_to_char(&self.p2p_char, &p2p_bytes)
     }
@@ -959,12 +904,7 @@ enum GattSessionCmd {
         reply: mpsc::SyncSender<std::result::Result<DeviceInfo, String>>,
     },
     WriteP2p {
-        sender_id: String,
-        ssid: String,
-        psk: String,
-        local_mac: String,
-        port: u16,
-        grace: Duration,
+        group: GroupOffer,
         reply: mpsc::SyncSender<std::result::Result<(), String>>,
     },
 }
@@ -1046,40 +986,17 @@ impl MtaGattSession {
                             };
                             let _ = reply.send(res);
                         }
-                        GattSessionCmd::WriteP2p {
-                            sender_id,
-                            ssid,
-                            psk,
-                            local_mac,
-                            port,
-                            grace,
-                            reply,
-                        } => {
-                            let res = match handles.write_p2p(
-                                &sender_id,
-                                &ssid,
-                                &psk,
-                                &local_mac,
-                                port,
-                            ) {
-                                Ok(()) => Ok(()),
-                                Err(err) => {
-                                    eprintln!(
-                                        "mtav1: gatt in-place CHAR_P2P write failed ({err}); reconnecting once"
-                                    );
-                                    handles.reconnect().and_then(|()| {
-                                        handles.write_p2p(
-                                            &sender_id,
-                                            &ssid,
-                                            &psk,
-                                            &local_mac,
-                                            port,
-                                        )
-                                    })
+                        GattSessionCmd::WriteP2p { group, reply } => {
+                            let res = match handles.write_p2p(&group) {
+                                Err(err) if err.starts_with("CHAR_P2P write") => {
+                                    eprintln!("mtav1: GATT write failed, reopening once: {err}");
+                                    // Rebuild the payload with the fresh peer key.
+                                    handles.reconnect().and_then(|()| handles.write_p2p(&group))
                                 }
+                                result => result,
                             };
-                            if res.is_ok() && !grace.is_zero() {
-                                thread::sleep(grace);
+                            if res.is_ok() {
+                                thread::sleep(Duration::from_millis(150));
                             }
                             let _ = reply.send(res);
                         }
@@ -1103,27 +1020,14 @@ impl MtaGattSession {
             .map_err(|_| "GATT CHAR_STATUS read response lost".to_owned())?
     }
 
-    fn write_p2p_credentials(
-        &self,
-        sender_id: &str,
-        ssid: &str,
-        psk: &str,
-        local_mac: &str,
-        port: u16,
-        grace: Duration,
-    ) -> std::result::Result<(), String> {
+    fn write_p2p_credentials(&self, group: GroupOffer) -> std::result::Result<(), String> {
         let tx = self
             .cmd_tx
             .as_ref()
             .ok_or_else(|| "GATT session closed".to_owned())?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         tx.send(GattSessionCmd::WriteP2p {
-            sender_id: sender_id.to_owned(),
-            ssid: ssid.to_owned(),
-            psk: psk.to_owned(),
-            local_mac: local_mac.to_owned(),
-            port,
-            grace,
+            group,
             reply: reply_tx,
         })
         .map_err(|_| "GATT session thread disconnected".to_owned())?;
@@ -1131,70 +1035,6 @@ impl MtaGattSession {
             .recv()
             .map_err(|_| "GATT CHAR_P2P write response lost".to_owned())?
     }
-}
-
-fn run_xiaomi_p2p_warmup(
-    gatt_session: &MtaGattSession,
-    cache_key: &str,
-    local_mac: &str,
-    server_port: u16,
-    cancel: &AtomicBool,
-) -> std::result::Result<(), String> {
-    let warmup_ssid = generate_warmup_ssid();
-    let warmup_psk = generate_random_psk();
-    let warmup_sender_id = generate_sender_id();
-    eprintln!(
-        "mtav1: xiaomi stage1 warmup ssid={warmup_ssid} mac={local_mac} port={server_port}"
-    );
-    gatt_session.write_p2p_credentials(
-        &warmup_sender_id,
-        &warmup_ssid,
-        &warmup_psk,
-        local_mac,
-        server_port,
-        Duration::ZERO,
-    )?;
-
-    sleep_cancellable(XIAOMI_WARMUP_WAIT, cancel)?;
-
-    let poll_deadline = Instant::now() + XIAOMI_WARMUP_POLL_TIMEOUT;
-    let mut idle_confirmed = false;
-    while Instant::now() < poll_deadline {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        match gatt_session.read_device_info() {
-            Ok(info) if info.state == 0 => {
-                eprintln!(
-                    "mtav1: xiaomi stage1 warmup settled (DeviceInfo.state=0 IDLE)"
-                );
-                idle_confirmed = true;
-                break;
-            }
-            Ok(info) => {
-                eprintln!(
-                    "mtav1: xiaomi stage1 warmup peer still busy state={}",
-                    info.state
-                );
-            }
-            Err(err) => {
-                eprintln!("mtav1: xiaomi stage1 DeviceInfo poll failed ({err}); retrying");
-            }
-        }
-        let remaining = poll_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        sleep_cancellable(remaining.min(XIAOMI_WARMUP_POLL_INTERVAL), cancel)?;
-    }
-    if !idle_confirmed {
-        sleep_cancellable(Duration::from_millis(500), cancel)?;
-    }
-
-    if let Ok(mut cache) = xiaomi_warm_cache().lock() {
-        record_warm_in_cache(&mut cache, cache_key, Instant::now());
-    }
-    Ok(())
 }
 
 enum OutgoingPayload {
@@ -1207,8 +1047,6 @@ fn run_send_job(
     id: String,
     ble_address: u64,
     addr_type: Option<BluetoothAddressType>,
-    peer_name: String,
-    is_xiaomi: bool,
     device_name: String,
     payload: OutgoingPayload,
     cancel: Arc<AtomicBool>,
@@ -1234,8 +1072,7 @@ fn run_send_job(
         return SendOutcome::Cancelled;
     }
 
-    // Open persistent BLE GATT 0x9955 immediately (before hand-back / ZIP / P2pMacAutoGo)
-    // so Intel AX200 connects cleanly without 2.4 GHz WFD Intensive listen contention.
+    // Acquire the GATT session before Wi-Fi Direct starts using airtime.
     let pending_gatt = MtaGattSession::spawn_open(ble_address, addr_type);
 
     *stage = "handoff";
@@ -1275,6 +1112,25 @@ fn run_send_job(
         Err(e) => return SendOutcome::Failed(e),
     };
 
+    // A phone already transferring a file can briefly advertise a busy status.
+    // Poll real status instead of sending Xiaomi a fictitious warm-up group.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return SendOutcome::Cancelled;
+        }
+        match gatt_session.read_device_info() {
+            Ok(info) if info.state == 0 => break,
+            Ok(_) if Instant::now() >= deadline => return SendOutcome::Failed("MTA receiver busy".into()),
+            Err(e) => return SendOutcome::Failed(e),
+            _ => {
+                if sleep_cancellable(Duration::from_millis(250), &cancel).is_err() {
+                    return SendOutcome::Cancelled;
+                }
+            }
+        }
+    }
+
     *stage = "wifi-direct";
     let before = list_wifi_adapters();
     let req_ssid = generate_random_ssid();
@@ -1284,30 +1140,37 @@ fn run_send_job(
     } else {
         Duration::from_secs(3)
     };
-    let ap = match WifiDirectAp::start_with_retry(&req_ssid, &req_psk, &cancel, retry_window) {
+    let mut ap = match WifiDirectAp::start_with_retry(&req_ssid, &req_psk, &cancel, retry_window) {
         Ok(ap) => ap,
         Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
         Err(e) => return SendOutcome::Failed(e),
     };
-    let adapter = wait_for_active_adapter_diff(&before, Duration::from_secs(5));
-    let local_mac = adapter
-        .p2p_device_mac
-        .clone()
-        .or_else(|| adapter.p2p_mac.clone())
-        .unwrap_or_else(|| "02:00:00:00:00:00".to_owned());
+    let adapter = wait_for_active_adapter_diff(&before, &cancel, Duration::from_secs(8));
+    if cancel.load(Ordering::Relaxed) {
+        return SendOutcome::Cancelled;
+    }
+    let Some(local_mac) = adapter.p2p_mac else {
+        return SendOutcome::Failed("no unambiguous active Wi-Fi Direct group".into());
+    };
 
     let sender_id = generate_sender_id();
     let progress_id = id.clone();
     let Some(go_index) = adapter.if_index else {
         return SendOutcome::Failed("Wi-Fi Direct interface unavailable".into());
     };
+    ap.remember_interface(go_index, &local_mac);
+    let group_mac = local_mac.clone();
     *stage = "server";
     let server = match SenderServer::start(
         device_name,
         sender_id.clone(),
         prepared,
         &adapter.ipv4_addrs,
-        Arc::new(move |local| super::wfd::is_go_address(&list_wifi_adapters(), go_index, local)),
+        Arc::new(move |local| {
+            let adapters = list_wifi_adapters();
+            super::wfd::is_go_address(&adapters, go_index, local)
+                && adapters.iter().any(|a| a.if_index == go_index && a.mac.as_ref() == Some(&group_mac))
+        }),
         Arc::clone(&cancel),
         Arc::new(move |done, total| {
             send_event(
@@ -1320,65 +1183,29 @@ fn run_send_job(
         Ok(s) => s,
         Err(e) => return SendOutcome::Failed(e),
     };
-    eprintln!(
-        "mtav1: wfd ready p2p_device_mac={:?} p2p_mac={:?} chosen_mac={} ips={:?} port={}",
-        adapter.p2p_device_mac, adapter.p2p_mac, local_mac, adapter.ipv4_addrs, server.port
-    );
+    let freq = crate::wifi_sta::group_frequency_mhz(go_index);
+    eprintln!("mtav1: wfd group ready iface={go_index} freq={freq:?} port={}", server.port);
 
     if cancel.load(Ordering::Relaxed) {
         return SendOutcome::Cancelled;
     }
 
     *stage = "negotiate";
-    let cache_key = xiaomi_warmup_cache_key(&peer_name, ble_address);
-    if is_xiaomi && ap.ssid.is_empty() {
-        let is_warm = xiaomi_warm_cache()
-            .lock()
-            .is_ok_and(|cache| is_warm_in_cache(&cache, &cache_key, Instant::now()));
-        if !is_warm {
-            if let Err(e) =
-                run_xiaomi_p2p_warmup(&gatt_session, &cache_key, &local_mac, server.port, &cancel)
-            {
-                return if e == "cancelled" {
-                    SendOutcome::Cancelled
-                } else {
-                    SendOutcome::Failed(e)
-                };
-            }
-        }
-    }
-
-    if let Err(e) = gatt_session.write_p2p_credentials(
-        &sender_id,
-        &ap.ssid,
-        &ap.psk,
-        &local_mac,
-        server.port,
-        STAGE2_GATT_GRACE,
-    ) {
+    let offer = GroupOffer {
+        ssid: ap.ssid.clone(),
+        psk: ap.psk.clone(),
+        mac: local_mac,
+        port: server.port,
+        freq,
+    };
+    if let Err(e) = gatt_session.write_p2p_credentials(offer) {
         return SendOutcome::Failed(e);
     }
     drop(gatt_session);
 
     *stage = "transfer";
     send_event(&id, "asking", json!({"total": total_size}));
-    let outcome = server.wait_outcome(&cancel, Duration::from_secs(120));
-    if is_xiaomi {
-        match outcome {
-            SendOutcome::Done => {
-                if let Ok(mut cache) = xiaomi_warm_cache().lock() {
-                    record_warm_in_cache(&mut cache, &cache_key, Instant::now());
-                }
-            }
-            SendOutcome::Failed(ref msg) if msg.contains("timed out") => {
-                if let Ok(mut cache) = xiaomi_warm_cache().lock() {
-                    invalidate_warm_in_cache(&mut cache, &cache_key);
-                }
-            }
-            _ => {}
-        }
-    }
-    outcome
+    server.wait_outcome(&cancel, Duration::from_secs(120))
 }
 
 fn emit_peer(
@@ -1397,7 +1224,6 @@ fn emit_peer(
                     addr_type,
                     name: sighting.name.clone(),
                     model: sighting.model.clone(),
-                    brand: sighting.brand,
                     unsupported: concurrent,
                 },
             );
@@ -1415,7 +1241,6 @@ fn emit_peer(
             existing.unsupported = concurrent;
             existing.name = sighting.name.clone();
             existing.model = sighting.model.clone();
-            existing.brand = sighting.brand;
             changed
         }
     };
@@ -1650,7 +1475,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
             }
             Ok(Input::IncomingP2p(p2p)) => {
                 if radio_gate.is_concurrent() {
-                    eprintln!("mtav1: ignoring incoming P2pInfo in Concurrent mode");
+                    eprintln!("mtav1: ignoring incoming P2pInfo while Wi-Fi is held");
                     continue;
                 }
                 if rx_busy.swap(true, Ordering::AcqRel) {
@@ -1723,6 +1548,12 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                             OutgoingPayload::Files(paths)
                         };
 
+                        // A Windows GO and a connection to a phone GO cannot share this session.
+                        if rx_busy.swap(true, Ordering::AcqRel) {
+                            send_event(&id, "failed", json!({"reason":"MTA transfer already active","txStage":"setup"}));
+                            continue;
+                        }
+                        let busy = Arc::clone(&rx_busy);
                         let cancel = Arc::new(AtomicBool::new(false));
                         active_jobs.lock().unwrap().insert(
                             id.clone(),
@@ -1734,8 +1565,6 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                         let jobs_ref = Arc::clone(&active_jobs);
                         let ble_address = peer.ble_address;
                         let addr_type = peer.addr_type;
-                        let peer_name = peer.name.clone();
-                        let is_xiaomi = peer.brand == "Xiaomi";
                         let name_copy = device_name.clone();
                         let gate_ref = Arc::clone(&radio_gate);
                         send_event(&id, "connecting", json!({}));
@@ -1745,14 +1574,13 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                                 id.clone(),
                                 ble_address,
                                 addr_type,
-                                peer_name,
-                                is_xiaomi,
                                 name_copy,
                                 payload,
                                 cancel,
                                 gate_ref,
                                 &mut stage,
                             );
+                            busy.store(false, Ordering::Release);
                             jobs_ref.lock().unwrap().remove(&id);
                             match out {
                                 SendOutcome::Done => send_event(&id, "done", json!({})),
@@ -1855,10 +1683,31 @@ mod tests {
     }
 
     #[test]
-    fn generated_warmup_ssid_uses_direct_wu_prefix() {
-        let ssid = generate_warmup_ssid();
-        assert!(ssid.starts_with("DIRECT-WU-"), "unexpected ssid: {ssid}");
-        assert_eq!(ssid.len(), "DIRECT-WU-001122".len());
+    fn group_credentials_reach_the_receiver_in_both_negotiated_formats() {
+        let receiver = BleSecurity::new();
+        let mut offer = GroupOffer {
+            ssid: generate_random_ssid(), psk: generate_random_psk(),
+            mac: "02:ab:01:cd:02:ef".into(), port: 45321, freq: Some(5180),
+        };
+        let mut peer = DeviceInfo { state: 0, key: None, mac: String::new(), cat_share: None };
+        for key in [None, Some(receiver.encoded_public_key())] {
+            peer.key = key;
+            let (bytes, encrypted) = build_p2p_payload(&peer, &offer).unwrap();
+            assert_eq!(encrypted, peer.key.is_some());
+            let group = crate::ble_peripheral::decode_and_decrypt_p2p(&bytes, &receiver).unwrap();
+            assert_eq!(group.id, Some(generate_sender_id()));
+            assert_eq!(group.ssid, offer.ssid);
+            assert_eq!(group.psk, offer.psk);
+            assert_eq!(group.mac, offer.mac);
+            assert_eq!(group.port, offer.port);
+            assert_eq!(group.freq, Some(5180));
+        }
+        peer.state = 1;
+        assert!(build_p2p_payload(&peer, &offer).is_err());
+        peer.state = 0;
+        offer.ssid.clear();
+        offer.psk.clear();
+        assert!(build_p2p_payload(&peer, &offer).is_err());
     }
 
     #[test]
@@ -1869,16 +1718,5 @@ mod tests {
             asked_files_payload("clip.mp4", 3),
             vec!["clip.mp4", "clip.mp4", "clip.mp4"]
         );
-    }
-
-    #[test]
-    fn xiaomi_warm_cache_expires_and_invalidates() {
-        let mut cache = HashMap::new();
-        let t0 = Instant::now();
-        record_warm_in_cache(&mut cache, "mi 10s", t0);
-        assert!(is_warm_in_cache(&cache, "mi 10s", t0 + Duration::from_secs(30)));
-        assert!(!is_warm_in_cache(&cache, "mi 10s", t0 + Duration::from_secs(60)));
-        assert!(invalidate_warm_in_cache(&mut cache, "mi 10s"));
-        assert!(!is_warm_in_cache(&cache, "mi 10s", t0));
     }
 }

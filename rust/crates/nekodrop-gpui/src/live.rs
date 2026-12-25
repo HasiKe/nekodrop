@@ -1866,7 +1866,10 @@ async fn run(
                         let mode = s.wifi["effectiveMode"]
                             .as_str()
                             .or_else(|| s.wifi["mode"].as_str());
-                        tr.set_service_concurrent(mode == Some("concurrent"));
+                        tr.set_service_concurrent(matches!(
+                            mode,
+                            Some("concurrent" | "dedicated")
+                        ));
                     }
                     s.devices = tr.devices(&settings);
                     s.default_devices.clone_from(&settings.default_devices);

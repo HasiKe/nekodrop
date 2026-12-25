@@ -782,6 +782,7 @@ fn demand() {
 fn modes() {
     use NetMode::*;
     assert!(should_resume_after_quit(Concurrent, false));
+    assert!(should_resume_after_quit(Dedicated, false));
     assert!(should_resume_after_quit(OnDemand, true));
     assert!(!should_resume_after_quit(Off, true));
     assert!(!should_resume_after_quit(OnDemand, false));
@@ -861,6 +862,47 @@ fn modes() {
     s.tick(t + sec(201));
     assert!(!h.state().proxy);
     h.ordered(&["prefer Campus", "connect-default"]);
+}
+#[cfg_attr(test, test)]
+fn dedicated_mode_stays_always_on_without_wifi_station() {
+    let mut cfg = ServiceConfig::default();
+    cfg.mode = NetMode::Dedicated;
+    cfg.idle_seconds = 15;
+    let (s, h, t) = setup(cfg, ChipKind::QcaWcn7850);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Office".into(),
+        channel: 44,
+        passphrase: Some("password".into()),
+        ..Default::default()
+    });
+    boot(&s, &h, t);
+    assert_eq!(s.snapshot()["mode"], "dedicated");
+    assert_eq!(s.snapshot()["effectiveMode"], "dedicated");
+    assert_eq!(s.snapshot()["radio"], "on");
+    assert!(h.state().proxy);
+    assert!(h.state().ops.iter().any(|op| op == "awdld -R"));
+    assert!(s.snapshot()["stationTapId"].is_null());
+    // Must stay running well past idle_seconds without releasing the card.
+    s.tick(t + sec(300));
+    s.tick(t + sec(600));
+    assert_eq!(s.snapshot()["radio"], "on");
+    assert!(h.state().proxy);
+    // Tray quit still hands the card back; reopening resumes dedicated mode.
+    s.handle_command(1, &json!({"do":"client-quit"}));
+    s.tick(t + sec(601));
+    assert!(!h.state().proxy);
+    assert_eq!(s.snapshot()["radio"], "off");
+    s.handle_command(2, &json!({"do":"client-open"}));
+    s.tick(t + sec(602));
+    h.line("ready on channel 44");
+    s.tick(t + sec(603));
+    assert!(h.state().proxy);
+    assert_eq!(s.snapshot()["radio"], "on");
+    // Switching to Off releases the card cleanly.
+    s.handle_command(2, &json!({"do":"mode","mode":"off"}));
+    s.tick(t + sec(604));
+    assert!(!h.state().proxy);
+    assert_eq!(s.snapshot()["radio"], "off");
 }
 /// The periodic "wifi: connected, ..." statistics must not read as a lost connection:
 /// in 3.0.5-alpha they did, and the service scanned, joined again and restarted the radio
@@ -1166,7 +1208,8 @@ fn control_contract() {
     let snapshot = s.snapshot();
     assert_eq!(snapshot["channelWidth"], 0);
     assert_eq!(snapshot["supportedWidths"], json!([20, 40, 80]));
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    assert_eq!(snapshot["keepBleBeaconDuringTransfer"], false);
     assert_eq!(
         snapshot.as_object().unwrap().len(),
         expected.split_whitespace().count()
@@ -1641,6 +1684,11 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
         assert!(st.vendor_binds.is_empty(), "unknown OEM board must keep qcwlan untouched");
         assert!(st.launches.is_empty(), "unknown OEM board must not launch qcaradio");
         assert!(!st.adapters[0].proxy);
+        assert_eq!(
+            sup.snapshot()["keepBleBeaconDuringTransfer"],
+            false,
+            "unverified WCN7850 board must keep default BLE transfer yield"
+        );
     }
 
     // 2. Two identical verified WCN7850 cards in reversed enumeration order:
@@ -1668,6 +1716,11 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
         );
         sup.boot();
         sup.tick(t);
+        assert_eq!(
+            sup.snapshot()["keepBleBeaconDuringTransfer"],
+            true,
+            "verified WCN7850 105B:E0F7 board must advertise BLE coex keep-active policy"
+        );
         sup.dispatch(1, &json!({"do":"wake"}), t + sec(1));
         sup.tick(t + sec(1));
         {

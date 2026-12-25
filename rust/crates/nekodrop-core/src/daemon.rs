@@ -168,6 +168,7 @@ impl DaemonState {
                     .and_then(Value::as_str)
                     .unwrap_or("concurrent");
                 let req = match req_str {
+                    "dedicated" => QuickMode::Dedicated,
                     "ondemand" => QuickMode::OnDemand,
                     "off" => QuickMode::Off,
                     _ => QuickMode::Concurrent,

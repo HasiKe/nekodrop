@@ -366,7 +366,12 @@ impl Ui {
                             .child(click(button(56.,44.+h,232.,32.,L::t("mta.diagButton"),false),
                                 80600,cx,|s,_,_|s.dispatch(live::Action::Report))));
                     }
-                    if module == "mtav1" && self.state.wifi["mode"].as_str() == Some("concurrent") {
+                    if module == "mtav1"
+                        && matches!(
+                            self.state.wifi["mode"].as_str(),
+                            Some("concurrent" | "dedicated")
+                        )
+                    {
                         let warn = thai::wrap(cx, L::t("mtav1.concurrentHint"), 464., 12.);
                         let wh = forms::height(cx, &warn, 464.);
                         protocol.append(

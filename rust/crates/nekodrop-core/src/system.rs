@@ -93,6 +93,7 @@ pub mod wifi_portal {
 #[serde(rename_all = "lowercase")]
 pub enum QuickMode {
     Concurrent,
+    Dedicated,
     OnDemand,
     Off,
 }
@@ -101,6 +102,7 @@ impl QuickMode {
     pub fn as_wire_str(self) -> &'static str {
         match self {
             QuickMode::Concurrent => "concurrent",
+            QuickMode::Dedicated => "dedicated",
             QuickMode::OnDemand => "ondemand",
             QuickMode::Off => "off",
         }
@@ -181,6 +183,10 @@ mod tests {
         assert_eq!(
             select_quick_mode(QuickMode::Concurrent, true, true),
             QuickMode::OnDemand
+        );
+        assert_eq!(
+            select_quick_mode(QuickMode::Dedicated, false, false),
+            QuickMode::Dedicated
         );
     }
 

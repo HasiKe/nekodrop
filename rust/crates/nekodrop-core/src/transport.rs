@@ -150,17 +150,8 @@ impl Launch {
         });
     }
 
-    /// Quick Share listens on every LAN, the others on the best one.
-    fn network(&self) -> Network {
-        if self.name == "quickshare" {
-            return (all_networks(&LanAddress::live_candidates()), 24);
-        }
-        if self.name == "huaweishare" {
-            return huawei_network(&LanAddress::live_candidates());
-        }
-        LanAddress::pick_ipv4_with_prefix(None)
-            .map(|(ip, prefix)| (ip.to_string(), prefix))
-            .unwrap_or_default()
+    fn network(&self, xiaomi_interface: &str) -> Network {
+        protocol_network(&self.name, &LanAddress::live_candidates(), xiaomi_interface)
     }
 
     /// Quick Share and MTA v1 discovery also work over Bluetooth alone.
@@ -347,6 +338,8 @@ impl ShareProtocol for Adapter {
                     && old.media_format == s.media_format
                     && old.receive == s.receive
                     && (self.name != "xiaomi-lyra" || old.xiaomi_mode == s.xiaomi_mode)
+                    && (!matches!(self.name.as_str(), "xiaomi" | "xiaomi-lyra")
+                        || old.xiaomi_interface == s.xiaomi_interface)
             }) {
                 return false;
             }
@@ -385,7 +378,10 @@ impl ShareProtocol for Adapter {
         }
     }
     fn notify_service_state(&self, state: &Value) {
-        if self.plugin.is_none() && self.name == "mtav1" && state["do"] == "service_state" {
+        if self.plugin.is_none()
+            && matches!(self.name.as_str(), "mtav1" | "airdrop")
+            && state["do"] == "service_state"
+        {
             *self.session.service_state.lock().unwrap() = Some(state.clone());
             let _ = self.submit(state);
         }
@@ -477,6 +473,28 @@ impl Adapter {
     }
 }
 
+fn protocol_network(protocol: &str, candidates: &[LanCandidate], xiaomi_interface: &str) -> Network {
+    if protocol == "quickshare" {
+        return (all_networks(candidates), 24);
+    }
+    if protocol == "huaweishare" {
+        return huawei_network(candidates);
+    }
+    let pinned = xiaomi_interface.trim();
+    if matches!(protocol, "xiaomi" | "xiaomi-lyra") && !pinned.is_empty() {
+        // Resolve the current IP and prefix every time; DHCP changes must not
+        // change the selected interface or silently fall back to another LAN.
+        return crate::networking::rank_lan_candidates(candidates)
+            .into_iter()
+            .find(|c| c.interface_name.eq_ignore_ascii_case(pinned))
+            .map(|c| (c.addr.to_string(), c.prefix_len()))
+            .unwrap_or_default();
+    }
+    crate::networking::select_lan_address_with_prefix(candidates, None)
+        .map(|(ip, prefix)| (ip.to_string(), prefix))
+        .unwrap_or_default()
+}
+
 // Huawei discovery is subnet-scoped. Prefer a usable station over a
 // competing Ethernet default route, retaining the actual interface mask.
 fn huawei_network(candidates: &[LanCandidate]) -> Network {
@@ -540,7 +558,8 @@ async fn supervise(
         let Some(settings) = config.borrow_and_update().clone() else {
             break;
         };
-        let mut net = launch.network();
+        let xiaomi_interface = settings.xiaomi_interface.clone();
+        let mut net = launch.network(&xiaomi_interface);
         if net.0.is_empty() && !launch.runs_without_lan() {
             launch.emit("protocol.waiting", json!({"reason":"no LAN"}));
         } else {
@@ -561,7 +580,9 @@ async fn supervise(
                     if session.looking.load(Ordering::Acquire) {
                         child.send(&json!({"do":"look","on":true})).await;
                     }
-                    if launch.plugin.is_none() && launch.name == "mtav1" {
+                    if launch.plugin.is_none()
+                        && matches!(launch.name.as_str(), "mtav1" | "airdrop")
+                    {
                         let cached = session.service_state.lock().unwrap().clone();
                         if let Some(st) = cached {
                             child.send(&st).await;
@@ -577,7 +598,7 @@ async fn supervise(
                             _ = tick.tick(), if launch.name != "airdrop" => {
                                 let plugin = launch.plugin.as_deref();
                                 if let Some(p) = plugin { expire_calls(&session, p); }
-                                let next = launch.network();
+                                let next = launch.network(&xiaomi_interface);
                                 // A new address must not cut a transfer short.
                                 if next != net && !session.busy.lock().unwrap().is_empty() { continue; }
                                 if !keep_worker(plugin, &net, &next) { break; }
@@ -714,6 +735,61 @@ mod tests {
     }
 
     #[test]
+    fn xiaomi_interface_stays_on_wifi_when_ethernet_returns() {
+        let ethernet = LanCandidate::from_cidr(
+            "Ethernet", "Realtek", "10.10.0.2/24", Some("10.10.0.1".parse().unwrap()),
+        ).unwrap();
+        let wifi = LanCandidate::from_cidr(
+            "nekodrop", "TAP-Windows Adapter V9", "10.20.0.2/24",
+            Some("10.20.0.1".parse().unwrap()),
+        ).unwrap();
+        for protocol in ["xiaomi", "xiaomi-lyra"] {
+            // The existing automatic choice reproduces the reported wrong subnet.
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), wifi.clone()], ""),
+                ("10.10.0.2".into(), 24));
+            for candidates in [vec![wifi.clone()], vec![ethernet.clone(), wifi.clone()],
+                vec![wifi.clone(), ethernet.clone()]] {
+                assert_eq!(protocol_network(protocol, &candidates, "  NEKODROP  "),
+                    ("10.20.0.2".into(), 24));
+            }
+            // A missing or unconfigured pinned interface never switches to Ethernet.
+            assert_eq!(protocol_network(protocol, &[ethernet.clone()], "nekodrop"), Network::default());
+            let mut renewed = wifi.clone();
+            renewed.ipv4 = "169.254.5.168".parse().unwrap();
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), renewed.clone()], "nekodrop"), Network::default());
+            renewed.ipv4 = "10.30.0.20".parse().unwrap();
+            renewed.mask = crate::networking::prefix_to_mask(25);
+            renewed.gateway = Some("10.30.0.1".parse().unwrap());
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), renewed], "nekodrop"),
+                ("10.30.0.20".into(), 25));
+        }
+        assert_eq!(protocol_network("localsend", &[ethernet, wifi], "nekodrop"),
+            ("10.10.0.2".into(), 24));
+    }
+
+    #[test]
+    fn changing_xiaomi_interface_restarts_only_xiaomi_workers() {
+        for name in ["xiaomi", "xiaomi-lyra", "localsend"] {
+            let (config, mut updates) = watch::channel(None);
+            let adapter = Adapter {
+                name: name.into(), plugin: None,
+                session: Arc::new(Session::default()), config,
+            };
+            let mut settings = Settings::default();
+            adapter.apply(&settings);
+            updates.borrow_and_update();
+            settings.xiaomi_interface = "nekodrop".into();
+            adapter.apply(&settings);
+            assert_eq!(updates.has_changed().unwrap(), name != "localsend");
+            if name != "localsend" {
+                assert_eq!(updates.borrow_and_update().as_ref().unwrap().xiaomi_interface, "nekodrop");
+                adapter.apply(&settings);
+                assert!(!updates.has_changed().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn quick_share_listens_on_every_real_adapter() {
         let adapter = |name: &str, description: &str, cidr: &str, gateway: Option<&str>| {
             let mut c = LanCandidate::from_cidr(name, description, cidr, None).unwrap();
@@ -794,10 +870,31 @@ mod tests {
             name: "mta".into(),
             plugin: None,
             session: Arc::new(Session::default()),
-            config: _cfg,
+            config: _cfg.clone(),
         };
         other.notify_service_state(&state);
         assert!(other.session.service_state.lock().unwrap().is_none());
+
+        let air_session = Arc::new(Session::default());
+        let (air_tx, mut air_rx) = mpsc::channel(4);
+        *air_session.input.lock().unwrap() = Some(air_tx);
+        let airdrop = Adapter {
+            name: "airdrop".into(),
+            plugin: None,
+            session: air_session.clone(),
+            config: _cfg,
+        };
+        let coex_state = json!({
+            "do": "service_state",
+            "radio": "on",
+            "keepBleBeaconDuringTransfer": true
+        });
+        airdrop.notify_service_state(&coex_state);
+        assert_eq!(air_rx.try_recv().unwrap(), coex_state);
+        assert_eq!(
+            air_session.service_state.lock().unwrap().as_ref(),
+            Some(&coex_state)
+        );
     }
 
     #[test]

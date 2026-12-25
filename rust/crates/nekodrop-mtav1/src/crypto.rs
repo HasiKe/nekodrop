@@ -174,6 +174,7 @@ pub struct FileSpec {
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
     #[serde(default)]
+    #[serde(alias = "task_id")]
     pub task_id: String,
     #[serde(default)]
     pub id: String,
@@ -198,7 +199,10 @@ impl SendRequest {
         if self.id.trim().is_empty() {
             self.id.clone_from(&self.task_id);
         }
-        !self.task_id.trim().is_empty()
+        // The remote identifier is used verbatim in the HTTP request target.
+        !self.task_id.is_empty()
+            && self.task_id.len() <= 256
+            && self.task_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
     }
 }
 
@@ -225,6 +229,7 @@ fn honor_offer_accepts_either_id_but_not_missing_file_metadata() {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStatus {
+    #[serde(default, alias = "task_id")]
     pub task_id: String,
     #[serde(default)]
     pub id: String,
@@ -352,18 +357,17 @@ pub fn generate_random_psk() -> String {
         .collect()
 }
 
-/// Generate a 4-hex-digit sender ID (`%04x`).
+/// One v1 identity for the two BLE frames, GATT and WSS, scoped to this process.
 #[must_use]
 pub fn generate_sender_id() -> String {
-    let id: u16 = rand::thread_rng().r#gen();
-    format!("{id:04x}")
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| Uuid::new_v4().simple().to_string()[..16].to_owned()).clone()
 }
 
-/// Generate a fresh numeric transfer task ID.
+/// Android task identifiers are signed longs, carried as decimal strings.
 #[must_use]
 pub fn generate_task_id() -> String {
-    let id: u32 = rand::thread_rng().gen_range(100_000..=999_999);
-    id.to_string()
+    rand::thread_rng().r#gen::<i64>().to_string()
 }
 
 #[cfg(test)]

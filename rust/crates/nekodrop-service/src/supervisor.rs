@@ -298,7 +298,7 @@ impl SupervisorRuntime {
     }
 }
 fn should_resume_after_quit(m: NetMode, wake: bool) -> bool {
-    m == NetMode::Concurrent || m == NetMode::OnDemand && wake
+    m.is_always_on() || m == NetMode::OnDemand && wake
 }
 fn wake_can_start(
     retry: bool,
@@ -358,6 +358,7 @@ impl SupervisorInner {
     }
     fn card(&mut self, c: &CardInfo) {
         self.active_profile = Some(c.profile.clone());
+        self.active_instance_id = c.instance_id.clone();
         self.caps = c.profile.capabilities.clone();
         self.card_name = format!("{} {}", c.profile.vendor_name, c.profile.family_name)
     }
@@ -458,6 +459,7 @@ impl SupervisorInner {
         let prev = self.effective_mode();
         self.config.mode = m;
         self.rt.hold = false;
+        self.rt.quick = None;
         self.concurrent_fallback.clear();
         self.config.unsupported_networks.clear();
         self.rt.user_off = keep_user_wifi_off(m, self.rt.user_off);
@@ -483,8 +485,13 @@ impl SupervisorInner {
             {
                 self.queue(Work::Switch(selected == NetMode::Concurrent))
             }
-        } else if selected == NetMode::Concurrent {
-            self.start(prev != NetMode::Concurrent && self.rt.wanted)
+        } else if selected.is_always_on() {
+            let restart = self.rt.retained
+                || self.rt.switch.is_some()
+                || (prev == NetMode::Concurrent || selected == NetMode::Concurrent)
+                    && prev != selected
+                    && self.rt.wanted;
+            self.start(restart)
         } else {
             self.stop()
         }
@@ -523,6 +530,7 @@ pub struct SupervisorInner {
     pub scanning: bool,
     pub card_name: String,
     pub active_profile: Option<AdapterProfile>,
+    pub active_instance_id: String,
     pub caps: AdapterCapabilities,
     pub profiles: Vec<AdapterProfile>,
     pub visible_panels: HashSet<u64>,
@@ -582,6 +590,9 @@ impl SupervisorInner {
     pub fn snapshot(&self) -> Value {
         let profile = self.active_profile.as_ref().unwrap_or(&self.profiles[0]);
         let supported_options = radio_backends::supported_options(profile).to_wire_names();
+        let keep_ble_beacon_during_transfer = self.active_profile.as_ref().is_some_and(|p| {
+            crate::card_catalog::keep_ble_beacon_during_transfer(p, &self.active_instance_id)
+        });
         json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
@@ -604,6 +615,7 @@ impl SupervisorInner {
             "radioSaved": self.config.radio_baseline.is_some() || self.config.channel_baseline.is_some(),
             "radioTrial": self.trial.map(|(_,_,key,on)|json!({"key":key,"on":if key=="pinChannel"{json!(on)}else{json!(on!=0)}})),
             "keepWindowsMac": self.config.keep_windows_mac,
+            "keepBleBeaconDuringTransfer": keep_ble_beacon_during_transfer,
             "quickReleaseOnDemand": self.config.quick_release_ondemand,
             "idleSeconds": self.config.idle_seconds,
             "card": self.card_name,
@@ -673,6 +685,7 @@ impl Supervisor {
             scanning: false,
             card_name: String::new(),
             active_profile: None,
+            active_instance_id: String::new(),
             caps: AdapterCapabilities::INTEL_DEFAULT,
             profiles,
             visible_panels: HashSet::new(),
@@ -752,7 +765,7 @@ impl Supervisor {
         if let Some(c) = card {
             s.card(&c)
         }
-        if !s.config.paused_after_quit && s.effective_mode() == NetMode::Concurrent {
+        if !s.config.paused_after_quit && s.effective_mode().is_always_on() {
             s.start(false)
         } else {
             s.stop()
@@ -1055,7 +1068,8 @@ impl Supervisor {
                     } else if let Some(card) = self.hw.find(None) {
                         s.card(&card)
                     } else {
-                        s.card_name.clear()
+                        s.card_name.clear();
+                        s.active_instance_id.clear();
                     }
                     ""
                 };

@@ -75,7 +75,7 @@ export type AirState =
   | 'service_stopped'
   | 'no_adapter';
 
-export type QuickMode = 'concurrent' | 'ondemand' | 'off';
+export type QuickMode = 'concurrent' | 'dedicated' | 'ondemand' | 'off';
 export type ReceiveMode = 'off' | 'contacts' | 'everyone';
 export type DeviceView = 'radar' | 'list' | 'grid';
 export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'desktop';

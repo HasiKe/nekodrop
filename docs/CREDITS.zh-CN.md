@@ -6,6 +6,7 @@
 
 感谢提交代码、文档和细致测试报告的各位：
 
+- [@TongWei-TV](https://github.com/TongWei-TV) ：提供 [MTA-rs](https://github.com/TongWei-TV/MTA-rs) 协议文档和魅族 17、魅族 21、红米 Note 11T Pro+ 的双向互传实测经验（[#739](../../../issues/739)）。
 - [@BaiBaiAi](https://github.com/BaiBaiAi)：Windows → iPhone 发送不再出示客户端证书（[#13](../../../pull/13)）、AWDL 发送流水线化让大文件能传完（[#15](../../../pull/15)），以及第一份 AX210 实测报告（[#14](../../../issues/14)）。
 - [@XXD051030](https://github.com/XXD051030)：Intel 网卡的蓝牙均衡共存模式，让电脑几秒内就能找到 iPhone 和 Mac，并附了一份 AX200 上的详细前后对照（[#26](../../../pull/26)）。
 - [@GGBond-cer](https://github.com/GGBond-cer)：大量详细的 AX200 实测报告，定位 A-MPDU 和速度问题（[#4](../../../issues/4)）、卸载残留根因（[#22](../../../issues/22)），撰写传输速度测试指南（[#28](../../../pull/28)），修复卸载清理竞态（[#38](../../../pull/38)），实现升级后自动删除安装包（[#44](../../../pull/44)）、多屏不同缩放下窗口不跨屏（[#49](../../../pull/49)）、更新下载实时速率显示（[#64](../../../pull/64)）、更新完成后可选打开主面板或托盘启动（[#71](../../../pull/71)），以及漫画主题（墨色漫画与美漫，[#249](../../../pull/249)）。
@@ -91,6 +92,7 @@ nekodrop 是在其他开源项目的基础上做的。这里写清楚哪些是**
 | [t4t5/owly](https://github.com/t4t5/owly)、[`YiHoooong/owly`](https://github.com/YiHoooong/owly/tree/feat/windows-mtkradio)、[JungyoKim/WirDrop](https://github.com/JungyoKim/WirDrop) | 其他平台上实现 AirDrop 的方案，设计时对比参考（含 HE80 + MTU 1500 高吞吐思路） |
 | [victorlpgazolli/open_share_me](https://github.com/victorlpgazolli/open_share_me) | 小米 MiDrop / ShareMe 的二维码配对、旧版 DH/DES 控制消息和 HTTP/1.0 文件清单格式；用 C# 重新实现，没有复制代码 |
 | [est/mtapy](https://github.com/est/mtapy) | MTA v1 的 BLE 服务/特征身份，以及双向发现仍缺少的协议部分 |
+| [TongWei-TV/MTA-rs](https://github.com/TongWei-TV/MTA-rs/tree/31b2f776632fbe60a75e07a0f3774c06103cd515) | MTA v1 分段广播、直连建组、传输清单及状态回执的互通参考。 |
 | [ndpyzwy-0w0/DropBridge](https://github.com/ndpyzwy-0w0/DropBridge) | 交互体验参考：系统通知大图预览 + 一键复制剪贴板（Bitmap + FileDrop 双格式复制与目录边界校验）以及 HEIC / Live Photo 自动伴生 JPG 副本 |
 | [Ray-lea/Argus](https://github.com/Ray-lea/Argus) | GPUI 前端的实现方式与功能布局，尤其是导航切换、悬停动效，以及「关于与更新」页中版本信息、项目链接和支持工具的分组方式 |
 

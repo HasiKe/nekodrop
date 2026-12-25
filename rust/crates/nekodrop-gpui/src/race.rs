@@ -107,6 +107,7 @@ pub(super) fn bind(state: &live::Snapshot, groups: &mut Vec<Value>) {
                     if state.wifi["card"].is_string() {
                         let mode = match get(&state.wifi, "effectiveMode") {
                             "concurrent" => "同时模式",
+                            "dedicated" => "仅 AirDrop 模式",
                             "ondemand" => "按需模式",
                             _ => "仅参与综合排名",
                         };

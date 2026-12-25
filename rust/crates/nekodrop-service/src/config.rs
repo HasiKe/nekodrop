@@ -20,6 +20,9 @@ pub enum NetMode {
     #[serde(alias = "Concurrent", alias = "CONCURRENT")]
     #[default]
     Concurrent,
+    /// AirDrop holds the Wi-Fi card continuously without joining Wi-Fi (for wired PCs).
+    #[serde(alias = "Dedicated", alias = "DEDICATED")]
+    Dedicated,
     /// Windows keeps the Wi-Fi card between AirDrop sessions.
     #[serde(alias = "OnDemand", alias = "ONDEMAND")]
     OnDemand,
@@ -33,6 +36,7 @@ impl NetMode {
     pub fn as_wire_str(self) -> &'static str {
         match self {
             NetMode::Concurrent => "concurrent",
+            NetMode::Dedicated => "dedicated",
             NetMode::OnDemand => "ondemand",
             NetMode::Off => "off",
         }
@@ -42,10 +46,16 @@ impl NetMode {
     pub fn parse_wire(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "concurrent" => Some(NetMode::Concurrent),
+            "dedicated" => Some(NetMode::Dedicated),
             "ondemand" => Some(NetMode::OnDemand),
             "off" => Some(NetMode::Off),
             _ => None,
         }
+    }
+
+    /// True for modes that keep the AirDrop radio running continuously without idle release.
+    pub fn is_always_on(self) -> bool {
+        matches!(self, NetMode::Concurrent | NetMode::Dedicated)
     }
 }
 
@@ -269,16 +279,30 @@ mod tests {
     #[test]
     fn net_mode_wire_contract() {
         assert_eq!(NetMode::Concurrent.as_wire_str(), "concurrent");
+        assert_eq!(NetMode::Dedicated.as_wire_str(), "dedicated");
         assert_eq!(NetMode::OnDemand.as_wire_str(), "ondemand");
         assert_eq!(NetMode::Off.as_wire_str(), "off");
 
         assert_eq!(NetMode::parse_wire("concurrent"), Some(NetMode::Concurrent));
+        assert_eq!(NetMode::parse_wire("Dedicated"), Some(NetMode::Dedicated));
         assert_eq!(NetMode::parse_wire("OnDemand"), Some(NetMode::OnDemand));
         assert_eq!(NetMode::parse_wire("  OFF  "), Some(NetMode::Off));
         assert_eq!(NetMode::parse_wire("on-demand"), None);
         assert_eq!(NetMode::parse_wire(""), None);
+        assert!(NetMode::Concurrent.is_always_on());
+        assert!(NetMode::Dedicated.is_always_on());
+        assert!(!NetMode::OnDemand.is_always_on());
+        assert!(!NetMode::Off.is_always_on());
 
         assert_eq!(NetMode::default(), NetMode::Concurrent);
+        assert_eq!(
+            serde_json::to_string(&NetMode::Dedicated).unwrap(),
+            "\"dedicated\""
+        );
+        assert_eq!(
+            serde_json::from_str::<NetMode>("\"Dedicated\"").unwrap(),
+            NetMode::Dedicated
+        );
         assert_eq!(
             serde_json::to_string(&NetMode::OnDemand).unwrap(),
             "\"ondemand\""

@@ -6,6 +6,7 @@ English · [简体中文](CREDITS.zh-CN.md) · [Back to README](../README.md)
 
 Thanks to everyone who contributed code, documentation, and detailed hardware test reports:
 
+- [@TongWei-TV](https://github.com/TongWei-TV) provided [MTA-rs](https://github.com/TongWei-TV/MTA-rs) protocol notes and two-way interoperability findings on Meizu 17, Meizu 21 and Redmi Note 11T Pro+ ([#739](../../../issues/739)).
 - [@BaiBaiAi](https://github.com/BaiBaiAi): Windows → iPhone sending without a client certificate ([#13](../../../pull/13)), pipelined AWDL transmit so large uploads finish ([#15](../../../pull/15)), and the first AX210 test report ([#14](../../../issues/14)).
 - [@XXD051030](https://github.com/XXD051030): the balanced Bluetooth coexistence mode for Intel cards, so the PC finds iPhones and Macs in seconds instead of minutes, with a careful before/after study on an AX200 ([#26](../../../pull/26)).
 - [@GGBond-cer](https://github.com/GGBond-cer): detailed AX200 test reports that pinned down A-MPDU and speed issues ([#4](../../../issues/4)), uninstaller leftover root cause ([#22](../../../issues/22)), the throughput testing guide ([#28](../../../pull/28)), uninstaller cleanup fix ([#38](../../../pull/38)), deleting the downloaded installer after an update ([#44](../../../pull/44)), keeping the panel and file dialogs on the cursor's screen on mixed-DPI monitors ([#49](../../../pull/49)), live download speed in Settings updates ([#64](../../../pull/64)), choosing main panel or tray launch after an update ([#71](../../../pull/71)), and the manga ink & comic UI themes ([#249](../../../pull/249)).
@@ -91,6 +92,7 @@ nekodrop is built on other open-source projects. This section says exactly what 
 | [t4t5/owly](https://github.com/t4t5/owly), [`YiHoooong/owly`](https://github.com/YiHoooong/owly/tree/feat/windows-mtkradio), [JungyoKim/WirDrop](https://github.com/JungyoKim/WirDrop) | Other AirDrop-on-other-platforms implementations, compared during design (including HE80 + MTU 1500 high-throughput reference) |
 | [victorlpgazolli/open_share_me](https://github.com/victorlpgazolli/open_share_me) | Xiaomi MiDrop / ShareMe QR pairing, legacy DH/DES control messages, and HTTP/1.0 file-list format; reimplemented in C# rather than copied |
 | [est/mtapy](https://github.com/est/mtapy) | MTA v1 BLE service/characteristic identities and the remaining two-way discovery requirements |
+| [TongWei-TV/MTA-rs](https://github.com/TongWei-TV/MTA-rs/tree/31b2f776632fbe60a75e07a0f3774c06103cd515) | MTA v1 split advertisements, Wi-Fi Direct groups, batch manifests and status replies. |
 | [ndpyzwy-0w0/DropBridge](https://github.com/ndpyzwy-0w0/DropBridge) | UX design references: system toast hero preview + "Copy to clipboard" button (with Bitmap + FileDrop dual-format copy and received-folder boundary check) and automatic sibling JPG copy for HEIC / Live Photos |
 | [Ray-lea/Argus](https://github.com/Ray-lea/Argus) | GPUI frontend implementation patterns and layout inspiration, especially navigation switching, hover motion, and the grouping of version info, project links, and support tools on the About & Updates page |
 
