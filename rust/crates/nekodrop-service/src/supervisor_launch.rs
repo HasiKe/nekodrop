@@ -301,11 +301,14 @@ impl Supervisor {
         let (ch, he, single, stable, no_rotation, g) = {
             let s = self.lock();
             // A concurrent BE200 or BE201 listener cannot change its MAC without a firmware restart.
-            let no_rotation = s.rt.station
-                && s.rt.card.as_ref().is_some_and(|c| {
-                    use crate::card_catalog::{is_be200, is_be201};
-                    is_be200(&c.profile) || is_be201(&c.profile)
-                });
+            // A WCN7850 radio in dedicated mode skips periodic MAC rotation so long-running sessions
+            // do not tear down and recreate the STA+TDLS VDEV and active peers.
+            let no_rotation = s.rt.card.as_ref().is_some_and(|c| {
+                use crate::card_catalog::{is_be200, is_be201, ChipKind};
+                (s.rt.station && (is_be200(&c.profile) || is_be201(&c.profile)))
+                    || (s.effective_mode() == NetMode::Dedicated
+                        && c.profile.chip == ChipKind::QcaWcn7850)
+            });
             (
                 s.channel,
                 s.rt.he,

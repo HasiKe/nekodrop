@@ -158,6 +158,7 @@ impl Ui {
             .unwrap_or(if self.demo { "concurrent" } else { "off" });
         for (i, (key, label)) in [
             ("concurrent", L::t("mode.concurrent")),
+            ("dedicated", L::t("mode.dedicated")),
             ("ondemand", L::t("mode.ondemand")),
             ("off", L::t("mode.off")),
         ]

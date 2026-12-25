@@ -369,6 +369,7 @@ pub struct ShellLocalizedStrings {
     pub tray_report: String,
     pub tray_quit: String,
     pub mode_concurrent_short: String,
+    pub mode_dedicated_short: String,
     pub mode_ondemand_short: String,
     pub mode_off_short: String,
     pub mode_effective_ondemand: String,
@@ -462,6 +463,7 @@ impl ShellLocalizedStrings {
             tray_report: t("tray.report"),
             tray_quit: t("tray.quit"),
             mode_concurrent_short: t("mode.concurrent.short"),
+            mode_dedicated_short: t("mode.dedicated.short"),
             mode_ondemand_short: t("mode.ondemand.short"),
             mode_off_short: t("mode.off.short"),
             mode_effective_ondemand: t("mode.effectiveOnDemand"),
@@ -626,8 +628,8 @@ pub struct ShellUiSnapshot {
     pub air_state: String, // "on" | "ready" | "starting" | "standby" | "off" | "error" | "service_stopped" | "no_adapter"
     pub allow_discoverable: bool,
     pub auto_accept_mode: String, // "off" | "contacts" | "everyone"
-    pub mode: String,             // "concurrent" | "ondemand" | "off"
-    pub effective_mode: String,   // "concurrent" | "ondemand" | "off"
+    pub mode: String,             // "concurrent" | "dedicated" | "ondemand" | "off"
+    pub effective_mode: String,   // "concurrent" | "dedicated" | "ondemand" | "off"
     pub mode_notice: String,
     pub mode_requested: Option<String>,
     pub tray_icon_mode: String, // "auto" | "colour" | "mono"

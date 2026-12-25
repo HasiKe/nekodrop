@@ -66,6 +66,10 @@ pub struct ServiceRadioGate {
     changed: Condvar,
 }
 
+fn is_radio_always_held(mode: Option<&str>) -> bool {
+    matches!(mode, Some("concurrent" | "dedicated"))
+}
+
 impl ServiceRadioGate {
     #[must_use]
     pub fn new() -> Self {
@@ -75,7 +79,7 @@ impl ServiceRadioGate {
     /// Apply a `service_state` payload. Returns `true` if `is_concurrent()` changed.
     pub fn update(&self, msg: &serde_json::Value) -> bool {
         let mut guard = self.state.lock().unwrap();
-        let was_concurrent = guard.effective_mode.as_deref() == Some("concurrent");
+        let was_concurrent = is_radio_always_held(guard.effective_mode.as_deref());
         if let Some(mode) = msg["effectiveMode"]
             .as_str()
             .or_else(|| msg["mode"].as_str())
@@ -88,19 +92,14 @@ impl ServiceRadioGate {
         if let Some(changing) = msg["modeChanging"].as_bool() {
             guard.mode_changing = changing;
         }
-        let now_concurrent = guard.effective_mode.as_deref() == Some("concurrent");
+        let now_concurrent = is_radio_always_held(guard.effective_mode.as_deref());
         self.changed.notify_all();
         was_concurrent != now_concurrent
     }
 
     #[must_use]
     pub fn is_concurrent(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .effective_mode
-            .as_deref()
-            == Some("concurrent")
+        is_radio_always_held(self.state.lock().unwrap().effective_mode.as_deref())
     }
 
     /// Wait until Windows owns the Wi-Fi adapter (`radio == "off"` and `!mode_changing`).
@@ -118,7 +117,7 @@ impl ServiceRadioGate {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
-            if guard.effective_mode.as_deref() == Some("concurrent") {
+            if is_radio_always_held(guard.effective_mode.as_deref()) {
                 return Err("mtav1_concurrent".into());
             }
             let ready = guard.radio.is_none()
@@ -1673,6 +1672,17 @@ mod tests {
             "effectiveMode": "concurrent",
             "radio": "on"
         })));
+        assert_eq!(
+            gate.wait_until_windows_owns_wifi(&cancel, Duration::from_secs(1))
+                .unwrap_err(),
+            "mtav1_concurrent"
+        );
+        // Dedicated mode also holds the Wi-Fi card continuously without handing it back to Windows.
+        assert!(!gate.update(&serde_json::json!({
+            "effectiveMode": "dedicated",
+            "radio": "on"
+        })));
+        assert!(gate.is_concurrent());
         assert_eq!(
             gate.wait_until_windows_owns_wifi(&cancel, Duration::from_secs(1))
                 .unwrap_err(),

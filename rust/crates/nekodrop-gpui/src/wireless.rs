@@ -272,13 +272,20 @@ impl Ui {
         if wifi.is_null() {
             return pane(d.child(center(276., 145., 470., L::t("status.noService"), 14., SUB)),200.);
         }
+        let dedicated = wifi["mode"] == "dedicated";
         if !retained && (wifi["mode"] != "concurrent" || cannot) {
-            let note = if cannot { L::t("wifi.cardNoConcurrent") } else { L::t("wifi.needConcurrent") };
+            let note = if dedicated {
+                L::t("wifi.dedicatedMode")
+            } else if cannot {
+                L::t("wifi.cardNoConcurrent")
+            } else {
+                L::t("wifi.needConcurrent")
+            };
             let lines = wrap(cx, &note, 360., 12.);
             let h = lines.len() as f32 * 17.;
-            let y = if cannot { (150. - h / 2.).max(70.) } else { 186. - 10. - h };
+            let y = if cannot || dedicated { (150. - h / 2.).max(70.) } else { 186. - 10. - h };
             d = d.child(para(96., y, 360., lines, 12., SUB));
-            if !cannot {
+            if !cannot && !dedicated {
                 d = d.child(click(
                     button(116., 186., 320., 32., L::t("wifi.switchMode"), true),
                     939,

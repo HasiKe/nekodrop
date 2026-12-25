@@ -1065,5 +1065,9 @@
   "aid.plusContactKeySaveFailed": "アプリ用パスワードを保存できませんでした",
   "mta.emptyTitle": "共有・リレーモジュールがインストールされていません",
   "mta.emptyHint": "「プラグイン」で OPPO Share、MTA v1、Xiaomi Share、LocalSend、Quick Share、Huawei Share、またはリレーを追加してから、ここで各スイッチをオンにしてください。",
-  "mta.openPlugins": "プラグインを開く"
+  "mta.openPlugins": "プラグインを開く",
+  "mode.dedicated": "AirDrop 専用（Wi-Fi カードを占有）",
+  "mode.dedicated.short": "AirDrop 専用（カード占有）",
+  "mode.dedicated.hint": "Wi-Fi カードを常に nekodrop が占有し、切り替え待ちなしで AirDrop を待機させます。有線 LAN や別のアダプターがある PC 向けです。このカードでの Windows Wi-Fi はオフラインになります。",
+  "wifi.dedicatedMode": "現在「AirDrop 専用」モードのため、このカードは AirDrop 専用で使われています（Wi-Fi 未接続）。このカードで Wi-Fi に接続するには、設定で「同時」または「オンデマンド」に切り替えてください。"
 }
