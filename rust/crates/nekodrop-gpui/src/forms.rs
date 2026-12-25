@@ -12,7 +12,7 @@ pub fn grid(n: f32) -> f32 {
 }
 // GPUI treats each CJK punctuation mark as a possible line start. Move a
 // short preceding phrase with it and measure the same text that we paint.
-const CLOSING: &str = "，。、：；！？）》」』】〕”’";
+const CLOSING: &str = "，。、：；！？）》」』】〕”’»";
 fn adjust_break(line: &str, boundary: usize) -> usize {
     let Some((before, after)) = line.split_at_checked(boundary) else { return boundary };
     // If only one or two characters of the next sentence fit, move the

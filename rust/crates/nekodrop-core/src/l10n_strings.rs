@@ -722,7 +722,7 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("relay.localSendSource", "LocalSend 发件人需要手动确认，无法作为自动中继来源。", "LocalSend senders cannot be used as automatic relay sources."),
     ("relay.needAirDrop", "{0} 需要电脑处于「允许接收」", "{0} needs receiving turned on"),
     ("relay.noTargetTitle", "没找到 {0}", "{0} was not found"),
-    ("set.keepMac", "沿用网卡原有的 MAC 地址", "Keep this PC's MAC address in Concurrent mode"),
+    ("set.keepMac", "沿用网卡原有的 MAC 地址", "Keep this PC's MAC address"),
     ("set.keepMac.short", "保留路由器上的固定 IP 和 MAC 过滤规则。关闭后使用虚拟网卡地址。", "The router keeps seeing this PC's own Wi-Fi address, so DHCP reservations, MAC filters and device names still apply. Off: the nekodrop adapter's own address."),
     ("set.quickRelease", "传输后尽快归还网卡", "Release Wi-Fi card right after transfer (On demand)"),
     ("set.quickRelease.short", "传完约 5 秒后交还 Windows，15 秒内忽略附近设备的蓝牙唤醒。", "On-demand mode only: returns the card to Windows ~5 s after a transfer finishes (ignoring passive BLE wake-ups for 15 s) instead of waiting the default 90 s idle timeout."),

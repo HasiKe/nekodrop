@@ -692,7 +692,7 @@
   "relay.localSendSource": "LocalSend senders cannot be used as automatic relay sources.",
   "relay.needAirDrop": "{0} needs receiving turned on",
   "relay.noTargetTitle": "{0} was not found",
-  "set.keepMac": "Keep this PC's MAC address in Concurrent mode",
+  "set.keepMac": "Keep this PC's MAC address",
   "set.keepMac.short": "The router keeps seeing this PC's own Wi-Fi address, so DHCP reservations, MAC filters and device names still apply. Off: the nekodrop adapter's own address.",
   "set.quickRelease": "Release Wi-Fi card right after transfer (On demand)",
   "set.quickRelease.short": "On-demand mode only: returns the card to Windows ~5 s after a transfer finishes (ignoring passive BLE wake-ups for 15 s) instead of waiting the default 90 s idle timeout.",

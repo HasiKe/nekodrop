@@ -624,7 +624,7 @@
   "relay.localSendSource": "LocalSend 발신자는 자동 중계의 출발지로 사용할 수 없습니다.",
   "relay.needAirDrop": "{0} 수신을 필요로 회전",
   "relay.noTargetTitle": "{0} 찾을 수 없음",
-  "set.keepMac": "이 PC의 MAC 주소를 동등한 모드에서 유지하십시오.",
+  "set.keepMac": "이 PC의 MAC 주소 유지",
   "set.keepMac.short": "라우터는 여전히이 PC의 자신의 Wi-Fi 주소를 볼 수 있으므로 DHCP 예약, MAC 필터 및 장치 이름은 여전히 적용됩니다.",
   "set.quickRelease": "전송 직후 Wi-Fi 카드 출시 (수요에 따라)",
   "set.quickRelease.short": "원하는 모드만: 카드는 전송 종료 후 윈도우 ~5 s로 돌아갑니다 (15 s 동안 패시브 BLE 깨어있는 것을 무시) 대신 기본 90 s idle 시간을 기다립니다.",

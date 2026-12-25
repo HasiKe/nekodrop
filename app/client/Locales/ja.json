@@ -624,7 +624,7 @@
   "relay.localSendSource": "LocalSend の送信元は自動中継の入力に使用できません。",
   "relay.needAirDrop": "{0} 回転する必要がある",
   "relay.noTargetTitle": "{0} 見つかりませんでした。",
-  "set.keepMac": "このPCのMACアドレスをコンカルントモードで保持します。",
+  "set.keepMac": "この PC の MAC アドレスを使う",
   "set.keepMac.short": "ルーターはこのPCの独自のWi-Fiアドレスを見続けているので、DHCP予約、MACフィルター、デバイス名はまだ適用されます。",
   "set.quickRelease": "転送直後にWi-Fiカードをリリースする(要求に応じて)",
   "set.quickRelease.short": "On-demand モードのみ:カードは転送終了後 ~5 s に戻ります(15 s 間の被動的な BLE 目覚めを無視する) デフォルト 90 s idle timeout を待つ代わりに。",

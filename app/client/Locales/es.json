@@ -624,7 +624,7 @@
   "relay.localSendSource": "Los remitentes de LocalSend no pueden ser el origen de un reenvío automático.",
   "relay.needAirDrop": "{0} necesitan recibir en",
   "relay.noTargetTitle": "{0} No se ha encontrado",
-  "set.keepMac": "Mantenga esta dirección MAC del PC en modo Concurrent",
+  "set.keepMac": "Conservar la dirección MAC de este PC",
   "set.keepMac.short": "El router sigue viendo la propia dirección de Wi-Fi de este PC, por lo que las reservas DHCP, los filtros MAC y los nombres de los dispositivos todavía se aplican.",
   "set.quickRelease": "Liberación de tarjetas Wi-Fi inmediatamente después de la transferencia (por solicitud)",
   "set.quickRelease.short": "Sólo en modo de solicitud: devuelve la tarjeta a Windows ~5 s después de una finalización de transferencia (ignorando los despertos BLE pasivos por 15 s) en lugar de esperar el tiempo de 90 s idle.",

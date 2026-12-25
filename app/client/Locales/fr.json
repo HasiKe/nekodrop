@@ -624,7 +624,7 @@
   "relay.localSendSource": "Les expéditeurs LocalSend ne peuvent pas servir de sources de relais automatique.",
   "relay.needAirDrop": "{0} a besoin de recevoir",
   "relay.noTargetTitle": "{0} n'a pas été trouvée",
-  "set.keepMac": "Gardez cette adresse MAC de votre PC en mode concurrentiel",
+  "set.keepMac": "Conserver l’adresse MAC de ce PC",
   "set.keepMac.short": "Le routeur continue de voir l'adresse Wi-Fi propre de ce PC, donc les réservations DHCP, les filtres MAC et les noms des appareils continuent d'appliquer.",
   "set.quickRelease": "Livraison de la carte Wi-Fi immédiatement après le transfert (sur demande)",
   "set.quickRelease.short": "Mode sur demande seulement: retourne la carte à Windows ~5 s après une finition de transfert (ignorant les réveils BLE passifs pendant 15 s) au lieu d'attendre le défaut 90 s idle timeout.",

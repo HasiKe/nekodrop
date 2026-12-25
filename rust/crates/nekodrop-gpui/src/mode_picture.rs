@@ -129,16 +129,16 @@ fn slash(x: f32, y: f32) -> Div {
     )
 }
 
-/// Wi-Fi and AirDrop while idle, 40px wide, for one 32px menu row.
+/// Wi-Fi and AirDrop while idle, 36px wide, for one 32px menu row.
 pub fn badges(x: f32, y: f32, mode: &str) -> Div {
     let all = phases(mode);
     let color = |state| if state == Link::Up { TEAL } else { SUB };
     let (net, air) = (all[0].net.0, all[0].air.0);
-    at(x, y - 10., 40., 20.)
-        .child(icon(10., 10., "\u{e701}", 14., color(net)))
-        .child(radar::mark(30., 10., color(air)))
-        .when(net == Link::Down, |d| d.child(slash(10., 10.)))
-        .when(air == Link::Down, |d| d.child(slash(30., 10.)))
+    at(x, y - 10., 36., 20.)
+        .child(icon(8., 10., "\u{e701}", 14., color(net)))
+        .child(radar::mark(27., 10., color(air)))
+        .when(net == Link::Down, |d| d.child(slash(8., 10.)))
+        .when(air == Link::Down, |d| d.child(slash(27., 10.)))
 }
 
 #[cfg(test)]
