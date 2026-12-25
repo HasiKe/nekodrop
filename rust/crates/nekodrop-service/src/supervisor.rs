@@ -206,8 +206,13 @@ struct SupervisorRuntime {
     scan_at: Option<Instant>,
     scan_backoff_at: Option<Instant>,
     scan_start: Option<Instant>,
-    /// awdl0's missing IPv6 was looked into once since the service started (#504).
-    ipv6_checked: bool,
+    /// Transient awdl0 IPv6 setup failures (e.g. boot-time error 1168 before
+    /// Tcpip6 attaches to Wintun): bounded non-blocking retries with backoff (#504).
+    ipv6_retries: u32,
+    ipv6_retry_at: Option<Instant>,
+    ipv6_in_flight: bool,
+    ipv6_detail: bool,
+    ipv6_publish: bool,
     pending_join: Option<Value>,
     pending_scan: Option<String>,
     scan_count: u8,
@@ -274,7 +279,11 @@ impl SupervisorRuntime {
             scan_at: None,
             scan_backoff_at: None,
             scan_start: None,
-            ipv6_checked: false,
+            ipv6_retries: 0,
+            ipv6_retry_at: None,
+            ipv6_in_flight: false,
+            ipv6_detail: false,
+            ipv6_publish: false,
             pending_join: None,
             pending_scan: None,
             scan_count: 0,
@@ -375,6 +384,12 @@ impl SupervisorInner {
         self.rt.wanted = !self.rt.stopping;
         self.rt.switch = None;
         self.rt.retry_at = None;
+        self.rt.ipv6_retry_at = None;
+        self.rt.ipv6_in_flight = false;
+        if self.rt.stopping {
+            self.rt.ipv6_retries = 0;
+            self.rt.ipv6_detail = false;
+        }
         self.rt.commands.clear();
     }
     fn effective_pin(&self)->i32 {

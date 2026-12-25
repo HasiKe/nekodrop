@@ -21,6 +21,10 @@ pub enum Ipv6 {
 pub fn is_missing(line: &str) -> bool {
     line.contains("cannot configure IPv6 on the adapter (error 1168)")
 }
+/// awdld's announcement that the Wintun host interface (awdl0) is up with IPv6.
+pub fn is_ready(line: &str) -> bool {
+    line.contains("host interface awdl0, index ")
+}
 /// Bit 4 turns IPv6 off on every adapter that is not a tunnel (0x10, 0x11, 0xff).
 fn switched_off(components: u32) -> bool {
     components & 0x10 != 0
@@ -84,6 +88,10 @@ pub fn selftest() {
     ));
     assert!(!is_missing(
         "awdl0 IPv6 GetIpInterfaceEntry: waiting for interface (error 1168, LUID 0x1, ifIndex 83, elapsed 0 ms)"
+    ));
+    assert!(is_ready("14:03:04 INFO : host interface awdl0, index 47"));
+    assert!(!is_ready(
+        "20:28:54 WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)"
     ));
     for (value, off) in [
         (0, false),
