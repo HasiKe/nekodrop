@@ -92,6 +92,8 @@ impl Supervisor {
         let native = fresh && !card::bound_to_proxy(&c);
         if native {
             let data = self.hw.native(&c);
+            let windows_private = concurrent && c.network_interface_id.zip(data.current.as_ref())
+                .is_some_and(|(id, net)| self.hw.native_private(id, net));
             let wired = data.current.is_none() && self.hw.wired();
             {
                 let mut s = self.lock();
@@ -112,6 +114,9 @@ impl Supervisor {
                 }
                 if concurrent {
                     s.rt.known.import_profiles(data.saved);
+                    if let Some(net) = data.current.as_ref().filter(|_| s.rt.user_off || s.rt.manual) {
+                        s.learn_category(net, windows_private);
+                    }
                     if data.current_denied {
                         s.note("Wi-Fi: Windows denied access to the current network (5); enable Location services in Settings > Privacy & security > Location");
                     }
@@ -148,6 +153,7 @@ impl Supervisor {
                                 true,
                                 None,
                             );
+                            s.learn_category(&net, windows_private);
                             if !s.caps.station_on_24ghz && net.channel <= 14 {
                                 s.note(format!(
                                     "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",

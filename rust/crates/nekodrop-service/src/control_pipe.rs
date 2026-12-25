@@ -136,6 +136,9 @@ impl ControlPipeServer {
         on_disconnect: Arc<dyn Fn(u64) + Send + Sync>,
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) {
+        use std::os::windows::io::AsRawHandle;
+        // The read half below keeps this handle alive for every authorization check.
+        let client_pipe = pipe.as_raw_handle() as usize;
         let (rd, mut wr) = tokio::io::split(pipe);
         let queue = Arc::new(ClientQueue::new(256));
         queue.push(initial_snapshot.to_string());
@@ -202,6 +205,12 @@ impl ControlPipeServer {
                                 if val.get("do").and_then(|v| v.as_str()) == Some(service_protocol::commands::LOGS) {
                                     let on = val.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
                                     wants_logs.store(on, std::sync::atomic::Ordering::Relaxed);
+                                    continue;
+                                }
+                                if val["do"] == service_protocol::commands::WIFI_CATEGORY
+                                    && !category_admin(client_pipe)
+                                {
+                                    queue.push(r#"{"event":"wifi-category","ok":false}"#.to_owned());
                                     continue;
                                 }
                                 for reply in on_command(client_id, &val) {
@@ -341,6 +350,40 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn category_rejects_anonymous_pipe_clients() {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        use tokio::time::{timeout, Duration};
+        use windows_sys::Win32::Storage::FileSystem::SECURITY_ANONYMOUS;
+        let name = format!(r"\\.\pipe\nekodrop-rust-test-{}", uuid::Uuid::new_v4());
+        let server = create_secured_pipe(&name, true).unwrap();
+        let client = ClientOptions::new().security_qos_flags(SECURITY_ANONYMOUS)
+            .open(&name).unwrap();
+        server.connect().await.unwrap();
+        let srv = ControlPipeServer::with_path(name);
+        let (_stop, rx) = tokio::sync::watch::channel(false);
+        let serve = srv.serve_client(
+            server, 1, serde_json::json!({}),
+            Arc::new(|_, cmd| {
+                assert_eq!(cmd["do"], "status", "unauthorized command reached the supervisor");
+                vec![serde_json::json!({"event":"state"})]
+            }),
+            Arc::new(|_| {}), rx,
+        );
+        let exchange = async move {
+            let (rd, mut wr) = tokio::io::split(client);
+            let mut lines = BufReader::new(rd).lines();
+            assert_eq!(lines.next_line().await.unwrap().unwrap(), "{}");
+            wr.write_all(b"{\"do\":\"wifi-category\"}\n{\"do\":\"status\"}\n").await.unwrap();
+            let reply: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["event"], "wifi-category");
+            assert_eq!(reply["ok"], false);
+            assert_eq!(lines.next_line().await.unwrap().unwrap(), r#"{"event":"state"}"#);
+        };
+        timeout(Duration::from_secs(5), async { tokio::join!(serve, exchange) }).await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn secured_named_pipe_round_trip() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::windows::named_pipe::ClientOptions;
@@ -421,5 +464,29 @@ mod tests {
         }
         let _ = stop_tx.send(true);
         let _ = srv_task.await;
+    }
+}
+
+// The ordinary control channel accepts interactive users. A network category
+// changes machine-wide firewall policy. Check the token of the actual writer
+// before forwarding this command. No await or allocation while impersonating.
+#[cfg(windows)]
+fn category_admin(pipe: usize) -> bool {
+    use windows_sys::Win32::{Security::*, System::Pipes::ImpersonateNamedPipeClient};
+    let mut sid = [0u32; 17];
+    let mut len = std::mem::size_of_val(&sid) as u32;
+    let mut member = 0;
+    unsafe {
+        if CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(),
+            sid.as_mut_ptr().cast(), &mut len) == 0
+            || ImpersonateNamedPipeClient(pipe as *mut _) == 0
+        {
+            return false;
+        }
+        let ok = CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member);
+        if RevertToSelf() == 0 {
+            std::process::abort();
+        }
+        ok != 0 && member != 0
     }
 }

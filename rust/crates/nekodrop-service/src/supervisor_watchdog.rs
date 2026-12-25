@@ -802,6 +802,9 @@ impl Supervisor {
                 self.hw.command(&cmd)
             }
         }
+        if matches!(work, Some(Work::Launch(_) | Work::Return)) {
+            self.release_category();
+        }
         let result = match work {
             Some(Work::Launch(ch)) => {
                 self.lock().rt.awdl_started = false;
@@ -831,6 +834,7 @@ impl Supervisor {
             }
         }
         self.log_notes();
+        self.refresh_category(now);
         let force_publish = std::mem::take(&mut self.lock().rt.ipv6_publish);
         let snap = self.snapshot();
         if force_publish || snap != before {

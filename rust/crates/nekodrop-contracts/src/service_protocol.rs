@@ -6,6 +6,11 @@ use base64::Engine as _;
 use p256::ecdsa::{signature::Verifier, DerSignature, VerifyingKey};
 use p256::pkcs8::DecodePublicKey;
 
+/// Session-local, per-user instance shared by the GUI and the Clash watcher.
+pub fn clash_watcher_mutex(sid: &str) -> String {
+    format!(r"Local\NekoDrop.FlClashLink.{sid}")
+}
+
 pub const CONTROL_PIPE_NAME: &str = "nekodrop";
 pub const CONTROL_PIPE_PATH: &str = r"\\.\pipe\nekodrop";
 
@@ -42,6 +47,7 @@ pub mod commands {
     pub const WIFI_CONNECT: &str = "wifi-connect";
     pub const WIFI_DISCONNECT: &str = "wifi-disconnect";
     pub const WIFI_FORGET: &str = "wifi-forget";
+    pub const WIFI_CATEGORY: &str = "wifi-category";
     pub const WIFI_AUTO: &str = "wifi-auto";
     pub const LOGS: &str = "logs";
 }

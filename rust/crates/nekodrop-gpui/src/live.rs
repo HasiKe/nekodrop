@@ -1018,6 +1018,11 @@ async fn run(
     // A protocol "ready" event does not imply the desktop restarted (#626).
     // These best-effort lifecycle markers carry no arguments or user data.
     engine_log.enqueue("desktop: runtime started");
+    // Check immediately on startup, then recover an exited watcher without
+    // waiting for the next Windows sign-in or toggling the plugin.
+    let mut check_clash = tokio::time::Instant::now();
+    let mut watcher = nekodrop_win_platform::clash_tun::WatcherRepair::default();
+    let mut watcher_job = tokio::task::JoinSet::new();
     let mut check_receiver = tokio::time::interval(Duration::from_secs(60));
     check_receiver.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut repair: Option<tokio::task::AbortHandle> = None;
@@ -1048,6 +1053,23 @@ async fn run(
     loop {
         let input = tokio::select! {
                  Some(_)=requests.join_next(), if !requests.is_empty()=>continue,
+                 Some(result)=watcher_job.join_next(), if !watcher_job.is_empty()=>{
+                     watcher = result.unwrap_or_default();
+                     check_clash = watcher.next_check(std::time::Instant::now()).into();
+                     continue;
+                 },
+                 _=tokio::time::sleep_until(check_clash), if !updating && !cfg!(test) && watcher_job.is_empty()=>{
+                     let mut repair = std::mem::take(&mut watcher);
+                     let path = module_file.clone();
+                     let setting = settings.clash_link.clone();
+                     watcher_job.spawn_blocking(move || {
+                         if let Some(sid) = nekodrop_win_shell::single_instance::current_user_sid() {
+                             repair.resume_missing_watcher(&path, &setting, &sid);
+                         }
+                         repair
+                     });
+                     continue;
+                 },
                  _=check_receiver.tick(), if settings.xiaomi_share_on=>{
                      // A successful sender sign-in may still lack a receiver certificate.
                      // Registration is rate limited by ensure_receive. Never race a QR login.
@@ -2008,6 +2030,7 @@ async fn run(
         link.set_panel_visible(false).await;
         link.client_quit(Duration::from_millis(750)).await;
     }
+    watcher_job.shutdown().await;
     requests.shutdown().await;
     Arc::try_unwrap(d)
         .map_err(|_| "desktop request still alive")?
