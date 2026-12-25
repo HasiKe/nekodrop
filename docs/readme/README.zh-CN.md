@@ -491,12 +491,6 @@ TX / RX 为竞速榜 AirDrop 同时模式各方向最高累计均速，非峰值
 
 社区友链：[LINUX DO](https://linux.do/)。
 
-## 贡献者
-
-[@ZyphrZero](https://github.com/ZyphrZero) 在 AX201 SoF/HR2 实机上验证了双向 AirDrop、不同带宽和联网模式，见[测试记录](../AX201-SOF.md)。
-
-感谢 [@BaiBaiAi](https://github.com/BaiBaiAi)、[@XXD051030](https://github.com/XXD051030)、[@GGBond-cer](https://github.com/GGBond-cer)、[@DaiJiequn](https://github.com/DaiJiequn)、[@sh17632](https://github.com/sh17632)、[@YiHoooong](https://github.com/YiHoooong)、[@Yanlyn](https://github.com/Yanlyn)、[@lincoo2019](https://github.com/lincoo2019)、[@CarzyBilly](https://github.com/CarzyBilly)、[@Aobing-code](https://github.com/Aobing-code)、[@Futaoj](https://github.com/Futaoj)、[@Benson5650](https://github.com/Benson5650)、[@FaithAluten](https://github.com/FaithAluten)、[@CaoLiang114](https://github.com/CaoLiang114)、[@LiGonghao3](https://github.com/LiGonghao3)、[@Zhanyuanium](https://github.com/Zhanyuanium)、[@fysdm](https://github.com/fysdm)、[@xiaohei2333](https://github.com/xiaohei2333)、[@dddd-zdf](https://github.com/dddd-zdf)、[@xiaoyueRX](https://github.com/xiaoyueRX)、[@GUOLTAI](https://github.com/GUOLTAI)、[@leod86](https://github.com/leod86)、[@jebhi](https://github.com/jebhi)、[@Ptnan7](https://github.com/Ptnan7)、[@pedestrian139](https://github.com/pedestrian139)、[@mitang-tal](https://github.com/mitang-tal)、[@Kaleidoscope-C](https://github.com/Kaleidoscope-C)、[@Valtarean](https://github.com/Valtarean)、[@projecthorizon993](https://github.com/projecthorizon993)、[@luna-kaze](https://github.com/luna-kaze)、[@charleszhang309](https://github.com/charleszhang309)、[@RayrenSX](https://github.com/RayrenSX)、[@konik-yt](https://github.com/konik-yt)、[@mihomoQ](https://github.com/mihomoQ)、[@eitelkeit0708](https://github.com/eitelkeit0708)、[@cute-aaa](https://github.com/cute-aaa)、[@TakeruF](https://github.com/TakeruF)、[@Anira-Dev](https://github.com/Anira-Dev)、[@zero1025](https://github.com/zero1025)、[@Windyskr](https://github.com/Windyskr)、[@Shigz007](https://github.com/Shigz007)、[@puppywang](https://github.com/puppywang)、[@yiming564](https://github.com/yiming564)、[@imReker](https://github.com/imReker)、[@nyako-cake](https://github.com/nyako-cake)、[@J1mmyLau](https://github.com/J1mmyLau)，以及所有提交真机日志和测试反馈的朋友。详细贡献见 [致谢](../CREDITS.zh-CN.md#贡献者)。
-
 界面翻译（繁体中文、日语、韩语、法语、西班牙语、俄语、乌克兰语）在 [Crowdin](https://crowdin.com/project/nekodrop) 上协作，新文案先由 AI 补齐、标为待审核，欢迎熟悉当地用语的朋友直接在网页上校对和改译。
 
 欢迎在 [Issues](../../../../issues) 反馈问题，提交时请附上[诊断报告](../SUPPORT.zh-CN.md#反馈问题诊断报告)。
@@ -529,7 +523,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 - **可选账号、插件与分发渠道边界**：「仅限联系人」等可选登录功能完全由用户自愿启用并在本地直连官方服务，本项目不收集、不存储、不中转任何账号凭据或传输文件；第三方插件、主题以及任何非本仓库 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 或官方主页 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 分发的安装包均由各自发布者独立负责，与本项目无关。
 - **无担保与风险自担**：nekodrop 运行时会通过用户态代理临时接管无线网卡，属于实验性软件，依据 GPL-2.0 按「原样（AS IS）」提供，不提供任何明示或暗示担保。因安装、使用或卸载本软件引发的网络中断、系统异常、数据丢失或兼容性风险均由使用者自行承担。
 
-## GitHub 贡献者
+## 贡献者
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
   <img alt="nekodrop · GitHub 贡献者" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />

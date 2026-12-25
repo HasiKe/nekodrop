@@ -257,12 +257,6 @@
 
 社群友站：[LINUX DO](https://linux.do/)。
 
-## 貢獻者
-
-[@ZyphrZero](https://github.com/ZyphrZero) 在 AX201 SoF/HR2 實機上驗證了雙向 AirDrop、不同頻寬與連線模式，見[測試紀錄](../AX201-SOF.md)。
-
-感謝 [@BaiBaiAi](https://github.com/BaiBaiAi)、[@XXD051030](https://github.com/XXD051030)、[@GGBond-cer](https://github.com/GGBond-cer)、[@DaiJiequn](https://github.com/DaiJiequn)、[@sh17632](https://github.com/sh17632)、[@YiHoooong](https://github.com/YiHoooong)、[@Yanlyn](https://github.com/Yanlyn)、[@lincoo2019](https://github.com/lincoo2019)、[@CarzyBilly](https://github.com/CarzyBilly)、[@Aobing-code](https://github.com/Aobing-code)、[@Futaoj](https://github.com/Futaoj)、[@Benson5650](https://github.com/Benson5650)、[@FaithAluten](https://github.com/FaithAluten)、[@CaoLiang114](https://github.com/CaoLiang114)、[@LiGonghao3](https://github.com/LiGonghao3)、[@Zhanyuanium](https://github.com/Zhanyuanium)、[@fysdm](https://github.com/fysdm)、[@xiaohei2333](https://github.com/xiaohei2333)、[@dddd-zdf](https://github.com/dddd-zdf)、[@xiaoyueRX](https://github.com/xiaoyueRX)、[@GUOLTAI](https://github.com/GUOLTAI)、[@leod86](https://github.com/leod86)、[@jebhi](https://github.com/jebhi)、[@imReker](https://github.com/imReker)、[@mitang-tal](https://github.com/mitang-tal)、[@Kaleidoscope-C](https://github.com/Kaleidoscope-C)、[@Valtarean](https://github.com/Valtarean)、[@projecthorizon993](https://github.com/projecthorizon993)、[@luna-kaze](https://github.com/luna-kaze)、[@charleszhang309](https://github.com/charleszhang309)、[@RayrenSX](https://github.com/RayrenSX)、[@konik-yt](https://github.com/konik-yt)、[@mihomoQ](https://github.com/mihomoQ)、[@eitelkeit0708](https://github.com/eitelkeit0708)、[@cute-aaa](https://github.com/cute-aaa)、[@TakeruF](https://github.com/TakeruF)、[@Anira-Dev](https://github.com/Anira-Dev)、[@zero1025](https://github.com/zero1025)、[@Windyskr](https://github.com/Windyskr)、[@Shigz007](https://github.com/Shigz007)、[@puppywang](https://github.com/puppywang)、[@yiming564](https://github.com/yiming564)、[@Ptnan7](https://github.com/Ptnan7)、[@pedestrian139](https://github.com/pedestrian139)、[@nyako-cake](https://github.com/nyako-cake)、[@J1mmyLau](https://github.com/J1mmyLau)，以及所有提交實機日誌與測試回饋的朋友。詳細貢獻見 [致謝](../CREDITS.zh-CN.md#贡献者)。
-
 介面翻譯（繁體中文、日語、韓語、法語、西班牙語、俄語、烏克蘭語）在 [Crowdin](https://crowdin.com/project/nekodrop) 上協作，新文案先由 AI 補齊並標為待審核，歡迎熟悉在地用語的朋友直接在網頁上校對與改譯。
 
 歡迎在 [Issues](../../../../issues) 回報問題，提交時請附上[診斷報告](../SUPPORT.zh-CN.md#反馈问题诊断报告)。
@@ -285,7 +279,7 @@
 - **可選帳號、外掛與分發管道邊界**：「僅限聯絡人」等可選登入功能完全由使用者自願啟用並在本機直連官方服務，本專案不收集、不儲存、不中轉任何帳號憑據或傳輸檔案；第三方外掛、主題以及任何非本倉庫 [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) 或官方主頁 [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) 分發的安裝包均由各自發布者獨立負責，與本專案無關。
 - **無擔保與風險自擔**：nekodrop 執行時會透過使用者態代理暫時接管無線網卡，屬於實驗性軟體，依據 GPL-2.0 按「原樣（AS IS）」提供，不提供任何明示或暗示擔保。因安裝、使用或解除安裝本軟體引發的網路中斷、系統異常、資料遺失或相容性風險均由使用者自行承擔。
 
-## GitHub 貢獻者
+## 貢獻者
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
   <img alt="nekodrop · GitHub 貢獻者" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />

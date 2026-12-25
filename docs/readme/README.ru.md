@@ -254,12 +254,6 @@
 
 Ссылка на сообщество: [LINUX DO](https://linux.do/).
 
-## Участники
-
-[@ZyphrZero](https://github.com/ZyphrZero) протестировал двусторонний AirDrop, ширину каналов и режимы Wi-Fi на [варианте AX201 SoF/HR2](../AX201-SOF.md).
-
-Спасибо [@BaiBaiAi](https://github.com/BaiBaiAi), [@XXD051030](https://github.com/XXD051030), [@GGBond-cer](https://github.com/GGBond-cer), [@DaiJiequn](https://github.com/DaiJiequn), [@sh17632](https://github.com/sh17632), [@YiHoooong](https://github.com/YiHoooong), [@Yanlyn](https://github.com/Yanlyn), [@lincoo2019](https://github.com/lincoo2019), [@CarzyBilly](https://github.com/CarzyBilly), [@Aobing-code](https://github.com/Aobing-code), [@Futaoj](https://github.com/Futaoj), [@Benson5650](https://github.com/Benson5650), [@FaithAluten](https://github.com/FaithAluten), [@CaoLiang114](https://github.com/CaoLiang114), [@LiGonghao3](https://github.com/LiGonghao3), [@Zhanyuanium](https://github.com/Zhanyuanium), [@fysdm](https://github.com/fysdm), [@xiaohei2333](https://github.com/xiaohei2333), [@dddd-zdf](https://github.com/dddd-zdf), [@xiaoyueRX](https://github.com/xiaoyueRX), [@GUOLTAI](https://github.com/GUOLTAI), [@leod86](https://github.com/leod86), [@jebhi](https://github.com/jebhi), [@imReker](https://github.com/imReker), [@mitang-tal](https://github.com/mitang-tal), [@Kaleidoscope-C](https://github.com/Kaleidoscope-C), [@Valtarean](https://github.com/Valtarean), [@projecthorizon993](https://github.com/projecthorizon993), [@luna-kaze](https://github.com/luna-kaze), [@charleszhang309](https://github.com/charleszhang309), [@RayrenSX](https://github.com/RayrenSX), [@konik-yt](https://github.com/konik-yt), [@mihomoQ](https://github.com/mihomoQ), [@eitelkeit0708](https://github.com/eitelkeit0708), [@cute-aaa](https://github.com/cute-aaa), [@TakeruF](https://github.com/TakeruF), [@Anira-Dev](https://github.com/Anira-Dev), [@zero1025](https://github.com/zero1025), [@Windyskr](https://github.com/Windyskr), [@Shigz007](https://github.com/Shigz007), [@puppywang](https://github.com/puppywang), [@yiming564](https://github.com/yiming564), [@Ptnan7](https://github.com/Ptnan7), [@pedestrian139](https://github.com/pedestrian139), [@nyako-cake](https://github.com/nyako-cake), [@J1mmyLau](https://github.com/J1mmyLau) и всем, кто присылал логи и отзывы с реального железа. См. [Благодарности](../CREDITS.md#contributors).
-
 Переводы интерфейса (традиционный китайский, японский, корейский, французский, испанский, русский, украинский) ведутся на [Crowdin](https://crowdin.com/project/nekodrop). Новые строки сначала переводятся ИИ со статусом «не подтверждено» — носители языка могут вычитать и улучшить их прямо в браузере.
 
 Сообщения об ошибках с [отчётом диагностики](../SUPPORT.md#reporting-a-problem-the-diagnostic-report) приветствуются в [Issues](../../../../issues).
@@ -282,7 +276,7 @@
 - **Опциональные аккаунты, плагины и источники загрузки**: Опциональный вход в аккаунт (например, режим «Только для контактов») включается пользователем добровольно и работает локально напрямую с официальными сервисами; проект не собирает, не хранит и не передаёт учётные данные или файлы. Сторонние плагины, темы и любые сборки вне официальных [GitHub Releases](https://github.com/zheznanohana/nekodrop/releases) и официального сайта [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/) находятся исключительно под ответственностью их авторов и не связаны с проектом.
 - **Отсутствие гарантий**: Во время работы nekodrop временно берёт управление Wi-Fi адаптером через user-mode прокси. Это экспериментальное ПО, предоставляемое «как есть» (AS IS) по лицензии GPL-2.0 без каких-либо гарантий; все риски обрыва сети, сбоев системы или потери данных пользователь несёт самостоятельно.
 
-## Участники проекта на GitHub
+## Участники
 
 <a href="https://github.com/zheznanohana/nekodrop/graphs/contributors">
   <img alt="nekodrop · Участники проекта на GitHub" src="https://contrib.rocks/image?repo=zheznanohana/nekodrop&amp;columns=21&amp;max=500" width="100%" />
