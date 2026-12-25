@@ -5,11 +5,13 @@
 
 //! Windows WinRT BLE Active Scan worker for MTA v1 discovery and v2 deduplication.
 
+use nekodrop_transfer::adverts::AdvertHealth;
 use crate::ble_peripheral::BlePeripheral;
 use crate::crypto::{
-    generate_random_psk, generate_random_ssid, generate_sender_id, BleSecurity, DeviceInfo,
-    P2pInfo, CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
+    generate_random_psk, generate_random_ssid, sender_id, BleSecurity, DeviceInfo, P2pInfo,
+    CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
 };
+use crate::offer_resend::{deliver, OfferResend};
 use crate::protocol::{
     is_v2_adv_service_data, parse_service_data_16, MtaV1Accumulator, MtaV1Sighting, RawBleFrame,
     UUID_CHAR_9896_U128, UUID_CHAR_9897_U128, UUID_CHAR_9954_U128, UUID_SVC_9955_U128,
@@ -642,7 +644,7 @@ fn discover_0x9955_service(
 }
 
 // Retry only discovery while the peer is waking, not authorization/protocol
-// errors, and never repeat a credential write (#633).
+// errors (#633). `OfferResend` decides about writing the credentials again.
 fn retry_unreachable(status: Option<GattCommunicationStatus>, attempt: u8) -> bool {
     attempt < 2 && status == Some(GattCommunicationStatus::Unreachable)
 }
@@ -708,6 +710,7 @@ fn read_device_info_from_char(
 
 /// A single live group per transfer. Never send placeholder credentials or
 /// derive the address from another Wi-Fi Direct virtual interface.
+#[derive(Clone)]
 struct GroupOffer {
     ssid: String,
     psk: String,
@@ -737,7 +740,7 @@ fn build_p2p_payload(
         None => s.to_owned(),
     };
     let p2p_info = P2pInfo {
-        id: Some(generate_sender_id()),
+        id: Some(sender_id()),
         ssid: encode(&group.ssid),
         psk: encode(&group.psk),
         mac: encode(&group.mac),
@@ -887,6 +890,22 @@ impl OpenGattHandles {
         );
         write_p2p_to_char(&self.p2p_char, &p2p_bytes)
     }
+
+    /// False: the phone is acting on the first offer, so it is left alone.
+    fn offer_again(
+        &mut self,
+        group: &GroupOffer,
+        joined: &AtomicBool,
+    ) -> std::result::Result<bool, String> {
+        match read_device_info_from_char(&self.status_char) {
+            Ok(info) => self.peer_info = merge_polled_device_info(&self.peer_info, info),
+            Err(_) => self.reconnect()?,
+        }
+        if self.peer_info.state != 0 || joined.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        self.write_p2p(group).map(|()| true)
+    }
 }
 
 impl Drop for OpenGattHandles {
@@ -906,6 +925,12 @@ enum GattSessionCmd {
     WriteP2p {
         group: GroupOffer,
         reply: mpsc::SyncSender<std::result::Result<(), String>>,
+    },
+    /// Write the same credentials again, without anyone waiting for it.
+    OfferAgain {
+        group: GroupOffer,
+        attempt: u8,
+        joined: Arc<AtomicBool>,
     },
 }
 
@@ -1000,6 +1025,15 @@ impl MtaGattSession {
                             }
                             let _ = reply.send(res);
                         }
+                        GattSessionCmd::OfferAgain { group, attempt, joined } => {
+                            match handles.offer_again(&group, &joined) {
+                                Ok(true) => eprintln!(
+                                    "mtav1: phone has not joined; credentials sent again ({attempt})"
+                                ),
+                                Ok(false) => {}
+                                Err(e) => eprintln!("mtav1: resend {attempt} skipped: {e}"),
+                            }
+                        }
                     }
                 }
             })
@@ -1034,6 +1068,13 @@ impl MtaGattSession {
         reply_rx
             .recv()
             .map_err(|_| "GATT CHAR_P2P write response lost".to_owned())?
+    }
+
+    fn offer_again(&self, group: GroupOffer, attempt: u8, joined: &Arc<AtomicBool>) {
+        if let Some(tx) = &self.cmd_tx {
+            let joined = Arc::clone(joined);
+            let _ = tx.send(GattSessionCmd::OfferAgain { group, attempt, joined });
+        }
     }
 }
 
@@ -1153,7 +1194,6 @@ fn run_send_job(
         return SendOutcome::Failed("no unambiguous active Wi-Fi Direct group".into());
     };
 
-    let sender_id = generate_sender_id();
     let progress_id = id.clone();
     let Some(go_index) = adapter.if_index else {
         return SendOutcome::Failed("Wi-Fi Direct interface unavailable".into());
@@ -1163,7 +1203,7 @@ fn run_send_job(
     *stage = "server";
     let server = match SenderServer::start(
         device_name,
-        sender_id.clone(),
+        sender_id(),
         prepared,
         &adapter.ipv4_addrs,
         Arc::new(move |local| {
@@ -1198,14 +1238,25 @@ fn run_send_job(
         port: server.port,
         freq,
     };
-    if let Err(e) = gatt_session.write_p2p_credentials(offer) {
+    if let Err(e) = gatt_session.write_p2p_credentials(offer.clone()) {
         return SendOutcome::Failed(e);
     }
-    drop(gatt_session);
 
     *stage = "transfer";
     send_event(&id, "asking", json!({"total": total_size}));
-    server.wait_outcome(&cancel, Duration::from_secs(120))
+    // A phone may only remember our id on first contact. Offer the same group
+    // again until it joins, then let go of Bluetooth.
+    let joined = Arc::new(AtomicBool::new(false));
+    deliver(
+        &server,
+        &cancel,
+        Duration::from_secs(120),
+        OfferResend::new(Instant::now()),
+        &joined,
+        || ap.phone_joined(),
+        gatt_session,
+        |gatt, attempt| gatt.offer_again(offer.clone(), attempt, &joined),
+    )
 }
 
 fn emit_peer(
@@ -1324,6 +1375,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
     let (mut looking, mut paused) = (false, false);
     let mut retry = Instant::now();
     let mut periph_retry = Instant::now();
+    let mut advert_health = AdvertHealth::new();
     let mut watcher_check = Instant::now();
 
     loop {
@@ -1359,10 +1411,11 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
 
         let want_peripheral = discoverable && !paused && !radio_gate.is_concurrent();
         if want_peripheral
-            && peripheral.as_ref().is_some_and(BlePeripheral::needs_restart)
-            && now >= periph_retry
+            && peripheral.as_mut().is_some_and(|p| {
+                p.supervise(&mut advert_health, now, rx_busy.load(Ordering::Acquire))
+            })
         {
-            eprintln!("mtav1: BLE peripheral provider aborted; restarting");
+            eprintln!("mtav1: all BLE advertisers stayed aborted; restarting");
             peripheral = None;
             periph_retry = now + Duration::from_secs(2);
         }
@@ -1695,7 +1748,7 @@ mod tests {
             let (bytes, encrypted) = build_p2p_payload(&peer, &offer).unwrap();
             assert_eq!(encrypted, peer.key.is_some());
             let group = crate::ble_peripheral::decode_and_decrypt_p2p(&bytes, &receiver).unwrap();
-            assert_eq!(group.id, Some(generate_sender_id()));
+            assert_eq!(group.id, Some(sender_id()));
             assert_eq!(group.ssid, offer.ssid);
             assert_eq!(group.psk, offer.psk);
             assert_eq!(group.mac, offer.mac);
@@ -1720,3 +1773,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "fake_phone.rs"]
+mod fake_phone;

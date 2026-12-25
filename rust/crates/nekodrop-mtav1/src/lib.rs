@@ -12,6 +12,9 @@ mod ble_peripheral;
 #[cfg(windows)]
 mod bluetooth;
 pub mod crypto;
+mod device_id;
+#[cfg(any(windows, test))]
+mod offer_resend;
 pub mod protocol;
 pub mod selftest;
 pub mod transfer;

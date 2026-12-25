@@ -110,8 +110,12 @@ pub fn parse_advertisement_args(args: &Map<String, Value>) -> Result<ParsedAdver
     if size == 0 {
         return Err("company or service is missing".into());
     }
-    if size > if extended { 200 } else { 28 } {
-        return Err("the advertisement is too long".into());
+    let limit = if extended { 200 } else { 28 };
+    if size > limit {
+        let hint = if extended { "" } else { "; \"extended\": true allows 200" };
+        return Err(format!(
+            "the advertisement is too long: {size} bytes with its header, at most {limit}{hint}"
+        ));
     }
 
     Ok(ParsedAdvertisement {
@@ -1907,7 +1911,10 @@ mod tests {
         let too_long_hex = "aa".repeat(30);
         let too_long: Map<String, Value> =
             serde_json::from_str(&format!(r#"{{"company":100,"data":"{too_long_hex}"}}"#)).unwrap();
-        assert!(parse_advertisement_args(&too_long).is_err());
+        assert_eq!(
+            parse_advertisement_args(&too_long).err().unwrap(),
+            "the advertisement is too long: 34 bytes with its header, at most 28; \"extended\": true allows 200"
+        );
 
         let ext_ok: Map<String, Value> = serde_json::from_str(&format!(
             r#"{{"company":100,"data":"{too_long_hex}","extended":true}}"#

@@ -4600,6 +4600,7 @@ dependencies = [
  "hex",
  "nekodrop-contracts",
  "nekodrop-core",
+ "nekodrop-transfer",
  "serde",
  "serde_json",
  "sha2 0.10.9",

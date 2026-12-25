@@ -5,8 +5,8 @@
 
 //! Windows WinRT BLE GATT Server (`0x9955` / `0x9954` / `0x9953`) and MTA v1 discovery advertisements.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc::SyncSender, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc::SyncSender, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
@@ -20,17 +20,40 @@ use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothError};
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
 
+use nekodrop_transfer::adverts::{AdvertHealth, Recovery, ADVERTISERS};
 use crate::crypto::{
     BleSecurity, DeviceInfo, P2pInfo, CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
 };
 use crate::protocol::{
-    discovery_frames, ADV_SERVICE_UUID, NAME_FRAME_UUID16, SCAN_RESPONSE_UUID16, UUID_CHAR_9954_U128,
-    UUID_SVC_9955_U128,
+    discovery_frames, ADV_SERVICE_UUID, BRAND_FRAME_UUID16, SCAN_RESPONSE_UUID16,
+    UUID_CHAR_9954_U128, UUID_SVC_9955_U128,
 };
 
+/// How long after its last request a phone may still be in the handshake.
+const HANDSHAKE: Duration = Duration::from_secs(15);
+
 struct AdvertisedProvider {
+    label: &'static str,
     provider: GattServiceProvider,
+    params: GattServiceProviderAdvertisingParameters,
     status_token: Option<EventRegistrationToken>,
+}
+
+impl AdvertisedProvider {
+    fn status(&self) -> GattServiceProviderAdvertisementStatus {
+        self.provider
+            .AdvertisementStatus()
+            .unwrap_or(GattServiceProviderAdvertisementStatus::Aborted)
+    }
+
+    /// The same provider again, so a GATT service keeps its characteristics.
+    fn restart(&self) {
+        eprintln!("mtav1: BLE {} stayed aborted; starting it again", self.label);
+        let _ = self.provider.StopAdvertising();
+        if let Err(e) = self.provider.StartAdvertisingWithParameters(&self.params) {
+            eprintln!("mtav1: BLE {} restart: {e}", self.label);
+        }
+    }
 }
 
 impl Drop for AdvertisedProvider {
@@ -44,8 +67,12 @@ impl Drop for AdvertisedProvider {
 
 /// Active WinRT BLE GATT server and MTA v1 discovery advertisements. Stops on [`Drop`].
 pub struct BlePeripheral {
-    _providers: Vec<AdvertisedProvider>,
-    started_at: Instant,
+    providers: [AdvertisedProvider; ADVERTISERS],
+    aborts: Arc<AtomicU32>,
+    last_request: Arc<Mutex<Option<Instant>>>,
+    checked: Instant,
+    seen: ([i32; ADVERTISERS], Instant),
+    logged: Option<[i32; ADVERTISERS]>,
 }
 
 impl BlePeripheral {
@@ -59,52 +86,100 @@ impl BlePeripheral {
 
         let security = Arc::new(BleSecurity::new());
         let (prefix, sr_bytes) = discovery_frames(device_name);
-        let gatt_guard = setup_gatt_server(&security, local_mac, &busy, p2p_tx)?;
+        let aborts = Arc::new(AtomicU32::new(0));
+        let last_request = Arc::new(Mutex::new(None));
+        let gatt_guard =
+            setup_gatt_server(&security, local_mac, &busy, p2p_tx, &last_request, &aborts)?;
 
-        let adv3331 = wrap_provider("0x3331", create_provider("0x3331", ADV_SERVICE_UUID)?);
         let adv3331_params = GattServiceProviderAdvertisingParameters::new()
             .map_err(|e| format!("AdvParams(3331): {e}"))?;
         let _ = adv3331_params.SetIsConnectable(true);
         let _ = adv3331_params.SetIsDiscoverable(true);
-        adv3331
-            .provider
-            .StartAdvertisingWithParameters(&adv3331_params)
-            .map_err(|e| format!("StartAdvertising(3331): {e}"))?;
+        let adv3331 = start_provider(
+            "0x3331",
+            create_provider("0x3331", ADV_SERVICE_UUID)?,
+            adv3331_params,
+            &aborts,
+        )?;
 
         let brand_adv = start_service_data_provider(
-            "0x02FF",
-            bluetooth_base_uuid128(0x02FF),
+            "0x01FF",
+            bluetooth_base_uuid128(BRAND_FRAME_UUID16),
             &prefix,
-            false,
+            &aborts,
         )?;
 
         let sr_adv = start_service_data_provider(
-            "0x0100",
-            bluetooth_base_uuid128(NAME_FRAME_UUID16),
-            &sr_bytes,
-            false,
-        ).or_else(|_| start_service_data_provider(
             "0xFFFF",
             bluetooth_base_uuid128(SCAN_RESPONSE_UUID16),
             &sr_bytes,
-            false,
-        ))?;
+            &aborts,
+        )?;
 
         eprintln!("mtav1: BLE peripheral started");
         Ok(Self {
-            _providers: vec![gatt_guard, adv3331, brand_adv, sr_adv],
-            started_at: Instant::now(),
+            providers: [gatt_guard, adv3331, brand_adv, sr_adv],
+            aborts,
+            last_request,
+            checked: Instant::now(),
+            seen: ([-1; ADVERTISERS], Instant::now()),
+            logged: None,
         })
     }
 
-    pub fn needs_restart(&self) -> bool {
-        if self.started_at.elapsed() < Duration::from_secs(4) {
+    /// Recover advertisers that stay aborted. True: the caller must rebuild all.
+    pub fn supervise(&mut self, health: &mut AdvertHealth, now: Instant, receiving: bool) -> bool {
+        // The caller loops once per received advertisement.
+        if now.saturating_duration_since(self.checked) < Duration::from_millis(500) {
             return false;
         }
-        self._providers.iter().take(2).any(|p| {
-            p.provider.AdvertisementStatus()
-                == Ok(GattServiceProviderAdvertisementStatus::Aborted)
-        })
+        self.checked = now;
+        let status: [_; ADVERTISERS] = std::array::from_fn(|i| self.providers[i].status());
+        self.log_settled(now, status.map(|s| s.0));
+        let in_use = receiving
+            || self.last_request.lock().is_ok_and(|at| {
+                at.is_some_and(|at| now.saturating_duration_since(at) < HANDSHAKE)
+            });
+        let aborted = status.map(|s| s == GattServiceProviderAdvertisementStatus::Aborted);
+        match health.next(now, aborted, in_use) {
+            Recovery::None => false,
+            Recovery::Restart(i) => {
+                self.providers[i].restart();
+                false
+            }
+            Recovery::Rebuild => true,
+        }
+    }
+
+    /// One line per lasting state, not one per event: Windows reshuffles the
+    /// advertisers within milliseconds and used to fill the log with it.
+    fn log_settled(&mut self, now: Instant, status: [i32; ADVERTISERS]) {
+        if self.seen.0 != status {
+            self.seen = (status, now);
+        } else if self.logged != Some(status)
+            && now.saturating_duration_since(self.seen.1) >= Duration::from_secs(3)
+        {
+            self.logged = Some(status);
+            let list = self
+                .providers
+                .iter()
+                .zip(status)
+                .map(|(p, s)| format!("{}={}", p.label, status_name(s)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("mtav1: BLE advertisers {list} aborts={}", self.aborts.load(Ordering::Relaxed));
+        }
+    }
+}
+
+fn status_name(status: i32) -> &'static str {
+    match GattServiceProviderAdvertisementStatus(status) {
+        GattServiceProviderAdvertisementStatus::Created => "created",
+        GattServiceProviderAdvertisementStatus::Stopped => "stopped",
+        GattServiceProviderAdvertisementStatus::Started => "started",
+        GattServiceProviderAdvertisementStatus::Aborted => "aborted",
+        GattServiceProviderAdvertisementStatus::StartedWithoutAllAdvertisementData => "partial",
+        _ => "unknown",
     }
 }
 
@@ -168,55 +243,55 @@ fn create_provider(label: &'static str, uuid: Uuid) -> Result<GattServiceProvide
         .map_err(|e| format!("ServiceProvider({label}): {e}"))
 }
 
-fn wrap_provider(label: &'static str, provider: GattServiceProvider) -> AdvertisedProvider {
+fn start_provider(
+    label: &'static str,
+    provider: GattServiceProvider,
+    params: GattServiceProviderAdvertisingParameters,
+    aborts: &Arc<AtomicU32>,
+) -> Result<AdvertisedProvider, String> {
+    let aborts = Arc::clone(aborts);
     let status_token = provider
         .AdvertisementStatusChanged(&TypedEventHandler::new(
             move |_sender,
                   args: &Option<
                 windows::Devices::Bluetooth::GenericAttributeProfile::GattServiceProviderAdvertisementStatusChangedEventArgs,
             >| {
-                if let Some(args) = args.as_ref() {
-                    if let Ok(status) = args.Status() {
-                        if matches!(
-                            status,
-                            GattServiceProviderAdvertisementStatus::Aborted
-                                | GattServiceProviderAdvertisementStatus::StartedWithoutAllAdvertisementData
-                        ) {
-                            eprintln!(
-                                "mtav1: BLE provider {label} status={status:?} err={:?}",
-                                args.Error().ok()
-                            );
-                        }
-                    }
+                if args.as_ref().and_then(|a| a.Status().ok())
+                    == Some(GattServiceProviderAdvertisementStatus::Aborted)
+                {
+                    aborts.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(())
             },
         ))
         .ok();
-    AdvertisedProvider {
+    let adv = AdvertisedProvider {
+        label,
         provider,
+        params,
         status_token,
-    }
+    };
+    adv.provider
+        .StartAdvertisingWithParameters(&adv.params)
+        .map_err(|e| format!("StartAdvertisingWithParameters({label}): {e}"))?;
+    Ok(adv)
 }
 
 fn start_service_data_provider(
     label: &'static str,
     uuid: Uuid,
     service_data: &[u8],
-    discoverable: bool,
+    aborts: &Arc<AtomicU32>,
 ) -> Result<AdvertisedProvider, String> {
-    let adv = wrap_provider(label, create_provider(label, uuid)?);
+    let provider = create_provider(label, uuid)?;
     let params = GattServiceProviderAdvertisingParameters::new()
         .map_err(|e| format!("AdvParams({label}): {e}"))?;
     let _ = params.SetIsConnectable(true);
-    let _ = params.SetIsDiscoverable(discoverable);
+    let _ = params.SetIsDiscoverable(false);
     params
         .SetServiceData(&write_ibuffer(service_data)?)
         .map_err(|e| format!("SetServiceData({label}): {e}"))?;
-    adv.provider
-        .StartAdvertisingWithParameters(&params)
-        .map_err(|e| format!("StartAdvertisingWithParameters({label}): {e}"))?;
-    Ok(adv)
+    start_provider(label, provider, params, aborts)
 }
 
 fn setup_gatt_server(
@@ -224,6 +299,8 @@ fn setup_gatt_server(
     local_mac: &str,
     busy: &Arc<AtomicBool>,
     p2p_tx: SyncSender<P2pInfo>,
+    last_request: &Arc<Mutex<Option<Instant>>>,
+    aborts: &Arc<AtomicU32>,
 ) -> Result<AdvertisedProvider, String> {
     let gatt_provider = create_provider(
         "0x9955",
@@ -252,9 +329,11 @@ fn setup_gatt_server(
     let sec_read = Arc::clone(security);
     let mac_read = local_mac.to_owned();
     let busy_read = Arc::clone(busy);
+    let read_at = Arc::clone(last_request);
     status_char
         .ReadRequested(&TypedEventHandler::new(
             move |_sender, args: &Option<GattReadRequestedEventArgs>| {
+                note_request(&read_at);
                 handle_status_read(args.as_ref(), &sec_read, &mac_read, &busy_read);
                 Ok(())
             },
@@ -281,25 +360,28 @@ fn setup_gatt_server(
         .map_err(|e| format!("P2P Characteristic(): {e}"))?;
 
     let sec_write = Arc::clone(security);
+    let write_at = Arc::clone(last_request);
     p2p_char
         .WriteRequested(&TypedEventHandler::new(
             move |_sender, args: &Option<GattWriteRequestedEventArgs>| {
+                note_request(&write_at);
                 handle_p2p_write(args.as_ref(), &sec_write, &p2p_tx);
                 Ok(())
             },
         ))
         .map_err(|e| format!("p2p_char.WriteRequested: {e}"))?;
 
-    let guard = wrap_provider("0x9955", gatt_provider);
     let gatt_adv = GattServiceProviderAdvertisingParameters::new()
         .map_err(|e| format!("GattServiceProviderAdvertisingParameters: {e}"))?;
     let _ = gatt_adv.SetIsConnectable(true);
     let _ = gatt_adv.SetIsDiscoverable(false);
-    guard
-        .provider
-        .StartAdvertisingWithParameters(&gatt_adv)
-        .map_err(|e| format!("StartAdvertisingWithParameters(0x9955): {e}"))?;
-    Ok(guard)
+    start_provider("0x9955", gatt_provider, gatt_adv, aborts)
+}
+
+fn note_request(at: &Mutex<Option<Instant>>) {
+    if let Ok(mut at) = at.lock() {
+        *at = Some(Instant::now());
+    }
 }
 
 fn handle_status_read(

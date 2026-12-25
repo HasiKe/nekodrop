@@ -357,12 +357,7 @@ pub fn generate_random_psk() -> String {
         .collect()
 }
 
-/// One v1 identity for the two BLE frames, GATT and WSS, scoped to this process.
-#[must_use]
-pub fn generate_sender_id() -> String {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ID.get_or_init(|| Uuid::new_v4().simple().to_string()[..16].to_owned()).clone()
-}
+pub use crate::device_id::sender_id;
 
 /// Android task identifiers are signed longs, carried as decimal strings.
 #[must_use]
