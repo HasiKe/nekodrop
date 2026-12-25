@@ -352,3 +352,69 @@ fn asked_through_stored_persists_url_and_expires_pending_tokens() {
     assert!(tr.finished() && !tr.radio_activity().0);
     assert_eq!(core.history()[0].url, "https://example.com/ok");
 }
+
+#[cfg(test)]
+#[test]
+fn received_shortcut_sort_preserves_link_and_history_path() {
+    for sort in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let folder = root.join("inbox");
+        std::fs::create_dir_all(folder.join("Others")).unwrap();
+        let core = CoreRuntime::new(
+            nekodrop_core::persistence::AppPaths::new(root, root),
+            vec![],
+        );
+        core.update_settings(&json!({
+            "SaveFolder": folder,
+            "AutoAcceptMode": "off",
+            "AutoCopyReceivedText": false,
+            "SortReceivedFiles": sort,
+            "SortFolderLanguage": "en"
+        }))
+        .unwrap();
+        let mut tr = Transfers::default();
+        tr.set_foreground(true);
+        let event = |data| json!({"protocol":"airdrop","data":data});
+        let name = "example.url";
+        let url = "https://example.com/received";
+        let shortcut = format!("[InternetShortcut]\r\nURL={url}\r\n");
+        let original = folder.join(name);
+        let existing = folder.join("Others").join(name);
+        std::fs::write(&existing, "[InternetShortcut]\r\nURL=https://example.org/old\r\n").unwrap();
+        std::fs::write(&original, &shortcut).unwrap();
+        tr.event(
+            &core,
+            &event(json!({"event":"asked","id":"rx","sender":"Phone","waits":false,"links":1})),
+        )
+        .unwrap();
+        tr.event(
+            &core,
+            &event(json!({"event":"stored","id":"rx","folder":folder,"names":[name]})),
+        )
+        .unwrap();
+        let expected = if sort {
+            assert!(!original.exists());
+            folder.join("Others").join("example (1).url")
+        } else {
+            original
+        };
+        assert_eq!(std::fs::read_to_string(&expected).unwrap(), shortcut);
+        assert_eq!(
+            TransferHistory::try_read_url_file(&existing),
+            "https://example.org/old"
+        );
+        let history = core.history();
+        assert_eq!(history.len(), 1);
+        let item = &history[0];
+        assert_eq!(item.url, url);
+        assert!(item.is_link());
+        assert_eq!(item.paths, vec![expected.to_string_lossy().into_owned()]);
+        assert_eq!(copy_text(&item.paths, &item.url, true).as_deref(), Some(url));
+        let (xml, _, _) = nekodrop_win_shell::toast::build_toast_xml(&payload(
+            item, "offer".into(), folder, LinkPreview::default(),
+        ));
+        assert!(xml.contains("nekodrop:openurl"));
+        assert!(xml.contains("nekodrop:copy"));
+    }
+}

@@ -1032,10 +1032,13 @@ impl Transfers {
                                     || (p.canonicalize().ok().is_some()
                                         && p.canonicalize().ok() == folder.canonicalize().ok())
                             });
-                            if settings.sort_received_files
-                                && top_level
-                                && relay.is_none()
-                                && url.is_empty()
+                            if top_level
+                                && nekodrop_core::receive_sort::should_sort_received(
+                                    settings.sort_received_files,
+                                    !url.is_empty(),
+                                    relay.as_deref(),
+                                    &source,
+                                )
                             {
                                 let paired = pairs.get(&index).copied();
                                 if let Some(movie) = paired {
