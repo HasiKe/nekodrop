@@ -7,13 +7,29 @@ use input::Edit;
 use serde_json::Value;
 use nekodrop_core::l10n::L;
 
+// Retry only the open, within the helper's overall deadline. Never replay a write.
+async fn open_category_pipe(path: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use windows_sys::Win32::{Foundation::ERROR_PIPE_BUSY, Storage::FileSystem::SECURITY_IDENTIFICATION};
+
+    let mut options = ClientOptions::new();
+    options.security_qos_flags(SECURITY_IDENTIFICATION);
+    loop {
+        match options.open(path) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 // One-shot UAC helper. Never accept an adapter ID, network name or command
 // line from the service. The random ticket expires with the connection.
 pub fn apply_category(args: &[String]) -> bool {
     use nekodrop_contracts::service_protocol::{commands::WIFI_CATEGORY, CONTROL_PIPE_PATH};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::windows::named_pipe::ClientOptions;
-    use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+    use std::os::windows::io::AsRawHandle;
     let [_, ticket, mode] = args else { return false };
     let Ok(id) = uuid::Uuid::parse_str(ticket) else { return false };
     if !matches!(mode.as_str(), "auto" | "public" | "private")
@@ -25,8 +41,10 @@ pub fn apply_category(args: &[String]) -> bool {
     };
     rt.block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(6), async {
-            let mut client = ClientOptions::new().security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(CONTROL_PIPE_PATH).ok()?;
+            let mut client = open_category_pipe(CONTROL_PIPE_PATH).await.ok()?;
+            if !nekodrop_contracts::pipe_trust::is_trusted_pipe_server_handle(client.as_raw_handle()) {
+                return None;
+            }
             let request = json!({"do":WIFI_CATEGORY,"ticket":id.to_string(),"mode":mode});
             client.write_all(format!("{request}\n").as_bytes()).await.ok()?;
             let mut lines = BufReader::new(client).lines();
@@ -897,6 +915,23 @@ fn localize_wifi_error(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{example, join, json, title};
+
+    #[tokio::test]
+    async fn category_pipe_retries_busy_but_not_missing() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        use tokio::time::{timeout, Duration};
+        let name = format!(r"\\.\pipe\nekodrop-rust-test-{}", uuid::Uuid::new_v4());
+        assert!(timeout(Duration::from_secs(1), super::open_category_pipe(&name)).await.unwrap().is_err());
+        let first = ServerOptions::new().create(&name).unwrap();
+        let _busy = ClientOptions::new().open(&name).unwrap();
+        first.connect().await.unwrap();
+        let opening = super::open_category_pipe(&name);
+        tokio::pin!(opening);
+        assert!(timeout(Duration::from_millis(20), &mut opening).await.is_err());
+        let _second = ServerOptions::new().create(&name).unwrap();
+        timeout(Duration::from_secs(2), opening).await.unwrap().unwrap();
+    }
+
     #[test]
     fn title_follows_connection() {
         let mut v = example();

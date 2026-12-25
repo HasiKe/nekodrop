@@ -19,6 +19,7 @@ struct Sim {
     native_private: bool,
     categories: Vec<bool>,
     category_resets: u8,
+    reset_failures: u8,
     current: Option<WlanNetwork>,
     silent: bool,
     no_gateway: bool,
@@ -140,6 +141,13 @@ impl HardwareBackend for MockHardwareBackend {
         use crate::network_category::Category;
         let mut sim = self.state();
         sim.categories.push(private);
+        if !private {
+            sim.ops.push("reset-category".into());
+        }
+        if !private && sim.reset_failures > 0 {
+            sim.reset_failures -= 1;
+            return Category::Unavailable;
+        }
         if private && sim.category_resets > 0 {
             sim.category_resets -= 1;
             return Category::Confirming;
@@ -2211,4 +2219,32 @@ fn category_releases_unconfirmed_private_on_disconnect() {
     s.handle_command(1, &json!({"do":"wifi-disconnect"}));
     s.tick(t + sec(2));
     assert_eq!(h.state().categories, vec![true, false]);
+}
+
+#[test]
+fn category_retries_failed_reset_with_a_limit() {
+    for failures in [1, 4, 10] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        h.state().native_private = true;
+        h.state().current = Some(WlanNetwork {
+            ssid: "Home".into(), bssid: "02:11:22:33:44:55".into(),
+            security: "WPA2-Personal".into(), passphrase: Some("password".into()),
+            channel: 36, ..Default::default()
+        });
+        boot(&s, &h, t);
+        h.line("event: wifi connected");
+        s.tick(t + sec(1));
+        h.state().reset_failures = failures;
+        s.handle_command(1, &json!({"do":"wifi-disconnect"}));
+        s.tick(t + sec(2));
+        assert!(s.snapshot()["wifiCategory"].is_null());
+        let attempts = usize::from((failures + 1).min(5));
+        let mut order = vec!["reset-category"; attempts];
+        order.push("release");
+        h.ordered(&order);
+        s.tick(t + sec(3));
+        let mut expected = vec![false; attempts + 1];
+        expected[0] = true;
+        assert_eq!(h.state().categories, expected);
+    }
 }

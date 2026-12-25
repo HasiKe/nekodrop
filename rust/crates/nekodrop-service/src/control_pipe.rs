@@ -351,18 +351,35 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn category_rejects_anonymous_pipe_clients() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::windows::named_pipe::ClientOptions;
-        use std::os::windows::io::AsRawHandle;
+        use tokio::time::{timeout, Duration};
         use windows_sys::Win32::Storage::FileSystem::SECURITY_ANONYMOUS;
         let name = format!(r"\\.\pipe\nekodrop-rust-test-{}", uuid::Uuid::new_v4());
-        let mut server = create_secured_pipe(&name, true).unwrap();
-        let mut client = ClientOptions::new().security_qos_flags(SECURITY_ANONYMOUS)
+        let server = create_secured_pipe(&name, true).unwrap();
+        let client = ClientOptions::new().security_qos_flags(SECURITY_ANONYMOUS)
             .open(&name).unwrap();
         server.connect().await.unwrap();
-        client.write_all(b"x").await.unwrap();
-        server.read_exact(&mut [0]).await.unwrap();
-        assert!(!category_admin(server.as_raw_handle() as usize));
+        let srv = ControlPipeServer::with_path(name);
+        let (_stop, rx) = tokio::sync::watch::channel(false);
+        let serve = srv.serve_client(
+            server, 1, serde_json::json!({}),
+            Arc::new(|_, cmd| {
+                assert_eq!(cmd["do"], "status", "unauthorized command reached the supervisor");
+                vec![serde_json::json!({"event":"state"})]
+            }),
+            Arc::new(|_| {}), rx,
+        );
+        let exchange = async move {
+            let (rd, mut wr) = tokio::io::split(client);
+            let mut lines = BufReader::new(rd).lines();
+            assert_eq!(lines.next_line().await.unwrap().unwrap(), "{}");
+            wr.write_all(b"{\"do\":\"wifi-category\"}\n{\"do\":\"status\"}\n").await.unwrap();
+            let reply: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["event"], "wifi-category");
+            assert_eq!(reply["ok"], false);
+            assert_eq!(lines.next_line().await.unwrap().unwrap(), r#"{"event":"state"}"#);
+        };
+        timeout(Duration::from_secs(5), async { tokio::join!(serve, exchange) }).await.unwrap();
     }
 
     #[cfg(windows)]

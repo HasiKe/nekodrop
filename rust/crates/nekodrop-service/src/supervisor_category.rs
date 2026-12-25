@@ -82,11 +82,19 @@ impl Supervisor {
     // the state lock across a network-list COM call.
     pub(super) fn release_category(&self) {
         let old = std::mem::take(&mut self.lock().rt.category);
-        if let Some(id) = old.promoted {
-            if self.hw.tap_category(id, false) == Category::Unavailable {
-                self.log("Wi-Fi: TAP profile unavailable during category reset");
+        let Some(id) = old.promoted else { return };
+        // Launch and hand_back may release this TAP in the same tick. Retry
+        // here, while we still own it, without keeping the old ticket alive.
+        for delay_ms in [0, 50, 100, 150, 200] {
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            match self.hw.tap_category(id, false) {
+                Category::Public | Category::Managed => return,
+                _ => continue,
             }
         }
+        self.log("Wi-Fi: could not confirm TAP category reset after 5 attempts");
     }
 
     pub(super) fn refresh_category(&self, now: Instant) {
