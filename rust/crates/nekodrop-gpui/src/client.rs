@@ -197,7 +197,7 @@ impl Ui {
         let busy = peer["canCancel"] == true;
         let available = group.is_some() || peer["presence"]!="offline" && peer["forAsk"] != true && peer["stale"] != true && peer["unsupported"] != true;
         press(d.when(available && !busy,|d|d.drag_over::<ExternalPaths>(|s,_,_,_|{
-            s.rounded(px(10.)).bg(rgb(TINT)).border_color(rgb(TEAL))
+            s.shape(Part::Chip, 10.).bg(rgb(TINT)).border_color(rgb(TEAL))
         })), 5000 + i, cx, move |s, _, cx| {
             if busy {
                 s.dispatch(Action::Transfer(
@@ -316,7 +316,7 @@ impl Ui {
         };
         root.child(click(
             div().absolute().left(px(12.)).top(px(y)).w(px(width - 24.))
-                .bg(rgb(0xffeeee)).rounded(px(7.)).occlude()
+                .bg(rgb(0xffeeee)).shape(Part::Chip, 7.).occlude()
                 .child(div().w(px(width - 60.)).m(px(10.)).text_size(px(12.))
                     .line_height(px(16.)).text_color(rgb(RED)).child(message.clone()))
                 .child(icon(width - 40., 17., "\u{e711}", 10., RED)),

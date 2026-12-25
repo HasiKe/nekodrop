@@ -19,6 +19,7 @@ pub struct Profile {
     pub xiaomi_mode: Option<&'static str>,
     pub installed: Value,
     pub shop: shop::Shop,
+    pub art_open: bool,
     pub busy: bool,
     pub message: String,
 }
@@ -102,7 +103,13 @@ impl Ui {
                                 ui.prefs.shop.catalog = v;
                                 error
                             }
-                            "open_themes" => String::new(),
+                            "open_themes" | "theme_export" => String::new(),
+                            "theme_asset" => {
+                                if let Some(id) = v["accent"].as_str() {
+                                    ui.accent = id.to_string();
+                                }
+                                String::new()
+                            }
                             "theme_file"
                             | "import_theme_dialog"
                             | "install_store_theme"
@@ -425,7 +432,7 @@ impl Ui {
         let h = if expanded { 204. + detail } else { 52. };
         d = d.child(forms::surface(top, h)).child(click(
             at(16., top, 520., 52.)
-                .rounded(px(8.))
+                .shape(Part::Chip, 8.)
                 .child(txt(16., 26., 456., L::t("aid.headers"), 13., INK))
                 .child(icon(
                     488.,

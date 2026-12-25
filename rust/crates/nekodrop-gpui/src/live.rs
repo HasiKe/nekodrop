@@ -27,6 +27,7 @@ mod plugins {
 #[cfg(test)]
 mod plugin_tests;
 mod skins;
+mod theme_edit;
 mod renewal;
 
 pub(super) fn plugin_cli(args: &[String]) -> Result<i32, String> {
@@ -135,6 +136,8 @@ impl Desktop {
             | "import_theme_dialog"
             | "remove_custom_theme"
             | "install_store_theme"
+            | "theme_asset"
+            | "theme_export"
             | "open_themes" => self.theme_action(name, args).await,
             "experiment_file"|"experiment_install"|"experiment_remove"=>self.experiment_action(name,args).await,
             "installed" => {

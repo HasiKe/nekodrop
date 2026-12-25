@@ -901,18 +901,6 @@
   app-region: no-drag;
 }
 
-.nd-dlg-head > .nd-stripe {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  display: none;
-}
-
-:root[data-skin-step="true"] .nd-dlg-head > .nd-stripe {
-  display: block;
-}
-
 .nd-dlg-pill {
   display: inline-flex;
   align-items: center;

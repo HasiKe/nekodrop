@@ -1,6 +1,6 @@
 ---
 name: create-theme
-description: Design, port, package, validate, and visually verify a custom or built-in `.nekotheme` theme pack (v1 JSON or v2 ZIP with custom art assets, fonts, window chrome, geometry, and sandboxed `styles.xaml`) for nekodrop. Use when a user wants to create a new theme, mimic another OS/UI style (macOS Liquid Glass, Win98/XP, pixel art, anime/illustration, Catppuccin, Nord, Gruvbox, Cyberpunk), bundle custom art/icons/backgrounds, customize menus or controls, or debug theme contrast and packaging.
+description: Design, port, package, check and look at a custom or built-in `.nekotheme` theme for nekodrop: colours, shapes, pixel corners, icons, pictures, radar, font, motion and layout. Use when a user wants a new theme, wants to mimic another UI style (macOS, Win98/XP, pixel art, anime, Catppuccin, Nord, Gruvbox, cyberpunk), wants their own art or icons in the client, or needs to fix a theme.
 ---
 
 # Create or adapt a theme for nekodrop

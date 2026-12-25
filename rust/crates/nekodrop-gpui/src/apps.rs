@@ -365,7 +365,7 @@ impl Ui {
                         };
                         let x = if kind == "switch" { 8. } else { 40. };
                         let item = at(24., 0., 504., h)
-                            .rounded(px(7.))
+                            .shape(Part::Chip, 7.)
                             .when(on, |d| d.bg(rgb(TINT)))
                             .hover(|d| d.bg(rgb(TINT)))
                             .child(mark)
@@ -403,9 +403,9 @@ impl Ui {
                         g.child(txt(463., y, 56., format!("{pct}%"), 12., TEAL));
                         g.append(
                             15.,
-                            at(32., 0., 488., 4.).rounded_full().bg(rgb(EDGE)).child(
+                            at(32., 0., 488., 4.).shape(Part::Progress, parts::ROUND).bg(rgb(EDGE)).child(
                                 at(0., 0., 4.88 * pct as f32, 4.)
-                                    .rounded_full()
+                                    .shape(Part::Progress, parts::ROUND)
                                     .bg(rgb(TEAL)),
                             ),
                         );

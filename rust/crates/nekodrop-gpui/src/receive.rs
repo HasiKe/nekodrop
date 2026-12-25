@@ -69,11 +69,11 @@ impl Ui {
             2
         };
         let mut root = root.child(click(
-            at(if skin::mac(){96.}else{42.}, header_y + 5.5, 28., 28.).child(radar::mark(
-                14.,
-                14.,
-                if mode == 0 { 0x888888 } else { TEAL },
-            )),
+            at(if skin::mac(){96.}else{42.}, header_y + 5.5, 28., 28.).child(if mode == 0 {
+                radar::mark(14., 14., 0x888888)
+            } else {
+                radar::brand(14., 14.)
+            }),
             71001,
             cx,
             |s, _, _| {
@@ -116,7 +116,7 @@ impl Ui {
             }
             let on = i == mode;
             let mut row = at(12., y, 238., 32.)
-                .rounded(px(6.))
+                .shape(Part::Chip, 6.)
                 .when(!on, |d| d.hover(|s| s.bg(rgb(TINT))))
                 .child(
                     at(8., 10., 12., 12.)
@@ -186,9 +186,9 @@ impl Ui {
         root.child(
             at(12., popup_y, 264., cur_h)
                 .bg(bg)
-                .rounded(px(12.))
                 .border_1()
                 .border_color(edge)
+                .shape(Part::Popup, 12.)
                 .overflow_hidden()
                 .shadow(motion::popup_shadow(p))
                 .when(open, |d| d.occlude())

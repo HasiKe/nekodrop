@@ -177,11 +177,62 @@ pub fn activate(saved: &str) -> bool {
     let index = catalog().index(saved).unwrap_or(AUTO);
     SELECTED.replace(index) != index
 }
+// A theme's font replaces only the automatic choice, never the user's own.
+thread_local! {
+    static THEME: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static WANTED: std::cell::RefCell<Option<(String, Option<Vec<u8>>)>> = const { std::cell::RefCell::new(None) };
+    static LOADED: std::cell::RefCell<Vec<(String, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+pub fn request(font: Option<(String, Option<Vec<u8>>)>) {
+    if font.is_none() {
+        THEME.set(None);
+    }
+    WANTED.set(font);
+}
+/// GPUI can only add fonts, so each bundled file is registered once per run.
+pub fn load_theme(cx: &gpui::App) {
+    let Some((name, bytes)) = WANTED.take() else { return };
+    let key = match &bytes {
+        Some(b) => {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(b))
+        }
+        None => name.clone(),
+    };
+    let known = LOADED.with_borrow(|l| l.iter().find(|(k, _)| *k == key).map(|(_, f)| *f));
+    if let Some(family) = known {
+        THEME.set(Some(family));
+        return;
+    }
+    let text = cx.text_system();
+    let asked = name.split_once('#').map_or(name.as_str(), |(_, family)| family).to_owned();
+    let before = text.all_font_names();
+    let family = match bytes {
+        Some(b) => {
+            if text.add_fonts(vec![b.into()]).is_err() {
+                None
+            } else {
+                let after = text.all_font_names();
+                after.iter().find(|n| n.eq_ignore_ascii_case(&asked))
+                    .or_else(|| after.iter().find(|n| !before.contains(n)))
+                    .cloned()
+            }
+        }
+        None => before.iter().find(|n| n.eq_ignore_ascii_case(&asked)).cloned(),
+    }
+    // GPUI stops on a family it cannot find, so only confirmed names pass.
+    .filter(|n| !n.starts_with('.'));
+    let family = family.map(|f| &*Box::leak(f.into_boxed_str()));
+    if let Some(f) = family {
+        LOADED.with_borrow_mut(|l| l.push((key, f)));
+    }
+    THEME.set(family);
+}
 pub fn ui_face() -> &'static str {
     let c = catalog();
     match c.families.get(SELECTED.get()) {
         Some(family) => family,
-        None => auto_face(c),
+        None => THEME.get().unwrap_or_else(|| auto_face(c)),
     }
 }
 pub fn icon_face() -> &'static str {

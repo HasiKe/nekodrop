@@ -27,7 +27,7 @@ All built-in themes (`app/client/Themes/*.nekotheme` + `*.styles.xaml`) and cust
 | `brandMark` | `"airdrop"` \| `"cat"` | `"airdrop"` / `"cat"` | Built-in vector mark used when `art.brandMark` is not provided. |
 | `shadowScale` | `0..2` | `1.0` / `0.0` | Multiplier for window/card/menu drop shadows. |
 | `dialogAccentBar` | boolean | `true` / `false` | 4 px gradient accent bar at the top of `WarningWindow`/`ConfirmWindow`. |
-| `skinStep` | boolean | `false` / `true` | Shows `SkinOnly` decorative layers (hard bottom steps, top `Stripe`, `Halftone`). |
+| `skinStep` | boolean | `false` / `true` | Shows `SkinOnly` decorative layers (hard bottom steps, `Halftone`). |
 | `framedCards` | boolean | `false` / `true` | Uses `Frame` border on highlighted cards and bolds relay flow labels. |
 | `listRowRadius` | `0..24` | `7.0` / `8.5` | Outer corner radius for list rows (`WifiWindow`). |
 | `accent` | object | system | `{ "system": true }` or `{ "light", "dark", "lightOn", "darkOn" }`. |
@@ -75,7 +75,7 @@ Because `styles.xaml` is merged **after** `Styles.xaml` (and `SkinManga.xaml`), 
 ## 5. Complete semantic color & geometry tokens
 
 * **Surfaces**: `Window`, `WindowOverlay`, `Mica`, `MicaSolid`, `MicaAlt`, `Card`, `CardHover`, `DialogSurface`, `RadarBg`, `DropWell`, `TrayOpenItemBg`, `FloatPillBg`, `FloatCardBg`
-* **Text & lines**: `Text`, `Text2`, `Text3`, `TextSecondary`, `Border`, `BorderStrong`, `CardStroke`, `Divider`, `Frame`, `BubbleFrame`, `GlassHighlight`, `Halftone`, `Stripe`
+* **Text & lines**: `Text`, `Text2`, `Text3`, `TextSecondary`, `Border`, `BorderStrong`, `CardStroke`, `Divider`, `Frame`, `BubbleFrame`, `GlassHighlight`, `Halftone`
 * **States**: `Accent`, `AccentSubtle`, `OnAccent`, `AccentText`, `Success`, `SuccessBg`, `Warn`, `WarnBg`, `Caution`, `Error`, `ErrorBg`, `Critical`, `Declined`, `Failed`, `FailedText`, `Sending`, `SendDisc`, `Asking`, `AskingBg`, `AskDisc`
 * **Dialogs & relay**: `WarnPillBg`, `WarnPillFg`, `WarnIconBg`, `WarnGlyphFill`, `WarnGlyphStroke`, `WarnBadgeFill`, `WarnBadgeGlyph`, `ConfirmPillBg`, `ConfirmPillFg`, `ConfirmTriangleFill`, `ConfirmTriangleStroke`, `ConfirmTriangleGlyph`, `RelayColor1`..`RelayColor4`
 * **Geometry resources**: `CardRadius`, `DialogRadius`, `PopupRadius`, `ButtonRadius`, `InputRadius`, `SegmentRadius`, `MenuItemRadius`, `ButtonBorderThickness`, `ButtonPadding`, `CardPadding`, `SkinOnly`, `SkinLine`, `SkinCardBorder`, `SkinStroke`, `SkinOutline`, `SkinOutlineStroke`, `UiFont`, `IconFont`

@@ -491,7 +491,7 @@ textarea,
   box-shadow: 0 0 0 2px var(--nd-accent);
 }
 
-/* ------------------------------------------------------------------ cards, rules, stripes */
+/* ------------------------------------------------------------------ cards, rules */
 
 .nd-card {
   position: relative;
@@ -573,13 +573,6 @@ textarea,
   width: 1px;
   height: auto;
   align-self: stretch;
-}
-
-/* Comic/ink colour band (Stripe): a colour, gradient or transparent. */
-.nd-stripe {
-  height: 3px;
-  flex: none;
-  background: var(--nd-stripe, transparent);
 }
 
 /* Halftone dot field (Halftone): a radial-gradient pattern or none. */

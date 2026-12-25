@@ -147,7 +147,7 @@ export interface Titlebar {
   closeButton: HTMLButtonElement;
 }
 
-/** The 40 px title bar of a secondary window: glyph + title, close on the right, manga stripe below. */
+/** The 40 px title bar of a secondary window: glyph + title, close on the right. */
 export function titlebar(opts: TitlebarOptions): Titlebar {
   const close = opts.onClose ?? (() => void currentWindowAction('close'));
   const titleText = h('span.nd-win-title-text');
@@ -175,7 +175,7 @@ export function titlebar(opts: TitlebarOptions): Titlebar {
     );
     header.classList.add('has-mac-lights');
   }
-  header.append(cluster, h('span.nd-spacer'), closeButton, h('div.nd-stripe'));
+  header.append(cluster, h('span.nd-spacer'), closeButton);
   if (!opts.macLights) closeButton.classList.remove('nd-win-caption');
   return { el: header, titleText, closeButton };
 }

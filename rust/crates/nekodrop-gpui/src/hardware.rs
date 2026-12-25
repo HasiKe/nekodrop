@@ -388,7 +388,7 @@ impl Ui {
         for (n, (id, name)) in rows.into_iter().enumerate() {
             let active = selected == Some(n);
             let row = at(3., 2. + n as f32 * 30., width - 9., 30.)
-                .rounded(px(5.))
+                .shape(Part::Chip, 5.)
                 .when(active, |v| v.bg(rgb(TINT)))
                 .when(!active, |v| v.hover(|s| s.bg(rgb(TINT))))
                 .child(txt(
@@ -438,7 +438,7 @@ impl Ui {
         .child(
             panel(x, top, width, height, 7., CARD)
                 .occlude()
-                .shadow(motion::popup_shadow(1.))
+                .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
                 .id(("hardware-options", i))
                 .overflow_y_scroll()
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.stop_propagation()))

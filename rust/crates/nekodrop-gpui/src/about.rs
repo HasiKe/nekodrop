@@ -82,6 +82,10 @@ impl Art {
     }
 }
 
+pub(super) fn cat_mark(x: f32, y: f32, w: f32) -> Div {
+    Art::current().logo(x - w / 2., y - w / 2., w, false)
+}
+
 fn cat_tile(color: Rgba) -> Background {
     let mix = |base, a| color.blend(Rgba { a, ..gpui::rgb(base) });
     linear_gradient(

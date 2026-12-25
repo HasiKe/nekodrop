@@ -361,10 +361,10 @@ impl Render for Edit {
             .items_center()
             .overflow_hidden()
             .px(px(12.))
-            .rounded(px(7.))
             .border_1()
             .border_color(rgb(if active { TEAL } else { 0xcecece }))
             .bg(rgb(BG))
+            .shape(Part::Input, 7.)
             .track_focus(&focus)
             .cursor_text()
             .on_mouse_down(

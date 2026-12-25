@@ -81,7 +81,6 @@ export class SendView {
       { 'data-tauri-drag-region': '' },
       h('div.nd-send-brand', { 'data-tauri-drag-region': '' }, mark, cat, this.titleText),
       this.closeButton,
-      h('div.nd-stripe'),
     );
 
     // ---- what is being sent

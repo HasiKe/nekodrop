@@ -257,7 +257,7 @@ impl Render for Form {
         for (i,p) in self.photos.iter().enumerate() {
             d = d.child(click(panel(20.+i as f32*123.,241.,114.,66.,7.,CARD)
                 .child(img(p.clone()).size_full())
-                .child(at(90.,3.,20.,20.).rounded(px(10.)).bg(rgb(CARD)).child(icon(10.,10.,"\u{e8bb}",10.,INK))),
+                .child(at(90.,3.,20.,20.).shape(Part::Chip, 10.).bg(rgb(CARD)).child(icon(10.,10.,"\u{e8bb}",10.,INK))),
                 10+i,cx,move |s,_,cx|{s.photos.remove(i);s.attachments.remove(i);cx.notify();}));
         }
         if self.photos.len()<4 {

@@ -23,6 +23,7 @@ impl Render for BarTip {
             .border_1()
             .border_color(rgb(EDGE))
             .bg(rgb(CARD))
+            .restyle(Part::Popup)
             .text_color(rgb(INK))
             .text_size(px(12.))
             .line_height(px(17.))
@@ -167,7 +168,7 @@ impl Ui {
             9.,
             CARD,
         )
-        .shadow(motion::popup_shadow(1.))
+        .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
         .occlude()
         .child(click(toggle,80999,cx,move|s,_,_|{
             s.plugin_peer=None;

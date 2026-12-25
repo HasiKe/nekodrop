@@ -1326,9 +1326,15 @@ Step 'fetch Wi-Fi firmware matching this PC (SHA-256 verified)' {
     if (Test-Path -LiteralPath $fwCache -PathType Container) {
       $fwArgs += @('--cache', $fwCache)
     }
-    & $engine cli @fwArgs | Out-Host
+    # Windows PowerShell turns native stderr into errors, and the transcript would
+    # miss which address failed and why (#762).
+    $keep = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $said = @(& $engine cli @fwArgs 2>&1 | ForEach-Object { "$_" }) }
+    finally { $ErrorActionPreference = $keep }
+    $said | Out-Host
     if ($LASTEXITCODE -ne 0) {
-      throw "failed to download Wi-Fi firmware for this PC (exit $LASTEXITCODE). Check your internet connection or use an installer built with -BundleFirmware."
+      throw "failed to download Wi-Fi firmware for this PC (exit $LASTEXITCODE). Check your internet connection or proxy and run the installer again. $($said -join ' ')"
     }
   }
 }

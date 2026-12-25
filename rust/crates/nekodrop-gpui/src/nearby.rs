@@ -218,10 +218,11 @@ impl Ui {
                     },
                 );
                 if hover>0. && !waiting {
-                    item=item.child(disc(56.,29.,31.*scale,TINT).opacity(hover));
+                    item=item.child(parts::halo(Part::Avatar,56.,29.,31.*scale,TINT).opacity(hover));
                 }
                 if waiting {
-                    item = item.child(disc(
+                    item = item.child(parts::halo(
+                        Part::Avatar,
                         56.,
                         29.,
                         32.5 * if animated && offer<2.4 { motion::breathe(offer) } else { 0.94 },
@@ -229,23 +230,28 @@ impl Ui {
                     ))
                 }
                 item = item.child(
-                    disc(56., 29., 25. * scale, 0xffffff)
-                        .border(px(if p["state"] == "declined" { 2. } else { 1. }))
-                        .border_color(rgb(if p["state"] == "declined" {
-                            0x707070
+                    parts::badge(
+                        Part::Avatar, 56., 29., 25. * scale, 0xffffff,
+                        if p["state"] == "declined" { 2. } else { 1. },
+                        0xd1d1d1,
+                        if p["state"] == "declined" {
+                            Some(0x707070)
                         } else {
-                            0xd1d1d1
-                        })),
+                            // A themed outline turns green itself; the round one below cannot fit it.
+                            (done && parts::get(Part::Avatar).is_some()).then_some(GREEN)
+                        },
+                    ),
                 );
+                item = item.children(parts::frame_art(56., 29., 31. * scale));
                 if done {
                     let r = 25. * scale;
-                    item = item.child(
+                    item = item.when(parts::get(Part::Avatar).is_none(), |item| item.child(
                         at(56. - r, 29. - r, 2. * r, 2. * r)
                             .rounded_full()
                             .border(px(2.))
                             .border_color(rgb(GREEN))
                             .opacity(0.4 + 0.6 * (t / 0.16).min(1.)),
-                    );
+                    ));
                     if t < 0.24 {
                         item = item.child(arc(56., 29., 22.5 * scale, 1.).opacity(1. - t / 0.24));
                     }
@@ -302,9 +308,9 @@ impl Ui {
                     frame.a *= surface;
                     let bubble = at(left, top, bw, bh)
                         .bg(bg)
-                        .rounded(px(10. * k))
                         .border_1()
                         .border_color(frame)
+                        .shape(Part::Popup, 10. * k)
                         .shadow(motion::popup_shadow(alpha))
                         .child(
                             div()
@@ -371,7 +377,7 @@ impl Ui {
                     .border_color(rgb(if waiting { TEAL } else { EDGE }))
                     .opacity(if unsupported && !incoming && !busy { 0.75 * enter } else { enter });
                 if hover>0. && !waiting && !unsupported {
-                    row=row.child(at(0.,0.,width-2.,height-2.).rounded(px(7.)).bg(rgb(TINT)).opacity(hover*0.6));
+                    row=row.child(at(0.,0.,width-2.,height-2.).shape(Part::Chip, 7.).bg(rgb(TINT)).opacity(hover*0.6));
                 }
                 let a = if grid { width / 2. } else { 30. };
                 let avatar_y = if grid {
@@ -380,7 +386,7 @@ impl Ui {
                     height * 0.5 - 1.
                 };
                 row = row
-                    .child(disc(a, avatar_y, 18.*(0.9+0.1*enter), if unsupported { BG } else { TINT }))
+                    .child(parts::halo(Part::Avatar, a, avatar_y, 18.*(0.9+0.1*enter), if unsupported { BG } else { TINT }))
                     .child(icon(a, avatar_y, glyph, 15.*(0.9+0.1*enter), if unsupported { SUB } else { TEAL }));
                 if grid {
                     let name_y = avatar_y + if height < 136. { 30. } else { 33. };
@@ -396,7 +402,7 @@ impl Ui {
                     let mut title=at(60.,title_y,width-184.,22.).flex().items_center().gap(px(5.)).overflow_hidden();
                     if pinned {title=title.child(div().font_family(icon_face()).child(label("\u{e735}",11.,TEAL)));}
                     title=title.child(label(name,13.,INK).font_weight(FontWeight::SEMIBOLD).truncate());
-                    if pinned {title=title.child(div().flex_none().px(px(5.)).rounded(px(4.)).bg(rgb(TINT)).child(label(nekodrop_core::l10n::L::t("def.badge"),10.,TEAL)));}
+                    if pinned {title=title.child(div().flex_none().px(px(5.)).shape(Part::Chip, 4.).bg(rgb(TINT)).child(label(nekodrop_core::l10n::L::t("def.badge"),10.,TEAL)));}
                     row = row
                         .child(title)
                         .child(numeric(txt(
@@ -433,8 +439,8 @@ impl Ui {
                     row = row.child(
                         at(if grid { a - bar_w * 0.5 } else { width - 110. }, by + 10., bar_w, 6.)
                             .bg(rgb(EDGE))
-                            .rounded_full()
-                            .child(at(0., 0., bar_w * progress, 6.).rounded_full().bg(rgb(TEAL))),
+                            .shape(Part::Progress, parts::ROUND)
+                            .child(at(0., 0., bar_w * progress, 6.).shape(Part::Progress, parts::ROUND).bg(rgb(TEAL))),
                     )
                 } else if done {
                     row = row.child(icon(if grid { a } else { width - 36. },
