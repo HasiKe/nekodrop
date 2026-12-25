@@ -53,6 +53,7 @@ pub struct WifiDirectAp {
     listener: Option<WiFiDirectConnectionListener>,
     conn_token: Option<EventRegistrationToken>,
     accepted_peers: Arc<Mutex<Vec<WiFiDirectDevice>>>,
+    joined: Arc<AtomicBool>,
     owned_interface: Option<(u32, String)>,
     pub ssid: String,
     pub psk: String,
@@ -106,7 +107,8 @@ impl WifiDirectAp {
 
     pub fn start(ssid: &str, psk: &str) -> Result<Self, String> {
         let accepted_peers: Arc<Mutex<Vec<WiFiDirectDevice>>> = Arc::new(Mutex::new(Vec::new()));
-        let (listener, conn_token) = create_connection_listener(&accepted_peers);
+        let joined = Arc::new(AtomicBool::new(false));
+        let (listener, conn_token) = create_connection_listener(&accepted_peers, &joined);
 
         let publisher = WiFiDirectAdvertisementPublisher::new()
             .map_err(|e| format!("WiFiDirectAdvertisementPublisher::new: {e}"))?;
@@ -148,12 +150,18 @@ impl WifiDirectAp {
             listener,
             conn_token,
             accepted_peers,
+            joined,
             owned_interface: None,
             ssid: ssid.to_owned(),
             psk: psk.to_owned(),
         };
         ap.wait_until_started(&signal)?;
         Ok(ap)
+    }
+
+    /// A phone has authenticated to the group with the transfer's password.
+    pub fn phone_joined(&self) -> bool {
+        self.joined.load(Ordering::Acquire)
     }
 
     pub fn remember_interface(&mut self, index: u32, mac: &str) {
@@ -236,13 +244,18 @@ fn configure_advertisement(
 
 fn create_connection_listener(
     accepted_peers: &Arc<Mutex<Vec<WiFiDirectDevice>>>,
+    joined: &Arc<AtomicBool>,
 ) -> (Option<WiFiDirectConnectionListener>, Option<EventRegistrationToken>) {
     let Ok(listener) = WiFiDirectConnectionListener::new() else {
         return (None, None);
     };
     let peers_ref = Arc::clone(accepted_peers);
+    let joined = Arc::clone(joined);
     match listener.ConnectionRequested(&TypedEventHandler::new(move |_sender, args| {
         if let Some(args) = <Option<WiFiDirectConnectionRequestedEventArgs>>::as_ref(args) {
+                if !joined.swap(true, Ordering::AcqRel) {
+                    eprintln!("mtav1: phone joined the Wi-Fi Direct group");
+                }
                 if let Ok(req) = args.GetConnectionRequest() {
                     if let Ok(dev_info) = req.DeviceInformation() {
                         let peers_clone = Arc::clone(&peers_ref);

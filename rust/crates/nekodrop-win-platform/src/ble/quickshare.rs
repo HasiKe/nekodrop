@@ -6,6 +6,7 @@
 
 use crate::ble::{format_mac, parse_mac};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use nekodrop_transfer::adverts::QuickShareAdverts;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -305,6 +306,7 @@ struct ConfigState {
     discoverable: bool,
     looking: bool,
     radio_yield: bool,
+    shared_air: bool,
     disposed: bool,
     device_name: String,
     endpoint_id: Option<[u8; 4]>,
@@ -387,6 +389,16 @@ impl QuickShareBleHandle {
         if !st.disposed && st.radio_yield != yield_radio {
             st.radio_yield = yield_radio;
             self.notify_radio.notify_one();
+        }
+    }
+
+    /// MTA advertises next to us. An aborted GATT advert is then retried with
+    /// back-off, since each retry makes Windows interrupt the MTA adverts (#735).
+    /// Without MTA the retry stays at every tick.
+    pub fn set_shared_air(&self, shared: bool) {
+        let mut st = self.state.lock().unwrap();
+        if !st.disposed {
+            st.shared_air = shared;
         }
     }
 
@@ -854,6 +866,7 @@ mod win {
         let handles = Arc::new(Mutex::new(RadioHandles::default()));
         let gatt_cooldowns = Arc::new(Mutex::new(HashMap::<String, Instant>::new()));
         let gatt_inflight = Arc::new(Mutex::new(HashSet::<u32>::new()));
+        let advert_gate = Arc::new(Mutex::new(QuickShareAdverts::default()));
         let gatt_sem = Arc::new(tokio::sync::Semaphore::new(2));
         let rt_handle = tokio::runtime::Handle::current();
 
@@ -875,9 +888,11 @@ mod win {
                     st.adv_version,
                     st.endpoint_id,
                     st.device_name.clone(),
+                    st.shared_air,
                 )
             };
-            let (ready, disc_flag, look_flag, yield_flag, version, endpoint_id, name) = snapshot;
+            let (ready, disc_flag, look_flag, yield_flag, version, endpoint_id, name, shared_air) =
+                snapshot;
             let discoverable = ready && disc_flag;
             let want_gatt = discoverable && !yield_flag;
             let want_scan = ready && !yield_flag && look_flag;
@@ -908,6 +923,7 @@ mod win {
             let log_c = log.clone();
             let gatt_cd = gatt_cooldowns.clone();
             let gatt_inf = gatt_inflight.clone();
+            let gate_c = advert_gate.clone();
             let gatt_s = gatt_sem.clone();
             let stopped_c = stopped.clone();
             let rt_c = rt_handle.clone();
@@ -1096,7 +1112,13 @@ mod win {
                                 || s == BluetoothLEAdvertisementPublisherStatus::Waiting
                         },
                     );
-                    if !active {
+                    let down = h.fast_init_pub.is_none();
+                    if gate_c.lock().unwrap().fast_init.start_now(
+                        Instant::now(),
+                        shared_air,
+                        down,
+                        !down && !active,
+                    ) {
                         h.stop_fast_init();
                         h.fast_init_pub = start_service_data_publisher(
                             0xFE2C,
@@ -1245,7 +1267,13 @@ mod win {
                                         s == BluetoothLEAdvertisementPublisherStatus::Started
                                             || s == BluetoothLEAdvertisementPublisherStatus::Waiting
                                     });
-                                if !ext_active {
+                                let down = h.ext_adv_pub.is_none();
+                                if gate_c.lock().unwrap().extended.start_now(
+                                    Instant::now(),
+                                    shared_air,
+                                    down,
+                                    !down && !ext_active,
+                                ) {
                                     if let Some(p) = h.ext_adv_pub.take() {
                                         let _ = p.Stop();
                                     }
@@ -1298,11 +1326,16 @@ mod win {
                             == Some(BluetoothLEAdvertisementPublisherStatus::Started);
                         if let Some(gatt) = h.gatt.as_ref() {
                             if let Ok(st) = gatt.AdvertisementStatus() {
-                                if st == GattServiceProviderAdvertisementStatus::Created
-                                    || st == GattServiceProviderAdvertisementStatus::Stopped
-                                    || st == GattServiceProviderAdvertisementStatus::Aborted
-                                {
-                                    if st == GattServiceProviderAdvertisementStatus::Aborted {
+                                let aborted = st == GattServiceProviderAdvertisementStatus::Aborted;
+                                let down = st == GattServiceProviderAdvertisementStatus::Created
+                                    || st == GattServiceProviderAdvertisementStatus::Stopped;
+                                if gate_c.lock().unwrap().gatt.start_now(
+                                    Instant::now(),
+                                    shared_air,
+                                    down,
+                                    aborted,
+                                ) {
+                                    if aborted {
                                         let _ = gatt.StopAdvertising();
                                     }
                                     if let Ok(p) = GattServiceProviderAdvertisingParameters::new() {

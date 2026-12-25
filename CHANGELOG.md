@@ -6,6 +6,26 @@
 
 ---
 
+## v3.6.9 (Preview / 预览版)
+
+### 中文
+
+- **联网方式改为图示**（#749）：四种模式改用直白的名字，并画出电脑、网络和手机的连接状态：「上网和 AirDrop 同时用」「传文件时才开 AirDrop」「只用 AirDrop」「关闭 AirDrop」。设置页、托盘面板、托盘菜单和全部语言同步更新，原来的选择保持不变。
+- **互传联盟 v1**（#735、#750）：电脑发文件时，手机没有连上就会自动重发连接信息；重启 nekodrop 后，手机仍能认出同一台电脑。修复荣耀手机上电脑名称显示为乱码的问题。同时开启快速共享或 OPPO 互传时，减少蓝牙广播互相打断。请在「传文件时才开 AirDrop」模式下使用。
+- **Intel BE200**（#744、#751）：改进「同时用」模式下发送大文件中途掉速、网页打开很慢的问题。其他网卡不受影响。
+- **小米互传**（#746）：自动优先使用 Wi-Fi，网卡接管或归还后自动跟随，没有 Wi-Fi 时再用有线网络。以前手动填过 `XiaomiInterface` 的，删掉该项即可改为自动。感谢 [@bighamx](https://github.com/bighamx)。
+- **接收文件归类**（#747）：开启按类型分类后，收到的 `.url` 和 `.webloc` 网页快捷方式会放进「其他」文件夹。感谢 [@Shigz007](https://github.com/Shigz007)。
+
+### English
+
+- **Pictures for the Wi-Fi modes** (#749): The four modes have plain names and a picture of what stays connected: Wi-Fi and AirDrop together, AirDrop only when sharing, AirDrop only, and AirDrop off. Settings, the quick panel, the tray menu and all languages are updated. Your current choice is kept.
+- **MTA v1** (#735, #750): When the phone has not joined, the PC offers the connection details again, and phones recognize the same PC after nekodrop restarts. Fixed the garbled PC name on Honor phones. Bluetooth adverts interrupt each other less when Quick Share or OPPO Share is also on. Use it with "AirDrop only when sharing".
+- **Intel BE200** (#744, #751): Improves large sends that slowed down partway, and slow web pages during them, with Wi-Fi and AirDrop together. Other cards are unchanged.
+- **Xiaomi Share** (#746): Prefers Wi-Fi automatically and follows it when the card is taken over or handed back, then falls back to Ethernet. If you set `XiaomiInterface` by hand, remove it to use automatic selection. Thanks to [@bighamx](https://github.com/bighamx).
+- **Sorting received files** (#747): With sorting on, received `.url` and `.webloc` web shortcuts now go to the Others folder. Thanks to [@Shigz007](https://github.com/Shigz007).
+
+---
+
 ## v3.6.8 (Preview / 预览版)
 
 ### 中文

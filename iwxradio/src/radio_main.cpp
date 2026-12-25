@@ -758,11 +758,13 @@ int main(int argc, char **argv) {
      * off the AWDL channel during a transfer (Concurrent mode drops to KB/s). */
     const bool pm_yield = late_card || ma;
     const bool yield_capable = ax203 || pm_yield;
-    bool vht_1ss = false, wh = false, be201_interactive = false;
+    bool vht_1ss = false, wh = false, be201_interactive = false, be200_shared = false;
     if constexpr (std::is_same_v<Dev, IwxDevice>) {
       vht_1ss = dev.vht_single_stream();
       be201_interactive = dev.card().be201_interactive_yield && !opt.sta_yield_hold;
       wh = dev.card().wh; /* BE211 retry and PM yield policy is independent of NSS. */
+      /* BE200 beside a Wi-Fi station only: On-Demand has nothing to share. */
+      be200_shared = dev.card().be200_shared_tx && sta && opt.sta_yield && !opt.sta_yield_hold;
     }
     /* Ma keeps Block Ack: declined, the iPhone sent no data frame at all
      * (hardware, 7E40, 2026-12-01). */
@@ -1406,6 +1408,7 @@ int main(int argc, char **argv) {
       log_line(!opt.sta_yield        ? "station pause for AWDL transfers: off"
                : opt.sta_yield_hold ? "station pause for AWDL transfers: on, held until AWDL is idle for 30 s"
                : wh                 ? "station pause for AWDL transfers: on, 4.5 s AWDL bursts, or a third of the air in 200 ms windows while the access point is in use (BE211 concurrent)"
+               : be200_shared       ? "station pause for AWDL transfers: on, 4.5 s AWDL bursts; while sending, a third of the air in 200 ms windows if the access point is in use (BE200 concurrent)"
                                     : "station pause for AWDL transfers: on");
     if (decline_ba)
       log_line("Block Ack: peers' receive sessions declined (status 37); they send unaggregated");
@@ -1985,7 +1988,7 @@ int main(int argc, char **argv) {
              * whole negotiation (2026-12-14: 20 asks, 0 answers while the
              * station was being paused/resumed). A 60 s penalty leaves that
              * transfer in the ~3 MB/s single-frame queue for a minute. */
-            cooldown(agg.peer, t + (wh ? 10000000ull : awdl::kBaTxFailBackoffUS));
+            cooldown(agg.peer, t + awdl::ba_tx_backoff_us(wh || be200_shared));
             char detail[128];
             std::snprintf(detail, sizeof(detail),
                           "no ADDBA answer after %u asks; falling back to single-frame queue", agg.asks);
@@ -2033,6 +2036,9 @@ int main(int argc, char **argv) {
         }
         if (agg.step == Agg::Agreed) {
           const auto &a = dev.agg_stats();
+          /* The BE200 keeps its session, so the idle end below never forgives
+           * earlier stalls: a session that gets Block Acks does (#744). */
+          if (be200_shared && a.notifs != agg.agree_notifs) agg.stalls = agg.wh_stalls = 0;
           /* Pause the peer's queue while its schedule has it away (upstream's
            * awdlCoexBaPauseStep): only while aggregate frames move or wait. */
           const bool moving = agg.peer_bulk.note(t, static_cast<uint32_t>(dev.agg_stats().frames)) || agg.bulk.bulk ||
@@ -2066,7 +2072,11 @@ int main(int argc, char **argv) {
           bool agg_sent = false;
           std::vector<uint8_t> qos;
           const TxRate agg_r = data_rate();
-          while (agg.step == Agg::Agreed && !agg.wait.empty() && !agg.pause.paused && !draining &&
+          /* The station is on its access point's channel for this visit: A-MPDUs
+           * sent now go unanswered, cost the firmware its rate and can end the
+           * session. They wait here, as `uq` does for single frames (#744). */
+          const bool visit_hold = be200_shared && yield.visiting(t);
+          while (agg.step == Agg::Agreed && !agg.wait.empty() && !agg.pause.paused && !draining && !visit_hold &&
                  dev.agg_queued() < agg_cap) {
             if (!awdl::build_qos_data(agg.wait.front().data(), agg.wait.front().size(), 0, dev.agg_seq(), qos)) {
               uq.push_back({std::move(agg.wait.front()), TxRate{}, true});
@@ -2114,7 +2124,7 @@ int main(int argc, char **argv) {
                 demand.acked(agg.peer);
                 stop("late Block Ack on the kept session, preserving peer rate mode", true);
               } else {
-                cooldown(agg.peer, t + awdl::kBaTxFailBackoffUS);
+                cooldown(agg.peer, t + awdl::ba_tx_backoff_us(be200_shared));
                 stop(detail, be201_tx);
               }
               end_agreement();
@@ -2147,7 +2157,7 @@ int main(int argc, char **argv) {
                 cooldown(agg.peer, t + awdl::kBaTxFailBackoffUS);
                 stop(detail, true);
               }
-            } else if (wh) {
+            } else if (wh || be200_shared) {
               /* BE211 in Concurrent mode agrees to Block Ack but can still
                * send every A-MPDU entry as a single MPDU (2026-12-14: 128
                * frames, 0 Block Acks while the station shares the radio).
@@ -2191,7 +2201,7 @@ int main(int argc, char **argv) {
           }
           const bool eligible = sta->state() == WifiStation::State::Running && sp.channel &&
                                 sp.channel != dev.channel() && (!sp.he || pm_yield);
-          const bool hold_for_ba = wh && agg.on && agg.step == Agg::Asking;
+          const bool hold_for_ba = (wh || be200_shared) && agg.on && agg.step == Agg::Asking;
           /* BE211: whoever uses the air decides how much of it AWDL gets. The
            * station's own byte counts are the signal, in both directions --
            * bytes from the AP (a page arriving) and bytes Windows handed us (a
@@ -2202,11 +2212,15 @@ int main(int argc, char **argv) {
           // #695: sustained small outbound packets (e.g. remote input)
           // must not sit in the FM queue for the entire 4.5 s pause.
           // Do not let background multicast RX shorten BE201 bursts.
-          if (wh || be201_interactive) {
-            const bool down = wh && ap_watch.tick(t, sta->rx_bytes());
-            interactive = wh ? click_watch.tick(t, sta->tx_offered_bytes())
-                             : input_watch.tick(t, input_frames);
-            ap_busy = down || interactive;
+          // BE200 shares the air this way only while we send (#744): receiving
+          // keeps the 4.5 s bursts it was measured with (#439).
+          const bool ap_share = wh || be200_shared;
+          if (ap_share || be201_interactive) {
+            const bool down = ap_share && ap_watch.tick(t, sta->rx_bytes());
+            interactive = ap_share ? click_watch.tick(t, sta->tx_offered_bytes())
+                                   : input_watch.tick(t, input_frames);
+            if (be200_shared && !agg.bulk.bulk) interactive = false;
+            ap_busy = (down && (!be200_shared || agg.bulk.bulk)) || interactive;
             if (ap_busy != ap_busy_logged) {
               ap_busy_logged = ap_busy;
               if (!ap_busy)
@@ -2227,7 +2241,7 @@ int main(int argc, char **argv) {
           yield.max_pause_us = hold_for_ba ? 15000000ull
                              : ap_busy     ? busy_pause
                                            : yield_max_base;
-          if (wh || be201_interactive) {
+          if (ap_share || be201_interactive) {
             yield.visit_us = ap_busy ? sta_yield::kApBusyVisitUS : 500000ull;
             yield.min_back_us = ap_busy ? sta_yield::kApBusyVisitUS : 500000ull;
           }

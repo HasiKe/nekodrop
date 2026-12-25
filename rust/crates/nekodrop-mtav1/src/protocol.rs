@@ -28,22 +28,30 @@ pub const UUID_CHAR_9954_U128: u128 = 0x00009954_0000_1000_8000_00805f9b34fb;
 pub const ADV_SERVICE_UUID: Uuid = Uuid::from_u128(UUID_ADV_3331_U128);
 pub const ADV_SERVICE_UUID_ALT: Uuid = Uuid::from_u128(UUID_ADV_3331_ALT_U128);
 
-/// MTA-rs / Meizu name frame, and the older CatShare variant.
-pub const NAME_FRAME_UUID16: u16 = 0x0100;
+/// Our brand frame, as CatShare sends it: 5 GHz capable, no vendor claimed.
+pub const BRAND_FRAME_UUID16: u16 = 0x01FF;
+/// CatShare and Xiaomi name frame.
 pub const SCAN_RESPONSE_UUID16: u16 = 0xFFFF;
 /// Minimum length of the `0xFFFF` scan-response payload (`[0..8]` reserved, `[8..10]` ID, `[10..]` name, `[last]` flags).
 pub const SCAN_RESPONSE_MIN_LEN: usize = 11;
 /// Standard `0xFFFF` scan-response payload length defined by MTA.
 pub const SCAN_RESPONSE_LEN: usize = 27;
 
-/// MTA-rs (#739): the two frames carry 6 + 10 ASCII hex digits of the same ID
-/// that goes into P2pInfo and sendRequest. Keep the reserved byte at 25 zero.
+/// The brand frame and the name frame, in the CatShare layout: both carry the
+/// first two bytes of the sender id, padded with zeros.
+///
+/// v3.6.8 sent the Meizu layout instead (UUID `0x0100`, ten id digits before the
+/// name). Honor then listed the PC under two garbage characters, after showing
+/// its name correctly with this layout in v3.6.7 (#735). Meizu receivers read
+/// only bytes 10..25, which are the same in both.
 pub fn discovery_frames(name: &str) -> ([u8; 6], [u8; SCAN_RESPONSE_LEN]) {
-    let id = crate::crypto::generate_sender_id();
+    let id = crate::crypto::sender_id();
+    let mut code = [0; 2];
+    hex::decode_to_slice(&id[..4], &mut code).expect("the sender id is hex");
     let mut prefix = [0; 6];
     let mut response = [0; SCAN_RESPONSE_LEN];
-    prefix.copy_from_slice(&id.as_bytes()[..6]);
-    response[..10].copy_from_slice(&id.as_bytes()[6..]);
+    prefix[..2].copy_from_slice(&code);
+    response[8..10].copy_from_slice(&code);
     let name = name.trim();
     let mut end = name.len().min(15);
     while !name.is_char_boundary(end) {
@@ -377,11 +385,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn meizu_split_discovery_uses_the_same_identity_as_the_offer() {
-        let (prefix, mut scan) = discovery_frames("魅族手机测试设备");
-        assert_eq!([&prefix[..], &scan[..10]].concat(), crate::crypto::generate_sender_id().as_bytes());
+    fn our_frames_use_the_catshare_layout_and_fit_a_legacy_packet() {
+        let (prefix, scan) = discovery_frames("魅族手机测试设备");
+        let code = &crate::crypto::sender_id()[..4];
+        assert_eq!(hex::encode(&prefix[..2]), code);
+        assert_eq!(&prefix[2..], &[0; 4]);
+        assert_eq!(&scan[..8], &[0; 8]);
+        assert_eq!(hex::encode(&scan[8..10]), code);
+        // The only part phones read: 15 bytes of UTF-8, no cut character.
+        assert_eq!(std::str::from_utf8(&scan[10..25]).unwrap(), "魅族手机测");
         assert_eq!(&scan[25..], &[0, 1]);
-        assert_eq!(parse_scan_response_data(&scan).unwrap().name, "魅族手机测");
+        let seen = parse_scan_response_data(&scan).unwrap();
+        assert_eq!((seen.sender_id.as_str(), seen.name.as_str()), (code, "魅族手机测"));
+        let (_, scan) = discovery_frames("  a魅族手机测试  ");
+        assert_eq!(&scan[10..25], "a魅族手机\0\0".as_bytes());
+
+        // An AD section is length + type + 16-bit UUID + data, 31 bytes at most.
+        assert!(4 + prefix.len() <= 31);
+        assert_eq!(4 + scan.len(), 31);
+        let brand = parse_brand_service_data(BRAND_FRAME_UUID16, &prefix).unwrap();
+        assert!(brand.supports_5ghz);
+    }
+
+    #[test]
+    fn meizu_split_discovery_keeps_phones_apart() {
+        let (_, mut scan) = discovery_frames("魅族手机测试设备");
         let mut acc = MtaV1Accumulator::new();
         let now = Instant::now();
         for (address, tail) in [(1, b"bf15cf42e0"), (2, b"af15cf42e0")] {
@@ -389,7 +417,7 @@ mod tests {
             let result = acc.ingest(&RawBleFrame {
                 ble_address: address, rssi: -47, local_name: None,
                 service_uuids: &[ADV_SERVICE_UUID],
-                service_data_16: &[(0x0332, b"c67802"), (NAME_FRAME_UUID16, &scan)],
+                service_data_16: &[(0x0332, b"c67802"), (0x0100, &scan)],
             }, now).unwrap();
             assert_eq!(result.brand, "Meizu");
             assert_eq!(result.peer_id, format!("mtav1:{}", String::from_utf8_lossy(tail)));

@@ -4425,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "nekodrop-mcp"
-version = "3.6.8"
+version = "3.6.9"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -4600,6 +4600,7 @@ dependencies = [
  "hex",
  "nekodrop-contracts",
  "nekodrop-core",
+ "nekodrop-transfer",
  "serde",
  "serde_json",
  "sha2 0.10.9",
