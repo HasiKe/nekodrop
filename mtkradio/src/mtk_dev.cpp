@@ -614,6 +614,38 @@ bool MtkDevice::alloc_rx_ring(Ring &r, uint32_t reg_base, uint32_t count, std::s
   return true;
 }
 
+void MtkDevice::reinit_tx_ring(Ring &r) {
+  if (r.count == 0 || !r.descs()) return;
+  MtkDesc *d = r.descs();
+  for (uint32_t i = 0; i < r.count; i++) {
+    d[i].buf0 = 0;
+    d[i].ctrl = MT_DMA_CTL_DMA_DONE;
+    d[i].buf1 = 0;
+    d[i].info = 0;
+  }
+  r.head = 0;
+  r.tail = 0;
+  r.rx_reasm.clear();
+  r.rx_reasm_drop = false;
+  program_ring(r, false);
+}
+
+void MtkDevice::reinit_rx_ring(Ring &r) {
+  if (r.count == 0 || !r.descs() || r.bufs.size() < r.count) return;
+  MtkDesc *d = r.descs();
+  for (uint32_t i = 0; i < r.count; i++) {
+    d[i].buf0 = r.bufs[i].pa;
+    d[i].ctrl = field_prep(MT_DMA_CTL_SD_LEN0, static_cast<uint32_t>(DmaPool32::kPageBytes));
+    d[i].buf1 = 0;
+    d[i].info = 0;
+  }
+  r.head = r.count - 1;
+  r.tail = 0;
+  r.rx_reasm.clear();
+  r.rx_reasm_drop = false;
+  program_ring(r, true);
+}
+
 void MtkDevice::program_ring(const Ring &r, bool is_rx) {
   (void)is_rx;
   wr(r.reg_base + 0x0, r.desc_buf.pa);
@@ -669,14 +701,28 @@ bool MtkDevice::dma_enable(std::string &error) {
 }
 
 bool MtkDevice::dma_init(std::string &error) {
-  /* Full rings need ~1065 4 KiB pages (< 5 MiB) below 4 GiB (512 RX data +
-   * 256 TX data + 128 RX MCU WA + MCU/FWDL). On high-RAM PCs where < 4 GiB
-   * physical pages are fragmented (#87), fall back to compact rings (~610
-   * pages, min 720) so the radio still brings up cleanly. */
+  /* Clear any prior ring metadata before _dma.init() releases the previous AWE
+   * mapping via reset(), so a partial allocation failure never leaves dangling
+   * descriptor pointers for recover_from_rx_stall() to dereference. */
+  _rings_ready = false;
+  _tx_data = Ring{};
+  _tx_fwdl = Ring{};
+  _tx_mcu = Ring{};
+  _rx_mcu = Ring{};
+  _rx_mcu_wa = Ring{};
+  _rx_data = Ring{};
+  _tx_ba_bufs.fill(DmaBuf{});
+  _tx_ba_bufs2.fill(DmaBuf{});
+  _long_tx_amsdu = false;
+
+  /* Full rings + 256 TX BA token payload pages need ~1305 4 KiB pages (< 5.2 MiB)
+   * below 4 GiB (512 RX data + 256 TX data + 256 TX BA + 128 RX MCU WA + MCU/FWDL).
+   * On high-RAM PCs where < 4 GiB physical pages are fragmented (#87), fall back to
+   * compact rings (~855 pages, min 920) so the radio still brings up cleanly. */
   uint32_t tx_data_n = 256, rx_mcu_wa_n = 128, rx_data_n = 512;
-  if (!_dma.init(2048, 1250, error)) {
+  if (!_dma.init(2048, 1360, error)) {
     const std::string full_err = error;
-    if (!_dma.init(1024, 720, error)) {
+    if (!_dma.init(1024, 920, error)) {
       error = full_err + "; compact rings fallback failed: " + error;
       /* #192: with Memory Integrity (HVCI) on, Windows left only ~60 lockable
        * pages below 4 GiB. Say so; the bring-up itself is unchanged. */
@@ -724,6 +770,9 @@ bool MtkDevice::dma_init(std::string &error) {
 
   if (!dma_disable(true, error)) return false;
 
+  /* Allocate the 512-entry RX data ring first so its 2-page contiguous descriptor
+   * ring succeeds even when < 4 GiB physical memory is fragmented. */
+  if (!alloc_rx_ring(_rx_data, MT_RX_DATA_RING_BASE, rx_data_n, error)) return false;
   if (!alloc_tx_ring(_tx_data, MT_TX_RING_BASE + MT7921_TXQ_BAND0 * MT_RING_STRIDE, tx_data_n, true,
                      error))
     return false;
@@ -747,11 +796,17 @@ bool MtkDevice::dma_init(std::string &error) {
 
   if (!alloc_rx_ring(_rx_mcu, MT_RX_EVENT_RING_BASE, 16, error)) return false;
   if (!alloc_rx_ring(_rx_mcu_wa, MT_RX_MCU_WA_RING_BASE, rx_mcu_wa_n, error)) return false;
-  if (!alloc_rx_ring(_rx_data, MT_RX_DATA_RING_BASE, rx_data_n, error)) return false;
 
-  /* A second page per TX BA token slot, from what the rings left. Without enough of them
-   * the radio keeps to A-MSDUs of one page. */
-  _long_tx_amsdu = chip_uses_long_tx_amsdu(_chip_id);
+  /* A second page per TX BA token slot, from what the rings left. Check remaining
+   * pages upfront so a tight/compact pool does not strand partial allocations that
+   * trim() cannot release. */
+  _tx_ba_bufs2.fill(DmaBuf{});
+  const bool want_long_amsdu = chip_uses_long_tx_amsdu(_chip_id);
+  _long_tx_amsdu =
+      want_long_amsdu && (_dma.pages_locked() >= _dma.pages_used() + kTxBaTokenSlots);
+  if (want_long_amsdu && !_long_tx_amsdu) {
+    log("no 32-bit DMA pages left for long TX A-MSDUs; sending pairs only");
+  }
   for (size_t i = 0; i < kTxBaTokenSlots && _long_tx_amsdu; i++) {
     _tx_ba_bufs2[i] = _dma.alloc_page();
     if (!_tx_ba_bufs2[i]) {
@@ -761,6 +816,7 @@ bool MtkDevice::dma_init(std::string &error) {
   }
 
   _dma.trim();
+  _rings_ready = true;
   log("WFDMA rings allocated (" + std::to_string(_dma.pages_used()) + " pages used)");
 
   return dma_enable(error);
@@ -1970,16 +2026,28 @@ bool MtkDevice::recover_from_rx_stall(std::string &error) {
     return false;
   }
   const uint8_t saved_ch = _channel;
-  const unsigned saved_w = _width_mhz;
+  const unsigned saved_w = _width_mhz ? _width_mhz : 80u;
   const std::array<uint8_t, 6> saved_mac = _mac;
 
+  auto restore_saved = [&]() {
+    _mac = saved_mac;
+    _channel = saved_ch;
+    _width_mhz = saved_w;
+  };
+
+  /* Match cold open(): invalidate cached L1 remap, disable L0s, quiesce WFDMA
+   * without pulsing WFDMA0_RST before wfsys_reset(), then reset WFDMA logic
+   * after wfsys_reset() + driver_own(). */
+  _l1_base = 0xffffffffu;
+  set(MT_PCIE_MAC_PM, MT_PCIE_MAC_PM_L0S_DIS);
   std::string stop_err;
-  if (!dma_disable(true, stop_err)) log("rx-stall recovery: " + stop_err);
+  if (!dma_disable(false, stop_err)) log("rx-stall recovery: " + stop_err);
   _dma_running = false;
   _tx_pending_kick = false;
   _fw_loaded = false;
   _rx_path_set = false;
   _sta_iface_up = false;
+  _mcu_seq = 0;
   _deferred_rx.clear();
   _peers.fill(PeerEntry{});
   _pending_addba.fill(PendingAddba{});
@@ -1987,21 +2055,69 @@ bool MtkDevice::recover_from_rx_stall(std::string &error) {
   _tx_ba_tokens.fill(TxTokenSlot{});
   _tx_ba_in_flight = 0;
   _tx_ba_next_slot = 0;
-  _split_amsdu.active = false;
-  _split_amsdu.buf.clear();
+  _split_amsdu = SplitAmsdu{};
   _mac.fill(0);
   _rlm_ch = 0;
   _rlm_width = 0;
 
-  if (!wfsys_reset(error)) return false;
-  if (!driver_own(error)) return false;
-  if (!dma_init(error)) return false;
-  if (!load_firmware(_firmware_dir, error)) return false;
-  if (!mac_init(error)) return false;
-  if (!start_monitor(saved_ch, saved_w, saved_mac.data())) {
-    error = "failed to restore monitor state on ch " + std::to_string(saved_ch);
+  _l1_base = 0xffffffffu;
+  if (!wfsys_reset(error)) {
+    restore_saved();
     return false;
   }
+  if (!driver_own(error)) {
+    restore_saved();
+    return false;
+  }
+
+  /* Reuse the already-locked 32-bit AWE ring buffers in place instead of
+   * allocating a second DMA pool below 4 GiB. */
+  if (_rings_ready) {
+    if (!dma_disable(true, error)) {
+      restore_saved();
+      return false;
+    }
+    plat::sleep_ms(5);
+    reinit_rx_ring(_rx_data);
+    reinit_tx_ring(_tx_data);
+    wr(MT_WFDMA0_TX_RING0_EXT_CTRL, 0x4);
+    reinit_tx_ring(_tx_mcu);
+    reinit_tx_ring(_tx_fwdl);
+    reinit_rx_ring(_rx_mcu);
+    reinit_rx_ring(_rx_mcu_wa);
+    if (!dma_enable(error)) {
+      restore_saved();
+      return false;
+    }
+  } else if (!dma_init(error)) {
+    restore_saved();
+    return false;
+  }
+
+  auto fail_after_dma = [&](const char *msg) -> bool {
+    if (msg && msg[0]) error = msg;
+    std::string halt_err;
+    if (!dma_disable(true, halt_err)) {
+      log("recover_from_rx_stall: dma_disable failed on error path: " + halt_err);
+    }
+    /* Unconditionally mark runtime state down even if dma_disable timed out on
+     * a wedged/off-bus chip so poll()/transmit() never touch half-initialized rings. */
+    _dma_running = false;
+    _tx_pending_kick = false;
+    _fw_loaded = false;
+    _rx_path_set = false;
+    restore_saved();
+    return false;
+  };
+  if (!load_firmware(_firmware_dir, error)) return fail_after_dma(nullptr);
+  if (!mac_init(error)) return fail_after_dma(nullptr);
+  if (!start_monitor(saved_ch, saved_w, saved_mac.data())) {
+    const std::string msg = "failed to restore monitor state on ch " + std::to_string(saved_ch);
+    return fail_after_dma(msg.c_str());
+  }
+  plat::sleep_ms(10);
+  clear(MT_MDP_DCR0, MT_MDP_DCR0_DAMSDU_EN | MT_MDP_DCR0_RX_HDR_TRANS_EN);
+  restore_rx_filter();
   return true;
 }
 
@@ -3501,7 +3617,7 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
 
 bool MtkDevice::close() {
   bool clean = true;
-  if (_dma_running && _proxy.is_open()) {
+  if ((_dma_running || _rings_ready) && _proxy.is_open()) {
     // After sleep the chip can lose the L1 mapping even though this process
     // retained its cached base. Re-select the window before hand-back (#620).
     _l1_base = 0xffffffffu;
@@ -3556,6 +3672,7 @@ bool MtkDevice::close() {
   _split_amsdu.buf.clear();
   _rlm_ch = 0;
   _rlm_width = 0;
+  _rings_ready = false;
   return clean;
 }
 

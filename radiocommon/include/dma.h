@@ -38,6 +38,10 @@ public:
   DmaBuf alloc_page();
   /* Returns every page not handed out to Windows. */
   void trim();
+  /* Unmaps and frees all locked physical pages and resets allocator state. */
+  // Releases all mapped AWE physical pages and virtual address space.
+  // Caller must ensure hardware DMA is halted before calling reset().
+  void reset();
   /* Locks `pages` more pages and merges them in before the first allocation. */
   bool grow(size_t pages, std::string &error);
   /* Whether buffers of these sizes (in pages) can all be carved from contiguous runs. */
