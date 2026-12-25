@@ -860,6 +860,7 @@ async fn run_looking(
                 let waiting = !on && crate::beacon::waits_for_room(&reason);
                 events.say("looking", serde_json::json!({"on": true, "beacon": on, "waiting": waiting, "why": reason}));
                 if on {
+                    beacon_failures = 0;
                     browser.reset_pacing();
                 } else {
                     beacon_failures = (beacon_failures + 1).min(4);

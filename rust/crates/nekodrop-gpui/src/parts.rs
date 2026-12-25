@@ -743,6 +743,11 @@ impl Store {
             opacity: number(&v["opacity"], 0., 1.).unwrap_or(1.),
         })
     }
+    /// A picture made earlier. Look here before copying its source, which can
+    /// be a data URL of several megabytes.
+    fn made(&self, name: &str, tint: u32) -> Option<Option<Art>> {
+        self.images.get(&(name.to_owned(), tint)).cloned()
+    }
     fn art(&mut self, name: &str, v: Value, tint: u32) -> Option<Art> {
         if v.is_null() {
             return None;
@@ -755,16 +760,20 @@ impl Store {
         self.images.insert(key, made.clone());
         made
     }
-    fn slot(&self, name: &str) -> Value {
+    fn slot(&self, name: &str) -> &Value {
         let tone = if skin::style().dark { "dark" } else { "light" };
         let own = &self.theme[tone]["art"][name];
-        if own.is_null() { self.theme["art"][name].clone() } else { own.clone() }
+        if own.is_null() { &self.theme["art"][name] } else { own }
     }
 }
 fn slot(name: &str) -> Option<Art> {
     STORE.with_borrow_mut(|s| {
-        let v = s.slot(name);
-        s.art(name, v, skin::raw(TEAL))
+        let tint = skin::raw(TEAL);
+        if let Some(hit) = s.made(name, tint) {
+            return hit;
+        }
+        let v = s.slot(name).clone();
+        s.art(name, v, tint)
     })
 }
 impl Art {
@@ -834,18 +843,30 @@ pub fn hub_art(state: &str) -> Option<Art> {
             let v = if hub.is_null() { s.slot("hubIcon") } else { hub };
             ("hub".to_owned(), v)
         } else if hub[state].is_null() {
-            ("hub.idle".to_owned(), hub["idle"].clone())
+            ("hub.idle".to_owned(), &hub["idle"])
         } else {
-            (format!("hub.{state}"), hub[state].clone())
+            (format!("hub.{state}"), &hub[state])
         };
-        s.art(&name, v, skin::raw(TEAL))
+        let tint = skin::raw(TEAL);
+        if let Some(hit) = s.made(&name, tint) {
+            return hit;
+        }
+        let v = v.clone();
+        s.art(&name, v, tint)
     })
 }
 pub fn icon_art(glyph: &str, x: f32, y: f32, size: f32, color: u32) -> Option<Div> {
     STORE.with_borrow_mut(|s| {
         let c = glyph.chars().next()?;
-        let v = s.icons.get(&c)?.clone();
-        let art = s.art(&format!("icon.{c}"), v, skin::raw(color))?;
+        let (name, tint) = (format!("icon.{c}"), skin::raw(color));
+        let v = s.icons.get(&c)?;
+        let art = match s.made(&name, tint) {
+            Some(hit) => hit,
+            None => {
+                let v = v.clone();
+                s.art(&name, v, tint)
+            }
+        }?;
         Some(art.centred(x, y, size * 1.2 * s.icon_scale))
     })
 }

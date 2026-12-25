@@ -236,7 +236,12 @@ fn clean_colors(v: &mut Value, place: &str, notes: &mut Vec<String>) {
     if let Some(obj) = v.as_object_mut() {
         obj.retain(|k, v| {
             let good = v.as_str().is_none_or(|s| {
-                s.starts_with('@') && s.len() < 64 || css_value(s, &HashMap::new()).is_ok()
+                // `@Accent` or `@Accent:0.4`, never a way around the check below.
+                let reference = s.len() < 64
+                    && s.strip_prefix('@').is_some_and(|r| {
+                        r.chars().all(|c| c.is_ascii_alphanumeric() || " _-.:".contains(c))
+                    });
+                reference || css_value(s, &HashMap::new()).is_ok()
             });
             if !good {
                 notes.push(format!("{place}.{k}: not a colour, ignored"));

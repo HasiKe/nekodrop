@@ -74,6 +74,7 @@ impl Ui {
         }
         if !self.demo {
             self.still=self.frozen || state.reduced_motion;
+            self.theme_still=false;
             if self.still {
                 self.glide=Default::default();
                 self.peer_glide=Default::default();

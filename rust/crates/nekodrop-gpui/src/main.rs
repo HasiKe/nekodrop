@@ -212,6 +212,8 @@ struct Ui {
     race_nav:Option<bool>,
     app_fields: apps::Drafts,
     still: bool,
+    /// The theme, not the user or Windows, turned motion off.
+    theme_still: bool,
     options: Vec<bool>,
 
     page: Page,
@@ -265,6 +267,7 @@ impl Ui {
             nav:Default::default(),
             race_nav:None,app_fields:Default::default(),
             still: has("--snapshot") || !motion::enabled(),
+            theme_still: false,
             options: if demo { vec![true; 14] } else { vec![] },
             page: if has("--history") {
                 History
@@ -565,7 +568,12 @@ impl Render for Ui {
             self.bind_fields(w, cx);
         }
         fonts::load_theme(cx);
-        self.still |= parts::motion_look().off;
+        if parts::motion_look().off {
+            self.theme_still |= !self.still;
+            self.still = true;
+        } else if std::mem::take(&mut self.theme_still) {
+            self.still = false;
+        }
         let _geometry=skin::radius_scope(self.prefs.general.radius.unwrap_or(self.state.card_radius));
         self.glide.tick(&self.scroll, w);
         self.peer_glide.tick(&self.peers, w);
