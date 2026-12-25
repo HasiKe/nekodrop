@@ -686,7 +686,9 @@ impl Store {
             return pixels(v, tint).map(|p| (p, true));
         }
         if let Some(name) = v.as_str() {
-            if let Some(bytes) = self.files.get(name) {
+            // Older packs write `asset://bg.png` for `assets/bg.png`.
+            let packed = name.strip_prefix("asset://").map(|n| format!("assets/{n}"));
+            if let Some(bytes) = self.files.get(packed.as_deref().unwrap_or(name)) {
                 return decode(bytes).map(|p| (p, false));
             }
             if let Some((head, body)) = name.split_once(";base64,") {
@@ -854,7 +856,7 @@ pub fn lint(t: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let refer = |place: String, v: &Value, out: &mut Vec<String>| {
         let Some(name) = v.as_str().or_else(|| v["src"].as_str()) else { return };
-        if !name.starts_with("assets/") && !name.starts_with("data:image/") && t["images"][name].is_null() {
+        if !["assets/", "asset://", "data:image/"].iter().any(|p| name.starts_with(p)) && t["images"][name].is_null() {
             out.push(format!("{place}: no drawing called {name:?} in images"));
         }
     };
