@@ -1,64 +1,52 @@
-# Pin Xiaomi Share to a network interface
+# Xiaomi Share network selection
 
-On a PC connected to two different LANs, automatic LAN selection can choose an
-Ethernet subnet while the Xiaomi phone is on the Wi-Fi subnet. Xiaomi Lyra
-discovery is subnet-scoped, so it cannot discover the phone through that choice.
+With this update, Xiaomi Share automatically prefers usable Wi-Fi. No
+XiaomiInterface setting is needed. Both the QR receiver and Lyra worker:
 
-The optional `XiaomiInterface` setting pins both Xiaomi Share workers (the legacy
-QR receiver and Lyra discovery/transfer) to a Windows interface name. It does not
-change Windows routing priorities or other sharing protocols.
+1. Prefer NekoDrop's usable station TAP named `nekodrop`.
+2. Otherwise prefer a usable native Windows Wi-Fi interface.
+3. If no Wi-Fi is usable, use the normal ranked LAN, including Ethernet.
+   Reselect Wi-Fi when it returns.
 
-1. Exit NekoDrop before editing `%LOCALAPPDATA%\nekodrop\settings.json`.
-2. Add `"XiaomiInterface": "@wifi"` to follow Wi-Fi across NekoDrop takeover and
-   hand-back to Windows. This selects the usable `nekodrop` station TAP first,
-   then a usable native Windows wireless interface. Native Wi-Fi is identified
-   by its Windows interface type, not its localized name or description.
-   With multiple wireless adapters, use an explicit interface name instead if
-   the first usable Wi-Fi interface is not the desired one.
-3. Start NekoDrop with both Ethernet and Wi-Fi enabled. The Xiaomi workers must
-   use the pinned interface's current IPv4 address and prefix.
+Native Wi-Fi is identified by Windows IF_TYPE_IEEE80211, not localized names
+or descriptions. Existing private IPv4, VPN and host-only exclusions apply.
+DHCP address and prefix changes are followed. Active transfers retain the
+existing deferral of network changes. Windows routes, metrics and other
+sharing protocols are unchanged.
 
-The example is one setting to add, not a replacement for the entire settings
-file. Preserve the other settings. This option requires a build containing the
-interface-pin change; unmodified v3.6.6 does not implement it. The `@wifi` mode
-requires the follow-Wi-Fi update and is not supported by v3.6.8.
+This requires the follow-Wi-Fi update. Official v3.6.8 only supports manual pins.
 
-The interface name is matched case-insensitively and surrounding whitespace is
-ignored. The address and subnet prefix are resolved again when networking
-changes, so DHCP renewals do not require editing the setting. When the selected
-interface is disconnected or has no usable private IPv4 address, Xiaomi Share
-waits for it instead of switching to another subnet. It resumes when the
-interface becomes usable again. An ongoing transfer keeps the existing network
-change deferral behavior.
+## Optional advanced override
 
-An explicit name such as `WLAN`, `Wi-Fi` or `nekodrop` still pins that exact
-interface. It deliberately does not follow a different name after driver
-takeover or hand-back; use `@wifi` when switching between those modes. When no
-usable wireless interface exists, `@wifi` waits instead of selecting Ethernet
-or an overlay VPN. The address and prefix follow DHCP changes.
+Exit NekoDrop before editing the existing
+`%LOCALAPPDATA%\nekodrop\settings.json` object. Preserve other fields.
 
-An empty or absent `XiaomiInterface` preserves automatic selection. To undo the
-pin, exit NekoDrop and set the value to `""` or remove the key. Other protocols
-and Windows default routes keep their existing behavior.
+| XiaomiInterface | Behavior |
+|---|---|
+| Absent or `""` | Automatically prefer Wi-Fi, then normal LAN fallback |
+| `"@wifi"` | Follow Wi-Fi across takeover/hand-back; wait if Wi-Fi is unavailable |
+| An exact name such as `"WLAN"`, `"Wi-Fi"`, `"nekodrop"` or `"Ethernet"` | Strictly bind that interface; wait if unavailable |
+
+Names and @wifi are case-insensitive and surrounding whitespace is ignored.
+With multiple native Wi-Fi adapters the first usable ranked one is selected;
+use an exact name if another one is required. An exact pin does not follow a
+different name after driver takeover or hand-back.
+
+If a previous version was manually pinned, remove XiaomiInterface or set it
+to an empty string once, after upgrading to a build with this update. Do not
+use @wifi in v3.6.8: that version treats it as a literal interface name.
 
 ## 中文
 
-双网卡分别连接不同子网时，小米互传可能自动选择有线网卡，导致搜索不到
-Wi-Fi 子网内的手机。可退出 NekoDrop，在现有
-`%LOCALAPPDATA%\nekodrop\settings.json` 中添加：
+包含本次优化的版本无需手动配置：小米互传自动优先使用 NekoDrop 接管后的
+`nekodrop` 接口，其次选择 Windows 原生无线接口；没有可用 Wi-Fi 时才使用
+有线等局域网。Wi-Fi 恢复、接管或交还后会重新选择，不依赖接口名是否为
+`WLAN` 或 `Wi-Fi`，也不写死 IP。正在传输时保留原有延迟切换逻辑。
 
-```json
-"XiaomiInterface": "@wifi"
-```
+高级用户仍可设置 XiaomiInterface：`@wifi` 只跟随 Wi-Fi，断开时等待而不退回
+有线；填写真实接口名则保持严格绑定。有多张无线网卡时可用接口名指定其中
+一张。系统默认路由、跃点和其他互传协议保持原有行为。
 
-这是一项需要合并到原 JSON 对象里的配置，不要覆盖整个配置文件。由 NekoDrop
-接管 Wi-Fi 和交还 Windows 后，`@wifi` 自动跟随当前可用的无线接口，优先使用
-NekoDrop 的 station TAP，再选择 Windows 原生无线接口，不会退回有线或 VPN。
-识别原生 Wi-Fi 使用 Windows 接口类型，不依赖名称是否为 `WLAN` 或 `Wi-Fi`。
-有多张无线网卡且需要指定其中一张时，仍可填写真实接口名，保持严格绑定。
-
-配置对小米二维码接收和 Lyra 双向互传同时生效，固定的是接口而非 IP。
-Wi-Fi 断开时等待其恢复，不会退回有线子网。留空或删除该项即可恢复自动选择。
-`@wifi` 需要包含后续跟随模式修复的构建，v3.6.8 尚不支持，不要提前在该版本启用。
-系统默认路由和其他互传协议
-保持原有行为。
+之前手动填写过该项的用户，安装含本次优化的版本后，退出程序并删除该项或
+设为 `""`，即可进入新的自动模式。官方 v3.6.8 尚不具备本次自动 Wi-Fi 优先
+逻辑，也不认识 `@wifi`，不要提前在该版本上清除原有绑定或填写 @wifi。

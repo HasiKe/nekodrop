@@ -481,10 +481,15 @@ fn protocol_network(protocol: &str, candidates: &[LanCandidate], xiaomi_interfac
         return huawei_network(candidates);
     }
     let pinned = xiaomi_interface.trim();
-    if matches!(protocol, "xiaomi" | "xiaomi-lyra") && pinned.eq_ignore_ascii_case("@wifi") {
-        return crate::networking::select_wifi_candidate(candidates)
-            .map(|c| (c.addr.to_string(), c.prefix_len()))
-            .unwrap_or_default();
+    if matches!(protocol, "xiaomi" | "xiaomi-lyra")
+        && (pinned.is_empty() || pinned.eq_ignore_ascii_case("@wifi"))
+    {
+        if let Some(wifi) = crate::networking::select_wifi_candidate(candidates) {
+            return (wifi.addr.to_string(), wifi.prefix_len());
+        }
+        if !pinned.is_empty() {
+            return Network::default();
+        }
     }
     if matches!(protocol, "xiaomi" | "xiaomi-lyra") && !pinned.is_empty() {
         // Resolve the current IP and prefix every time; DHCP changes must not
@@ -749,9 +754,9 @@ mod tests {
             Some("10.20.0.1".parse().unwrap()),
         ).unwrap();
         for protocol in ["xiaomi", "xiaomi-lyra"] {
-            // The existing automatic choice reproduces the reported wrong subnet.
+            // Automatic mode now prefers Wi-Fi despite Ethernet enumerating first.
             assert_eq!(protocol_network(protocol, &[ethernet.clone(), wifi.clone()], ""),
-                ("10.10.0.2".into(), 24));
+                ("10.20.0.2".into(), 24));
             for candidates in [vec![wifi.clone()], vec![ethernet.clone(), wifi.clone()],
                 vec![wifi.clone(), ethernet.clone()]] {
                 assert_eq!(protocol_network(protocol, &candidates, "  NEKODROP  "),
@@ -789,15 +794,21 @@ mod tests {
         for protocol in ["xiaomi", "xiaomi-lyra"] {
             for (wifi, expected) in [(native.clone(), "10.20.0.2"),
                 (station.clone(), "10.20.0.3"), (native.clone(), "10.20.0.2")] {
-                assert_eq!(protocol_network(protocol, &[ethernet.clone(), wifi], " @WiFi "),
-                    (expected.into(), 24));
+                for selector in ["", " @WiFi "] {
+                    assert_eq!(protocol_network(protocol, &[ethernet.clone(), wifi.clone()], selector),
+                        (expected.into(), 24));
+                }
             }
             assert_eq!(protocol_network(protocol, &[native.clone(), station.clone(), ethernet.clone()], "@wifi"),
                 ("10.20.0.3".into(), 24));
             assert_eq!(protocol_network(protocol, &[ethernet.clone()], "@wifi"), Network::default());
+            assert_eq!(protocol_network(protocol, &[ethernet.clone()], ""), ("10.10.0.2".into(), 24));
+            assert_eq!(protocol_network(protocol, &[ethernet.clone(), native.clone()], "Ethernet"),
+                ("10.10.0.2".into(), 24));
             let mut apipa = native.clone();
             apipa.ipv4 = "169.254.1.2".parse().unwrap();
             assert_eq!(protocol_network(protocol, &[ethernet.clone(), apipa], "@wifi"), Network::default());
+            assert_eq!(protocol_network(protocol, &[], ""), Network::default());
             let mut renewed = native.clone();
             renewed.ipv4 = "10.30.0.20".parse().unwrap();
             renewed.mask = crate::networking::prefix_to_mask(25);
@@ -817,7 +828,7 @@ mod tests {
         assert_eq!(protocol_network("localsend", &[ethernet.clone(), native.clone()], "@wifi"),
             ("10.10.0.2".into(), 24));
         assert_eq!(protocol_network("xiaomi", &[ethernet, native], ""),
-            ("10.10.0.2".into(), 24));
+            ("10.20.0.2".into(), 24));
     }
 
     #[test]
