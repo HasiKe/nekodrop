@@ -86,6 +86,8 @@ pub struct LanCandidate {
     pub ipv4: Ipv4Addr,
     pub mask: Ipv4Addr,
     pub gateway: Option<Ipv4Addr>,
+    /// Set from Windows IF_TYPE_IEEE80211, independent of the localized adapter name.
+    pub is_wifi: bool,
 }
 
 impl LanCandidate {
@@ -102,6 +104,7 @@ impl LanCandidate {
             ipv4,
             mask,
             gateway,
+            is_wifi: false,
         }
     }
 
@@ -251,6 +254,16 @@ pub fn select_lan_address(candidates: &[LanCandidate], peer_ip: Option<&str>) ->
     select_lan_candidate(candidates, peer_ip).map(|c| c.addr)
 }
 
+/// Follow Wi-Fi across NekoDrop takeover and hand-back, never falling back to Ethernet.
+pub fn select_wifi_candidate(candidates: &[LanCandidate]) -> Option<RankedLanCandidate> {
+    let ranked = rank_lan_candidates(candidates);
+    if let Some(station) = ranked.iter().find(|c| c.interface_name.eq_ignore_ascii_case("nekodrop")) {
+        return Some(station.clone());
+    }
+    ranked.into_iter().find(|c| candidates.iter().any(|a|
+        a.is_wifi && a.interface_name == c.interface_name && a.ipv4 == c.addr))
+}
+
 /// Picks the best LAN `(IPv4, prefix_len)` pair from `candidates`.
 pub fn select_lan_address_with_prefix(
     candidates: &[LanCandidate],
@@ -287,6 +300,7 @@ impl LanAddress {
         use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 
         const IF_TYPE_PPP: u32 = 23;
+        const IF_TYPE_IEEE80211: u32 = 71;
         const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
         const IF_TYPE_TUNNEL: u32 = 131;
 
@@ -384,13 +398,15 @@ impl LanAddress {
                             let sin = &*(sa as *const SOCKADDR_IN);
                             let ipv4 = Ipv4Addr::from(sin.sin_addr.S_un.S_addr.to_ne_bytes());
                             let prefix = (*ua).OnLinkPrefixLength;
-                            out.push(LanCandidate::with_prefix(
+                            let mut candidate = LanCandidate::with_prefix(
                                 interface_name.clone(),
                                 description.clone(),
                                 ipv4,
                                 prefix,
                                 gateway,
-                            ));
+                            );
+                            candidate.is_wifi = a.IfType == IF_TYPE_IEEE80211;
+                            out.push(candidate);
                         }
                         ua = (*ua).Next;
                     }

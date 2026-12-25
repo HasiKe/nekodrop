@@ -178,7 +178,7 @@ pub struct Settings {
     pub huawei_share_on: bool,
     pub xiaomi_share_on: bool,
     pub xiaomi_mode: String,
-    /// Empty selects a LAN automatically; otherwise Xiaomi sharing waits for this interface.
+    /// Empty prefers Wi-Fi then LAN; @wifi waits for Wi-Fi; otherwise bind an exact interface.
     pub xiaomi_interface: String,
     pub relay_on: bool,
     pub relay_rules: Vec<RelayRuleData>,
