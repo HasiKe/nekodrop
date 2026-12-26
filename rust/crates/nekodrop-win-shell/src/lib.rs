@@ -26,6 +26,9 @@ pub mod hotkey;
 pub mod ole_drop;
 
 #[cfg(windows)]
+pub mod share_probe;
+
+#[cfg(windows)]
 pub mod shell_reg;
 
 #[cfg(windows)]

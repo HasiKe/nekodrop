@@ -15,7 +15,7 @@
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap uap10 desktop4 desktop5 com rescap">
   <Identity Name="nekodrop.shell" ProcessorArchitecture="neutral"
-            Publisher="CN=nekodrop driver (signed on this PC)" Version="0.4.0.0" />
+            Publisher="CN=nekodrop driver (signed on this PC)" Version="0.5.0.0" />
   <Properties>
     <DisplayName>nekodrop</DisplayName>
     <PublisherDisplayName>nekodrop project</PublisherDisplayName>
@@ -29,6 +29,7 @@
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Capabilities>
+    <uap:Capability Name="contacts" />
     <rescap:Capability Name="runFullTrust" />
     <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>

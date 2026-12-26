@@ -757,6 +757,10 @@ fn explorer_action(args:&[String])->Option<live::Action>{
 }
 fn main() {
     let mut launch = std::env::args().skip(1).collect::<Vec<_>>();
+    // Probe (exp/quicklink-probe): runs inside the nekodrop.shell package, stores the devices as Windows contacts.
+    if launch.first().map(String::as_str) == Some(nekodrop_win_shell::share_probe::SYNC_ARG) {
+        std::process::exit(nekodrop_win_shell::share_probe::run_sync_command());
+    }
     if launch.first().map(String::as_str) == Some("--wifi-category") {
         std::process::exit(if wireless::apply_category(&launch) { 0 } else { 1 });
     }
@@ -769,7 +773,16 @@ fn main() {
         }
     }
     if launch.is_empty() {
-        launch.extend(nekodrop_win_shell::shell_reg::shared_files())
+        launch.extend(nekodrop_win_shell::shell_reg::shared_files());
+        // A device picked in the Share window (QuickLink or contact): send to it, like the Explorer flyout.
+        if let Some(id) = nekodrop_win_shell::share_probe::take_share_target() {
+            if !launch.is_empty() {
+                nekodrop_win_shell::share_probe::log(&format!("share to device {id}: starting a send to it"));
+                for (at, arg) in ["--send".to_string(), "--send-to".to_string(), id].into_iter().enumerate() {
+                    launch.insert(at, arg);
+                }
+            }
+        }
     }
     let from_toast = launch.iter().any(|a| a.starts_with("nekodrop:"));
     let background = from_toast || launch.iter().any(|a| a == "--background");

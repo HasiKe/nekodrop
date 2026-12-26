@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Registry::{
 
 pub const AUMID: &str = "nekodrop.app";
 pub const MENU_PACKAGE: &str = "nekodrop.shell";
-pub const REQUIRED_MENU_PACKAGE_MINOR: u16 = 4;
+pub const REQUIRED_MENU_PACKAGE_MINOR: u16 = 5;
 const IDENTITY_KEY: &str = "Software\\Classes\\AppUserModelId\\nekodrop.app";
 
 static CONTEXT_MENU_GATE: Mutex<()> = Mutex::new(());
@@ -509,6 +509,7 @@ pub fn shared_files() -> Vec<String> {
     let Ok(op) = share.ShareOperation() else {
         return Vec::new();
     };
+    crate::share_probe::log_activation(&op);
     let _ = op.ReportStarted();
     let mut out = Vec::new();
     if let Ok(data) = op.Data() {
@@ -631,7 +632,9 @@ pub fn shared_files() -> Vec<String> {
         }
         let _ = op.ReportDataRetrieved();
     }
-    let _ = op.ReportCompleted();
+    // Probe: report a QuickLink instead of a plain completion (falls back to it).
+    let device = crate::share_probe::peek_share_target();
+    crate::share_probe::complete(&op, device.as_deref());
     out
 }
 

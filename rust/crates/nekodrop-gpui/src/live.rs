@@ -1887,6 +1887,8 @@ async fn run(
                     let devices=if settings.finder_look || !settings.default_devices.is_empty() {vec![]} else {tr.menu_entries()};
                     let unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|t|t.as_secs());
                     menu.publish(&devices,&L::t("send.choose"),unix,std::time::Instant::now());
+                    // Probe (exp/quicklink-probe): the same devices as Windows contacts for the Share window.
+                    nekodrop_win_shell::share_probe::request_sync(&tr.menu_entries());
                     let status = d.core.status();
                     let protocols =
                         serde_json::from_value::<Vec<String>>(status["protocols"].clone())
